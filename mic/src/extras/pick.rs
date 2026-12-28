@@ -19,6 +19,8 @@ pub use drawn::{PickWindow, T};
 pub enum What {
     Shortcut,
     TalkKey,
+    /// The one that switches the sound output. He may not have one yet, and he can take it away.
+    Output,
 }
 
 thread_local! {
@@ -61,6 +63,7 @@ pub enum Pressed {
     No(String),
     Shortcut(Shortcut),
     TalkKey(u16),
+    Remove,
 }
 
 pub fn pressed(what: What, text: &str, ctrl: bool, alt: bool, shift: bool) -> Pressed {
@@ -69,10 +72,13 @@ pub fn pressed(what: What, text: &str, ctrl: bool, alt: bool, shift: bool) -> Pr
     if !(ctrl || alt || shift) && (is(Key::Escape) || is(Key::Return)) {
         return if is(Key::Escape) { Pressed::Cancel } else { Pressed::Keep };
     }
+    if what == What::Output && !(ctrl || alt || shift) && is(Key::Delete) {
+        return Pressed::Remove;
+    }
     let Some(key) = number(text) else { return Pressed::No("That key can't be used".into()) };
     match what {
-        What::Shortcut if (0xA0..=0xA5).contains(&key) => Pressed::NotYet,
-        What::Shortcut => {
+        What::Shortcut | What::Output if (0xA0..=0xA5).contains(&key) => Pressed::NotYet,
+        What::Shortcut | What::Output => {
             let s = Shortcut { ctrl, alt, shift, key };
             s.may_be_ours().map_or_else(Pressed::No, |_| Pressed::Shortcut(s))
         }
@@ -92,6 +98,8 @@ pub fn make(what: What, now: &str, screen: Screen, before: impl FnOnce([i32; 2],
     win.set_now(now.into());
     let (head, hint) = match what {
         What::Shortcut => ("Press the new shortcut", "Such as Ctrl, Alt, and a letter. Enter keeps this one, and Esc changes nothing."),
+        What::Output if now.is_empty() => ("Press the keys that switch the sound output", "Such as Ctrl, Alt, and a letter. Esc changes nothing."),
+        What::Output => ("Press the keys that switch the sound output", "Such as Ctrl, Alt, and a letter. Enter keeps this one, Delete removes it, and Esc changes nothing."),
         What::TalkKey => ("Press the key to hold while you talk", "A side button on the mouse works too. Enter keeps this one, and Esc changes nothing."),
     };
     win.set_head(head.into());
@@ -183,6 +191,14 @@ mod tests {
         for what in [What::Shortcut, What::TalkKey] {
             assert_eq!((pressed(what, &key(Key::Return), false, false, false), pressed(what, &key(Key::Escape), false, false, false)), (Pressed::Keep, Pressed::Cancel));
         }
+    }
+
+    #[test]
+    fn only_the_output_shortcut_can_be_taken_away() {
+        let delete = |what, ctrl, alt| pressed(what, &key(Key::Delete), ctrl, alt, false);
+        assert_eq!(delete(What::Output, false, false), Pressed::Remove);
+        assert!(matches!(delete(What::Shortcut, false, false), Pressed::No(_)) && matches!(delete(What::Output, true, true), Pressed::No(_)));
+        assert_eq!(pressed(What::Output, "o", true, true, false), Pressed::Shortcut(Shortcut { key: b'O' as u16, ..USUAL }));
     }
 
     #[test]

@@ -16,6 +16,8 @@ pub enum Error {
     Invalid(String),
     /// Not now: a game is running that may mind. It's sent when the game has closed.
     Waiting(String),
+    /// The helper didn't reach the wires. Sign-in may try again, even after its first minute.
+    RamBusy(String),
     /// The settings file can't be read or written.
     Settings(String),
 }
@@ -23,7 +25,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::NotFound(s) | Error::Refused(s) | Error::Timeout(s) | Error::Invalid(s) | Error::Waiting(s) | Error::Settings(s) => {
+            Error::NotFound(s) | Error::Refused(s) | Error::Timeout(s) | Error::Invalid(s) | Error::Waiting(s) | Error::RamBusy(s) | Error::Settings(s) => {
                 f.write_str(s)
             }
             Error::Windows { what, code } => {

@@ -206,7 +206,7 @@ pub fn set(pc: &Pc, start: &Start, on: bool) -> std::result::Result<(), String> 
             })
         },
     };
-    done.map_err(|e| if e.code() == E_ACCESSDENIED { admin() } else { "Windows didn't change that.".to_string() })?;
+    done.map_err(|e| if e.code() == E_ACCESSDENIED { admin() } else { "Windows didn’t change the startup setting.".to_string() })?;
     let now = match &start.how {
         How::App(list) => is_on(&pc.him, list, &start.entry),
         How::Folder => is_on(&pc.him, "StartupFolder", &start.entry),
@@ -215,7 +215,7 @@ pub fn set(pc: &Pc, start: &Start, on: bool) -> std::result::Result<(), String> 
         How::Store(family) => store(&pc.him).iter().any(|s| s.entry == start.entry && s.how == How::Store(family.clone()) && s.on),
         How::Task(_) => on,
     };
-    if now == on { Ok(()) } else { Err("Windows didn't change that.".into()) }
+    if now == on { Ok(()) } else { Err("Windows didn’t change the startup setting.".into()) }
 }
 
 /// Twelve bytes: on or off, and when it was turned off.
@@ -232,7 +232,7 @@ fn switch(hive: &Hive, list: &str, entry: &str, on: bool) -> Result<()> {
 
 /// Make an app that never offered to start with Windows do it anyway. From then on it's a switch like the others.
 pub fn add(pc: &Pc, name: &str, program: &str) -> std::result::Result<Start, String> {
-    let failed = |_| "Windows didn't change that.".to_string();
+    let failed = |_| "Windows didn’t change the startup setting.".to_string();
     pc.him.write_text(RUN, name, &format!("\"{program}\"")).map_err(failed)?;
     let start = Start { entry: name.into(), how: How::App("Run"), on: true, program: Some(program.to_lowercase()) };
     set(pc, &start, true)?;

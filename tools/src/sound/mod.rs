@@ -8,8 +8,9 @@ mod watch;
 #[cfg(not(feature = "released"))]
 mod fixture;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,8 +26,13 @@ use windows::core::{GUID, HRESULT, Interface, PWSTR, Result};
 
 use crate::{Log, program};
 
-/// Sent along with our own changes, so hearing about them again doesn't look like someone else's.
-const OURS: GUID = GUID::from_u128(0x8c1c7f0e_5a53_4c39_9d0c_6b6f3a1d2e47);
+/// Sent along with one reader's own changes, so hearing about them again doesn't look like someone else's. Each reader has
+/// its own, because the main window and the tray's panel can both be open and have to hear each other.
+fn own_mark() -> GUID {
+    static READERS: AtomicU32 = AtomicU32::new(0);
+    let reader = READERS.fetch_add(1, Ordering::Relaxed) as u128;
+    GUID::from_u128(0x8c1c7f0e_5a53_4c39_0000_000000000000 | (std::process::id() as u128) << 32 | reader)
+}
 /// The key of Windows' own dings.
 pub const WINDOWS: &str = "windows";
 /// Windows' own number for "not found".
@@ -39,6 +45,8 @@ const FOLLOW: Duration = Duration::from_millis(2500);
 pub struct Output {
     pub id: String,
     pub name: String,
+    /// Its own volume, 0 to 1, and whether it's muted. None when Windows couldn't say this time.
+    pub level: Option<(f32, bool)>,
 }
 
 impl Output {
@@ -63,6 +71,10 @@ pub struct App {
     pub own: Option<String>,
     /// He sent it somewhere and it's still playing where it was. Some apps have an output setting of their own.
     pub stayed: bool,
+    /// It's making sound now.
+    pub playing: bool,
+    /// It has made sound since the panel opened. One that hasn't only has a volume waiting for it.
+    pub heard: bool,
 }
 
 /// Everything the panel shows.
@@ -96,6 +108,10 @@ pub(crate) enum Msg {
 pub enum Ask {
     Volume(Option<String>, f32),
     Mute(Option<String>, bool),
+    /// One output's own volume, by its id, whether or not it's the one in use.
+    OutputVolume(String, f32),
+    /// Unmute one output, by its id, because he raised it.
+    OutputHeard(String),
     /// The app, and the output it should use, or None to follow everything else.
     MoveApp(String, Option<String>),
     MoveAll(String),
@@ -159,6 +175,12 @@ struct Place {
     session_told: IAudioSessionNotification,
 }
 
+impl Place {
+    unsafe fn level(&self) -> Option<(f32, bool)> {
+        unsafe { Some((self.volume.GetMasterVolumeLevelScalar().ok()?, self.volume.GetMute().ok()?.as_bool())) }
+    }
+}
+
 impl Drop for Place {
     fn drop(&mut self) {
         unsafe {
@@ -188,14 +210,17 @@ impl Drop for Stream {
 
 struct Work {
     tell: Sender<Msg>,
+    ours: GUID,
     list: IMMDeviceEnumerator,
     only: Option<Vec<u32>>,
     streams: Vec<Stream>,
     places: Vec<Place>,
     output: Option<String>,
-    /// The apps to show, in the order they were first heard, with their names. One that goes quiet while the panel is
-    /// open stays in its place, so a row never moves away from under the pointer.
-    heard: Vec<(String, String, Option<String>)>,
+    /// The apps to show, with their names: the ones playing first, then the quiet ones, then whatever comes later. One
+    /// that starts or stops while the panel is open stays in its place, so a row never moves away from under the pointer.
+    listed: Vec<(String, String, Option<String>)>,
+    /// The ones that have made sound since the panel opened.
+    heard: HashSet<String>,
     /// Which app each process belongs to.
     known: HashMap<u32, Option<String>>,
     one_app: Option<route::OneApp>,
@@ -213,12 +238,14 @@ unsafe fn run(tell: Sender<Msg>, inbox: Receiver<Msg>, log: &Log, only: Option<V
         list.RegisterEndpointNotificationCallback(&told)?;
         let mut work = Work {
             tell,
+            ours: own_mark(),
             list,
             only,
             streams: vec![],
             places: vec![],
             output: None,
-            heard: vec![],
+            listed: vec![],
+            heard: HashSet::new(),
             known: HashMap::new(),
             one_app: None,
             everything: None,
@@ -264,16 +291,19 @@ unsafe fn run(tell: Sender<Msg>, inbox: Receiver<Msg>, log: &Log, only: Option<V
                     Msg::List => again = true,
                     Msg::Levels => {}
                     Msg::Do(ask) => {
-                        if let (Ask::Volume(app, _), Some(Ask::Volume(before, _))) = (&ask, asks.last())
-                            && app == before
-                        {
+                        let same_slider = match (&ask, asks.last()) {
+                            (Ask::Volume(app, _), Some(Ask::Volume(before, _))) => app == before,
+                            (Ask::OutputVolume(id, _), Some(Ask::OutputVolume(before, _))) => id == before,
+                            _ => false,
+                        };
+                        if same_slider {
                             asks.pop();
                         }
                         asks.push(ask);
                     }
                 }
             }
-            answer = asks.iter().any(|ask| matches!(ask, Ask::Volume(..) | Ask::Mute(..)));
+            answer = asks.iter().any(|ask| matches!(ask, Ask::Volume(..) | Ask::Mute(..) | Ask::OutputVolume(..) | Ask::OutputHeard(_)));
             for ask in asks {
                 if let Err((why, e)) = work.carry_out(&ask) {
                     log(&format!("FAILED volume, {}: {e}", ask.kind()));
@@ -300,6 +330,8 @@ impl Ask {
         match self {
             Ask::Volume(..) => "changing a volume",
             Ask::Mute(..) => "muting",
+            Ask::OutputVolume(..) => "changing an output's volume",
+            Ask::OutputHeard(_) => "unmuting an output",
             Ask::MoveApp(..) => "moving an app",
             Ask::MoveAll(_) => "moving everything",
         }
@@ -343,21 +375,15 @@ impl Work {
         unsafe {
             let id = taken(device.GetId()?);
             let about = device.OpenPropertyStore(STGM_READ)?;
-            let name = text(&about, &PKEY_Device_DeviceDesc).unwrap_or_else(|| "Speakers".into());
-            let form = number(&about, &PKEY_AudioEndpoint_FormFactor).map(|n| EndpointFormFactor(n as i32));
-            let name = match form {
-                Some(form) if form == DigitalAudioDisplayDevice => format!("Monitor, {name}"),
-                Some(form) if form == SPDIF => "Digital output".into(),
-                _ => name,
-            };
+            let name = name_of(&about);
             let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
             let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
-            let volume_told: IAudioEndpointVolumeCallback = watch::Level(self.tell.clone()).into();
+            let volume_told: IAudioEndpointVolumeCallback = watch::Level(self.tell.clone(), self.ours).into();
             volume.RegisterControlChangeNotify(&volume_told)?;
             let session_told: IAudioSessionNotification = watch::Sessions(self.tell.clone()).into();
             manager.RegisterSessionNotification(&session_told)?;
             let by = text(&about, &PKEY_DeviceInterface_FriendlyName).unwrap_or_default();
-            Ok((Place { output: Output { id, name }, manager, volume, volume_told, session_told }, by))
+            Ok((Place { output: Output { id, name, level: None }, manager, volume, volume_told, session_told }, by))
         }
     }
 
@@ -382,7 +408,7 @@ impl Work {
                     }
                 };
                 let volume: ISimpleAudioVolume = control.cast()?;
-                let told: IAudioSessionEvents = watch::Stream(self.tell.clone()).into();
+                let told: IAudioSessionEvents = watch::Stream(self.tell.clone(), self.ours).into();
                 control.RegisterAudioSessionNotification(&told)?;
                 self.streams.push(Stream { key, process, on: self.places[place].output.id.clone(), control, volume, told });
             }
@@ -407,20 +433,21 @@ impl Work {
             // Sample each state once. An unreadable stream may still be playing.
             let streams: Vec<_> = self.streams.iter().map(|s| (s, s.control.GetState().ok())).collect();
             let mut missing = streams.iter().any(|(_, state)| state.is_none());
+            self.heard.extend(streams.iter().filter(|(_, state)| *state == Some(AudioSessionStateActive)).map(|(s, _)| s.key.clone()));
             let mut new: Vec<(String, String, Option<String>)> = vec![];
             for &(s, state) in &streams {
-                if state != Some(AudioSessionStateActive) { continue; }
-                if self.heard.iter().chain(&new).any(|(key, ..)| *key == s.key) {
+                if state.is_none_or(|state| state == AudioSessionStateExpired) { continue; }
+                if self.listed.iter().chain(&new).any(|(key, ..)| *key == s.key) {
                     continue;
                 }
                 let path = self.known.get(&s.process).cloned().flatten().filter(|_| s.key != WINDOWS);
                 let name = path.as_deref().map_or_else(|| "Windows sounds".into(), program::name_of);
                 new.push((s.key.clone(), name, path));
             }
-            new.sort_by_key(|(_, name, _)| name.to_lowercase());
-            self.heard.extend(new);
+            new.sort_by_key(|(key, name, _)| (!self.heard.contains(key), name.to_lowercase()));
+            self.listed.extend(new);
 
-            let apps = self.heard.iter().filter_map(|(key, name, path)| {
+            let apps = self.listed.iter().filter_map(|(key, name, path)| {
                 let mine = streams.iter().copied().filter(|(s, state)| s.key == *key && *state != Some(AudioSessionStateExpired));
                 // What it's playing says more than what it isn't.
                 let playing = mine.clone().any(|(_, state)| state == Some(AudioSessionStateActive));
@@ -446,17 +473,18 @@ impl Work {
                     on: first?.on.clone(),
                     own: self.own.get(key).cloned().flatten(),
                     stayed: self.stayed.contains(key),
+                    playing,
+                    heard: self.heard.contains(key),
                 })
             });
             let apps = apps.collect();
             let (output, volume, muted) = self.main().and_then(|p| {
-                let volume = p.volume.GetMasterVolumeLevelScalar().ok()?;
-                let muted = p.volume.GetMute().ok()?.as_bool();
+                let (volume, muted) = p.level()?;
                 Some((Some(p.output.id.clone()), volume, muted))
             }).unwrap_or_default();
             missing |= self.output.is_some() && output.is_none();
             Now {
-                outputs: self.places.iter().map(|p| p.output.clone()).collect(),
+                outputs: self.places.iter().map(|p| Output { level: p.level(), ..p.output.clone() }).collect(),
                 output,
                 volume,
                 muted,
@@ -475,28 +503,38 @@ impl Work {
     /// The error is what to tell him, and what Windows said.
     unsafe fn carry_out(&mut self, ask: &Ask) -> std::result::Result<(), (String, windows::core::Error)> {
         let gone = |why: &str| (why.to_string(), windows::core::Error::from_hresult(NOT_THERE));
-        if self.only.is_some() && matches!(ask, Ask::Volume(None, _) | Ask::Mute(None, _) | Ask::MoveAll(_)) {
+        if self.only.is_some() && matches!(ask, Ask::Volume(None, _) | Ask::Mute(None, _) | Ask::OutputVolume(..) | Ask::OutputHeard(_) | Ask::MoveAll(_)) {
             return Err(gone("A test can't change the sound of the whole PC."));
         }
         unsafe {
             match ask {
                 Ask::Volume(None, to) => {
-                    let place = self.main().ok_or_else(|| gone("Nothing to play on is plugged in."))?;
-                    place.volume.SetMasterVolumeLevelScalar(to.clamp(0.0, 1.0), &OURS).map_err(|e| ("Windows didn't change the volume.".into(), e))
+                    let place = self.main().ok_or_else(|| gone("No audio output found."))?;
+                    place.volume.SetMasterVolumeLevelScalar(to.clamp(0.0, 1.0), &self.ours).map_err(|e| ("Windows didn't change the volume.".into(), e))
                 }
                 Ask::Mute(None, on) => {
-                    let place = self.main().ok_or_else(|| gone("Nothing to play on is plugged in."))?;
-                    place.volume.SetMute(*on, &OURS).map_err(|e| ("Windows didn't change that.".into(), e))
+                    let place = self.main().ok_or_else(|| gone("No audio output found."))?;
+                    place.volume.SetMute(*on, &self.ours).map_err(|e| {
+                        (format!("Couldn't {} {}.", if *on { "mute" } else { "unmute" }, place.output.name), e)
+                    })
                 }
-                Ask::Volume(Some(app), to) => self.each(app, |s| s.volume.SetMasterVolume(to.clamp(0.0, 1.0), &OURS))
-                    .map_err(|e| ("Couldn't set every stream's volume.".into(), e)),
-                Ask::Mute(Some(app), on) => self.each(app, |s| s.volume.SetMute(*on, &OURS))
-                    .map_err(|e| (if *on { "Couldn't mute every stream." } else { "Couldn't unmute every stream." }.into(), e)),
+                Ask::OutputVolume(id, to) => {
+                    let place = self.places.iter().find(|p| p.output.id == *id).ok_or_else(|| gone("That output is no longer available."))?;
+                    place.volume.SetMasterVolumeLevelScalar(to.clamp(0.0, 1.0), &self.ours).map_err(|e| ("Windows didn't change the volume.".into(), e))
+                }
+                Ask::OutputHeard(id) => {
+                    let place = self.places.iter().find(|p| p.output.id == *id).ok_or_else(|| gone("That output is no longer available."))?;
+                    place.volume.SetMute(false, &self.ours).map_err(|e| (format!("Couldn't unmute {}.", place.output.name), e))
+                }
+                Ask::Volume(Some(app), to) => self.each(app, |s| s.volume.SetMasterVolume(to.clamp(0.0, 1.0), &self.ours))
+                    .map_err(|e| ("Couldn't change the volume for all of this app's audio.".into(), e)),
+                Ask::Mute(Some(app), on) => self.each(app, |s| s.volume.SetMute(*on, &self.ours))
+                    .map_err(|e| (if *on { "Couldn't mute all of this app's audio." } else { "Couldn't unmute all of this app's audio." }.into(), e)),
                 Ask::MoveApp(app, output) => {
                     if output.as_ref().is_some_and(|id| !self.places.iter().any(|p| p.output.id == *id)) {
-                        return Err(gone("That output was just unplugged."));
+                        return Err(gone("That output is no longer available."));
                     }
-                    let Some(route) = &self.one_app else { return Err(gone("Windows doesn't offer that any more.")) };
+                    let Some(route) = &self.one_app else { return Err(gone("Windows couldn't switch outputs. Try Windows sound settings.")) };
                     let mut processes: Vec<u32> = self.streams.iter().filter(|s| s.key == *app).map(|s| s.process).collect();
                     processes.sort_unstable();
                     processes.dedup();
@@ -511,19 +549,19 @@ impl Work {
                         }
                         Err(e) => {
                             self.one_app = None;
-                            Err(("Windows didn't move it. You can still do it in Settings.".into(), e))
+                            Err(("Windows couldn't switch outputs. Try Windows sound settings.".into(), e))
                         }
                     }
                 }
                 Ask::MoveAll(output) => {
-                    let Some(route) = &self.everything else { return Err(gone("Windows doesn't offer that any more.")) };
+                    let Some(route) = &self.everything else { return Err(gone("Windows couldn't switch outputs. Try Windows sound settings.")) };
                     let done = route.choose(output).and_then(|_| {
                         let now = taken(self.list.GetDefaultAudioEndpoint(eRender, eMultimedia)?.GetId()?);
                         if now == *output { Ok(()) } else { Err(windows::Win32::Foundation::E_FAIL.into()) }
                     });
                     done.map_err(|e| {
                         self.everything = None;
-                        ("Windows didn't move it. You can still do it in Settings.".into(), e)
+                        ("Windows couldn't switch outputs. Try Windows sound settings.".into(), e)
                     })
                 }
             }
@@ -582,12 +620,70 @@ unsafe fn number(about: &IPropertyStore, what: &PROPERTYKEY) -> Option<u32> {
     unsafe { PropVariantToUInt32(&about.GetValue(what).ok()?).ok() }
 }
 
+unsafe fn name_of(about: &IPropertyStore) -> String {
+    unsafe {
+        let name = text(about, &PKEY_Device_DeviceDesc).unwrap_or_else(|| "Speakers".into());
+        match number(about, &PKEY_AudioEndpoint_FormFactor).map(|n| EndpointFormFactor(n as i32)) {
+            Some(form) if form == DigitalAudioDisplayDevice => format!("Monitor, {name}"),
+            Some(form) if form == SPDIF => "Digital output".into(),
+            _ => name,
+        }
+    }
+}
+
+/// The one after this in the list, and after the last comes the first. None when there's nothing else to switch to.
+fn after<'a>(all: &'a [(String, String)], now: Option<&str>) -> Option<&'a (String, String)> {
+    let at = all.iter().position(|(id, _)| Some(id.as_str()) == now);
+    let next = all.get(at.map_or(0, |at| (at + 1) % all.len().max(1)))?;
+    (Some(next.0.as_str()) != now).then_some(next)
+}
+
+/// Send everything to the next output, in Windows' own order, for the shortcut. The answer is that output's name. Err says why
+/// not, in words for the screen. It can take a moment, so not on a thread that draws.
+pub fn next_output() -> std::result::Result<String, String> {
+    #[cfg(not(feature = "released"))]
+    if crate::only_looking() {
+        let now = fixture::initial(true);
+        let all: Vec<_> = now.outputs.iter().map(|o| (o.id.clone(), o.name.clone())).collect();
+        return after(&all, now.output.as_deref()).map(|(_, name)| name.clone()).ok_or_else(|| ONLY_ONE.into());
+    }
+    let work = || unsafe {
+        let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let found = list.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let mut all = vec![];
+        for i in 0..found.GetCount()? {
+            // One that was unplugged this moment is only left out.
+            let one = found.Item(i).and_then(|d| Ok((taken(d.GetId()?), name_of(&d.OpenPropertyStore(STGM_READ)?))));
+            all.extend(one);
+        }
+        let now = || list.GetDefaultAudioEndpoint(eRender, eMultimedia).and_then(|d| Ok(taken(d.GetId()?)));
+        let Some((id, name)) = after(&all, now().ok().as_deref()) else { return Ok(None) };
+        route::Everything::find(id)?.choose(id)?;
+        if now()? == *id { Ok(Some(name.clone())) } else { Err(windows::Win32::Foundation::E_FAIL.into()) }
+    };
+    let done: Result<Option<String>> = unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let done = work();
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        done
+    };
+    match done {
+        Ok(Some(name)) => Ok(name),
+        Ok(None) => Err(ONLY_ONE.into()),
+        Err(_) => Err("Windows didn't switch the sound".into()),
+    }
+}
+
+const ONLY_ONE: &str = "There's no other sound output";
+
 /// Whether each part Windows could take away still works, for the self-check. Reads only.
 pub fn check() -> Vec<crate::Line> {
     #[cfg(not(feature = "released"))]
     if crate::only_looking() {
         let now = fixture::initial(true);
-        return vec![("Outputs, and the apps on them", Ok(format!("{} fixture outputs, {} fixture app", now.outputs.len(), now.apps.len())))];
+        return vec![("Outputs, and the apps on them", Ok(format!("{} fixture outputs, {} fixture apps", now.outputs.len(), now.apps.len())))];
     }
     thread::spawn(|| unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED);

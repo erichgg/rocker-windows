@@ -18,7 +18,7 @@ impl Desk {
         let mic = Mic { id: "a".into(), name: "Microphone".into(), by: "Realtek".into(), link: Link::BuiltIn, muted: Some(muted), mutes_itself: Some(true), undone: None };
         let apps = apps.iter().map(|(n, s)| App { key: n.to_string(), name: n.to_string(), program: None, state: *s, since: None, on: vec!["a".into()], shared: false }).collect();
         let now = Now { mics: vec![mic], apps, mute_all: muted, ..Default::default() };
-        let brain = Brain { keys: "Ctrl Alt M".into(), talk_key: "Mouse back".into(), ..Default::default() };
+        let brain = Brain { keys: "Ctrl+Alt+M".into(), talk_key: "Mouse back".into(), ..Default::default() };
         let mut d = Desk { brain, now, stuck: false, at: Instant::now(), told: vec![] };
         d.news();
         assert!(d.told.is_empty(), "the first look says nothing: {:?}", d.told);
@@ -80,7 +80,7 @@ impl Desk {
 #[test]
 fn one_press_mutes_and_the_next_unmutes() {
     let mut d = Desk::new(false, &[("Discord", State::Listening)]);
-    assert_eq!(d.press(), ["Muted everywhere / Ctrl Alt M unmutes", "Muted"]);
+    assert_eq!(d.press(), ["Muted everywhere / Ctrl+Alt+M unmutes", "Muted"]);
     assert!(!d.open() && d.brain.next().is_none());
     assert_eq!(d.press(), ["Your mic is on / Discord is listening", "On"]);
     assert!(d.open());
@@ -111,8 +111,8 @@ fn something_elses_unmute_is_said_out_loud() {
     let mut d = Desk::new(true, &[]);
     (d.now.mics[0].muted, d.now.mics[0].undone) = (Some(false), Some(SystemTime::now()));
     d.news();
-    assert_eq!(std::mem::take(&mut d.told), ["Something unmuted your mic / Ctrl Alt M mutes it again", "Wrong"]);
-    assert_eq!(d.press(), ["Muted everywhere / Ctrl Alt M unmutes", "Muted"]);
+    assert_eq!(std::mem::take(&mut d.told), ["Something unmuted your mic / Ctrl+Alt+M mutes it again", "Wrong"]);
+    assert_eq!(d.press(), ["Muted everywhere / Ctrl+Alt+M unmutes", "Muted"]);
 }
 
 #[test]
@@ -120,14 +120,14 @@ fn talking_to_a_muted_mic_says_so_but_the_panels_button_doesnt() {
     let mut d = Desk::new(true, &[("T3 Code", State::Open)]);
     d.now.apps[0].state = State::Listening;
     d.news();
-    assert_eq!(std::mem::take(&mut d.told), ["Your mic is muted / T3 Code is listening. Ctrl Alt M unmutes"]);
+    assert_eq!(std::mem::take(&mut d.told), ["Your mic is muted / T3 Code is listening. Ctrl+Alt+M unmutes"]);
     // The panel tells the microphones itself, and "mute all" changes with it.
     d.does(vec![Do::MuteAll(false)]);
     assert!(d.told.is_empty() && d.open());
     // A button on the headset only changes the microphone.
     d.now.mics[0].muted = Some(true);
     d.news();
-    assert_eq!(d.told, ["Muted everywhere / Ctrl Alt M unmutes", "Muted"]);
+    assert_eq!(d.told, ["Muted everywhere / Ctrl+Alt+M unmutes", "Muted"]);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn no_microphone_still_answers() {
     d.now.mics.clear();
     d.news();
     d.told.clear();
-    assert_eq!(d.press(), ["Muted everywhere / No mic plugged in. The next one starts muted", "Muted"]);
+    assert_eq!(d.press(), ["No mic plugged in / The next one starts muted", "Muted"]);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn muting_beats_the_talk_key() {
     d.does(all);
     d.key(true);
     d.told.clear();
-    assert_eq!(d.press(), ["Muted everywhere / Mouse back is off too. Ctrl Alt M turns it back on", "Muted"]);
+    assert_eq!(d.press(), ["Muted everywhere / Mouse back is off too. Ctrl+Alt+M turns it back on", "Muted"]);
     d.key(false);
     d.key(true);
     d.wait(1000);
@@ -187,7 +187,7 @@ fn shutting_it_while_its_already_muted_answers_too() {
     let mut d = Desk::new(true, &[]);
     let all = d.brain.set_talk(true);
     d.does(all);
-    assert_eq!(d.press(), ["Muted everywhere / Mouse back is off too. Ctrl Alt M turns it back on", "Muted"]);
+    assert_eq!(d.press(), ["Muted everywhere / Mouse back is off too. Ctrl+Alt+M turns it back on", "Muted"]);
     assert!(d.wait(5000).is_empty());
 }
 
@@ -224,4 +224,15 @@ fn the_panel_opening_it_during_push_to_talk_is_shown() {
     d.told.clear();
     d.does(vec![Do::MuteAll(false)]);
     assert_eq!(d.told, ["Your mic is on / Nobody's listening", "On"]);
+}
+
+#[test]
+fn the_sign_and_panel_agree_about_software_mute() {
+    for support in [Some(false), None] {
+        let mut d = Desk::new(false, &[]);
+        d.now.mics[0].mutes_itself = support;
+        d.news();
+        assert_eq!(d.press(), ["Muted in Windows / Ctrl+Alt+M unmutes", "Muted"]);
+        assert_eq!(crate::screens::words::words(&d.now, SystemTime::now(), &|_| String::new()).head, "Muted in Windows");
+    }
 }

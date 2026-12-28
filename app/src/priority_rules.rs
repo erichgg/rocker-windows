@@ -24,15 +24,21 @@ pub struct Rules {
 
 impl Rules {
     pub fn load(home: &Path) -> Result<Self, String> {
-        let mut text = String::new();
+        let mut text = Vec::new();
         match File::open(home.join(FILE)) {
-            Ok(file) => file.take(MAX_BYTES + 1).read_to_string(&mut text).map_err(|e| format!("Couldn’t read background rules: {e}"))?,
+            Ok(file) => file.take(MAX_BYTES + 1).read_to_end(&mut text).map_err(|e| format!("Couldn’t read background rules: {e}"))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("Couldn’t read background rules: {e}")),
         };
-        let mut rules: Self = serde_json::from_str(&text).map_err(|e| format!("Couldn’t read background rules: {e}"))?;
-        if text.len() as u64 > MAX_BYTES || rules.programs.len() > MAX_RULES || rules.programs.iter().any(|r| !local_exe(&r.path)) {
-            return Err("Background rules contain invalid program paths.".into());
+        if text.len() as u64 > MAX_BYTES {
+            return Err("The background rules file is too large.".into());
+        }
+        let mut rules: Self = serde_json::from_slice(&text).map_err(|e| format!("Couldn’t read background rules: {e}"))?;
+        if rules.programs.len() > MAX_RULES {
+            return Err("There are too many background rules.".into());
+        }
+        if rules.programs.iter().any(|r| !local_exe(&r.path)) {
+            return Err("A background rule has an invalid program path.".into());
         }
         rules.programs.sort_by_cached_key(|r| r.path.to_ascii_lowercase());
         if rules.programs.windows(2).any(|r| r[0].matches(&r[1].path)) {
@@ -160,6 +166,14 @@ mod tests {
         rules.programs.push(Rule { path: sort.to_ascii_uppercase(), enabled: true });
         rules.save(&folder).unwrap();
         assert!(Rules::load(&folder).err().unwrap().contains("duplicate"));
+        rules.programs = vec![Rule { path: "bad".into(), enabled: true }];
+        fs::write(folder.join(FILE), serde_json::to_vec(&rules).unwrap()).unwrap();
+        assert_eq!(Rules::load(&folder).err().unwrap(), "A background rule has an invalid program path.");
+        rules.programs.resize(MAX_RULES + 1, rules.programs[0].clone());
+        fs::write(folder.join(FILE), serde_json::to_vec(&rules).unwrap()).unwrap();
+        assert_eq!(Rules::load(&folder).err().unwrap(), "There are too many background rules.");
+        fs::write(folder.join(FILE), vec![0xff; MAX_BYTES as usize + 1]).unwrap();
+        assert_eq!(Rules::load(&folder).err().unwrap(), "The background rules file is too large.");
         fs::remove_file(folder.join(FILE)).unwrap();
         fs::remove_dir(folder).unwrap();
     }

@@ -105,6 +105,23 @@ fn a_colour_goes_all_the_way_through() {
 }
 
 #[test]
+fn losing_the_pipe_after_the_request_is_a_failure_not_a_slow_start() {
+    let name = format!(r"\\.\pipe\desk-ram-test-lost-{}", std::process::id());
+    let ask = Ask::Show(Show::Off);
+    assert!(desk_ram::ask_at(&name, &ask).is_none());
+    let door = Door::new(&name, &my_user()).unwrap();
+    let client = std::thread::spawn(move || desk_ram::ask_at(&name, &ask));
+    let stop = Event::new();
+    assert!(matches!(door.wait(|o| unsafe { ConnectNamedPipe(door.pipe, o) }, PATIENCE, &stop), Waited::Got(_)));
+    let mut message = [0; ASK_SIZE];
+    let read = door.wait(|o| unsafe { ReadFile(door.pipe, message.as_mut_ptr(), ASK_SIZE as u32, null_mut(), o) }, PATIENCE, &stop);
+    assert!(matches!(read, Waited::Got(ASK_SIZE)));
+    assert_eq!(Ask::read(&message), Some(ask));
+    drop(door); // The command got through, but the reply never did.
+    assert!(matches!(client.join().unwrap(), Some(Err(_))));
+}
+
+#[test]
 fn another_program_is_refused() {
     let r = start("other", r"C:\Program Files\Other\other.exe".into(), IDLE);
     for ask in [Ask::Find, Ask::Show(Show::Off)] {

@@ -12,6 +12,9 @@ use crate::model::{Face, Rect, View};
 use crate::names::{Named, Sheet};
 use crate::show;
 
+#[path = "taskbar_menu.rs"]
+mod taskbar_menu;
+
 pub struct Row {
     pub id: String,
     pub text: String,
@@ -56,6 +59,7 @@ impl Drop for Thumb {
 pub struct Popup {
     pub glass: Glass,
     pub card: Card,
+    pub switch_error: Option<(usize, &'static str)>,
     pub at: Rect,
     first: usize,
     count: usize,
@@ -67,7 +71,7 @@ pub struct Popup {
 impl Popup {
     pub fn open(class: &str, card: Card) -> Option<Self> {
         let glass = Glass::make_activatable(class, "Rocker dock: card", card.active)?;
-        Some(Self { glass, card, at: Rect::default(), first: 0, count: 0, chosen: None, hits: Vec::new(), thumbs: Vec::new() })
+        Some(Self { glass, card, switch_error: None, at: Rect::default(), first: 0, count: 0, chosen: None, hits: Vec::new(), thumbs: Vec::new() })
     }
 
     pub fn show(&self) {
@@ -83,7 +87,7 @@ impl Popup {
     }
 
     pub fn action(&self, pos: (i32, i32)) -> Option<Action> {
-        self.hits.iter().find(|hit| hit.at.holds(pos.0 - self.at.x, pos.1 - self.at.y)).map(|hit| hit.action.clone())
+        self.hits.iter().rev().find(|hit| hit.at.holds(pos.0 - self.at.x, pos.1 - self.at.y)).map(|hit| hit.action.clone())
     }
 
     pub fn invoke(&self, id: i32) -> Option<Action> {
@@ -92,7 +96,7 @@ impl Popup {
 
     pub fn hover(&mut self, pos: (i32, i32)) -> bool {
         let at = (pos.0 - self.at.x, pos.1 - self.at.y);
-        let key = self.hits.iter().find(|hit| hit.at.holds(at.0, at.1)).map(|hit| hit.id.trim_end_matches(":close").to_owned());
+        let key = self.hits.iter().rev().find(|hit| hit.at.holds(at.0, at.1)).map(|hit| hit.id.trim_end_matches(":close").to_owned());
         if key.is_some() && self.chosen == key {
             return false;
         }
@@ -147,7 +151,13 @@ impl Popup {
             && space >= len as i32 * (180.0 * s) as i32
             && available_height >= (146.0 * s + 30.0 * text) as i32;
         let row_height = (if self.card.rows.is_empty() { 0.0 } else { 42.0 * text }).round() as i32;
-        let (w, h, column, preview_height) = if previews {
+        let switches = len == 3 && self.card.rows[0].id == "running-now";
+        let (w, h, column, preview_height) = if switches {
+            self.count = len;
+            self.first = 0;
+            let (w, h) = self.menu_size(view, words, space);
+            (w, h, 0, 0)
+        } else if previews {
             let col = ((256.0 * s).round() as i32).min((space - (len as i32 + 1) * pad) / len as i32);
             let preview = col * 9 / 16;
             self.count = len;
@@ -186,7 +196,8 @@ impl Popup {
         if !self.card.title.is_empty() {
             caption(&self.card.title, Rect::new(2 * pad, 0, w - 4 * pad, if len == 0 { h } else { card_top + pad }), true, &mut ops);
         }
-        for (i, row) in self.card.rows.iter().skip(self.first).take(self.count).enumerate() {
+        if switches { self.switches(view, &mut ops); }
+        for (i, row) in self.card.rows.iter().skip(self.first).take(if switches { 0 } else { self.count }).enumerate() {
             let number = 2 * (self.first + i) as i32;
             let at = if previews { Rect::new(pad + i as i32 * (column + pad), card_top + pad, column, h - card_top - 2 * pad) } else {
                 Rect::new(pad, card_top + pad + i as i32 * row_height, column, row_height)
@@ -198,7 +209,11 @@ impl Popup {
                 let picture_at = Rect::new(at.x, at.y, at.w, preview_height);
                 ops.push(Op::Round { x: at.x as f32, y: at.y as f32, w: at.w as f32, h: preview_height as f32, r: 0.0, colour: look.mat });
                 if let Some(id) = row.preview {
-                    thumbnails.push((id, picture_at));
+                    // The compositor draws over our pixels. Keep the
+                    // pointer outline outside the thumbnail.
+                    let inset = (2.0 * s).round() as i32;
+                    thumbnails.push((id, Rect::new(picture_at.x + inset, picture_at.y + inset,
+                        picture_at.w - 2 * inset, picture_at.h - inset)));
                 }
                 if let Some(face) = &row.face {
                     // Windows draws the thumbnail over this icon when the source can be previewed.
@@ -217,7 +232,7 @@ impl Popup {
             let close_width = close.map_or(0, |_| (30.0 * s).round() as i32);
             caption(&row.text, Rect::new(line.x + offset, line.y, line.w - offset - pad - close_width, line.h), false, &mut ops);
             if let Some(action) = &row.action {
-                self.hits.push(Hit { at: Rect::new(at.x, at.y, at.w - close_width, at.h), number, id: row.id.clone(), name: row.text.clone(), action: action.clone() });
+                self.hits.push(Hit { at, number, id: row.id.clone(), name: row.text.clone(), action: action.clone() });
             }
             if let Some(action) = close {
                 let at = Rect::new(line.right() - close_width, line.y, close_width, line.h);
@@ -241,7 +256,7 @@ impl Popup {
             sheet
         });
         *sheet.borrow_mut() = Sheet {
-            window: self.glass.0, title: if self.card.title.is_empty() { "Dock menu".into() } else { self.card.title.clone() },
+            window: self.glass.0, title: if self.card.title.is_empty() { "Rocker’s taskbar menu".into() } else { self.card.title.clone() },
             at: self.at, press: Some(press),
             cells: self.hits.iter().map(|hit| Named {
                 id: hit.number, key: hit.id.clone(), name: hit.name.clone(),

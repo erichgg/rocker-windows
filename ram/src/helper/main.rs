@@ -37,7 +37,7 @@ fn once(show: Show) -> Result<String, String> {
     match job.run(Ask::Show(show), &mut ThisPc) {
         Answer::Done => {}
         Answer::Game(name) => return Err(format!("{name} is running, so the lights were left alone. Close it and try again")),
-        Answer::No(why) => return Err(why),
+        Answer::No(why) | Answer::Busy(why) => return Err(why),
         Answer::Found(_) => unreachable!("that's only for Find"),
     }
     // Ask the sticks what they show now, and say it either way.

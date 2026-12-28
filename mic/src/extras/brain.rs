@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::sounds::Sound;
-use crate::screens::words::{Tone, muted};
+use crate::screens::words::{Tone, muted, muted_head};
 use crate::{Hears, Now, State};
 
 /// A mute is read back in a few thousandths of a second. This long without it, and he's told it may not have worked.
@@ -24,7 +24,7 @@ pub struct Sign {
     /// even when the signs are off.
     pub alarm: bool,
     pub head: String,
-    /// The second line, in three parts, because the keys are drawn in orange: "Discord is listening.", "Ctrl Alt M", "unmutes".
+    /// The second line, in three parts, because the keys are drawn in orange: "Discord is listening.", "Ctrl+Alt+M", "unmutes".
     pub sub: String,
     pub keys: String,
     pub does: String,
@@ -51,7 +51,7 @@ enum Talk {
 
 #[derive(Debug, Default)]
 pub struct Brain {
-    /// "Ctrl Alt M". Empty while the shortcut isn't ours.
+    /// "Ctrl+Alt+M". Empty while the shortcut isn't ours.
     pub keys: String,
     /// "Mouse back".
     pub talk_key: String,
@@ -197,9 +197,9 @@ impl Brain {
     fn say(&self, muted: bool) -> Vec<Do> {
         let now = &self.now;
         if muted {
-            let head = "Muted everywhere";
+            let head = muted_head(now);
             let sign = if now.mics.is_empty() {
-                self.sign(Tone::Muted, head, "No mic plugged in. The next one starts muted")
+                self.sign(Tone::Muted, head, "The next one starts muted")
             } else if self.talk == Some(Talk::Shut) {
                 self.sign_and_keys(Tone::Muted, head, format!("{} is off too.", self.talk_key), "turns it back on")
             } else {
@@ -210,6 +210,9 @@ impl Brain {
         let hear: Vec<&str> = now.apps.iter().filter(|a| now.hears(a) == Hears::Yes).map(|a| a.name.as_str()).collect();
         let (tone, sub) = match hear[..] {
             _ if now.mics.is_empty() => (Tone::Good, "No mic plugged in. The next one starts on".to_string()),
+            [] if now.apps.iter().any(|a| now.hears(a) == Hears::DiscordUnknown) => {
+                (Tone::Good, "Discord has the mic open. Mute unknown".into())
+            }
             [] => (Tone::Good, "Nobody's listening".into()),
             [one] => (Tone::Bad, format!("{one} is listening")),
             _ => (Tone::Bad, format!("{} apps are listening", hear.len())),
@@ -251,7 +254,7 @@ impl Brain {
             return if was.mute_all != now.mute_all || was == Now::default() { vec![] } else { all };
         }
         // He's talking to an app that can't hear him, most likely T3 Code.
-        let new = now.apps.iter().find(|a| after && a.state == State::Listening && !was.apps.iter().any(|w| w.key == a.key && w.state == State::Listening));
+        let new = now.apps.iter().find(|a| after && !a.discord() && a.state == State::Listening && !was.apps.iter().any(|w| w.key == a.key && w.state == State::Listening));
         match new {
             Some(app) if was != Now::default() => vec![self.sign_and_keys(Tone::Muted, "Your mic is muted", format!("{} is listening.", app.name), "unmutes")],
             _ => vec![],

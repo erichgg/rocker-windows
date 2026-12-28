@@ -48,7 +48,11 @@ pub struct View {
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source { Icon, Dock, Shortcut, Settings }
+
 struct Open {
+    source: Source,
     number: u64,
     win: PanelWindow,
     view: View,
@@ -59,7 +63,7 @@ struct Open {
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
-    static LEFT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LEFT: Cell<Option<(Source, Instant)>> = const { Cell::new(None) };
 }
 
 pub fn is_open() -> bool {
@@ -67,16 +71,27 @@ pub fn is_open() -> bool {
 }
 
 /// Open it over this point, or close it.
-pub(super) fn toggle(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log) {
+pub(super) fn toggle(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log, source: Source) {
     let say = log.clone();
     let went = stage::run(move || {
         if SHOWN.load(Relaxed) {
-            return close();
-        }
-        if LEFT.take().is_some_and(|t| t.elapsed() < SAME_CLICK) {
+            let same = OPEN.with_borrow(|slot| slot.as_ref().is_some_and(|o| o.source == source));
+            if same && source != Source::Settings { return close(); }
+            OPEN.with_borrow_mut(|slot| {
+                if let Some(open) = slot {
+                    open.source = source;
+                    let global = open.win.global::<ui::Mic>();
+                    global.set_direct(source == Source::Settings);
+                    global.set_more(source == Source::Settings);
+                    stage::keyboard_to(&open.win, |_| {});
+                }
+            });
             return;
         }
-        if let Err(e) = open(mic, view, at, made, log.clone()) {
+        if LEFT.take().is_some_and(|(from, t)| from == source && source != Source::Settings && t.elapsed() < SAME_CLICK) {
+            return;
+        }
+        if let Err(e) = open(mic, view, at, made, log.clone(), source) {
             log(&format!("FAILED mic: its panel can't open: {e}"));
             close();
         }
@@ -129,7 +144,7 @@ fn put(win: &PanelWindow, new: &View, was: Option<&View>, fixture: bool) {
 }
 
 /// An app's own picture, read from its program once and kept, so opening the panel again reads nothing.
-fn picture(program: &str) -> Option<slint::Image> {
+pub fn picture(program: &str) -> Option<slint::Image> {
     thread_local! {
         static KEPT: RefCell<std::collections::HashMap<String, Option<slint::Image>>> = RefCell::default();
     }
@@ -194,13 +209,15 @@ fn first_size(lines: usize, room: f32) -> [f32; 2] {
     [336.0, rest + fits * 32.0]
 }
 
-fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log) -> Result<(), String> {
+fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log, source: Source) -> Result<(), String> {
     let (work, scale) = screen(at);
+    let dock = at == Handle::DOCK;
     let place = move |size: [f32; 2]| {
         let size = size.map(|v| (v * scale).round() as i32);
-        (beside(at, size, work, (GAP * scale) as i32), size.map(|v| v as u32))
+        let point = if dock { Handle::above_dock(work, scale, size) } else { beside(at, size, work, (GAP * scale) as i32) };
+        (point, size.map(|v| v as u32))
     };
-    let room = (work[3] - work[1]) as f32 / scale - 2.0 * GAP;
+    let room = (work[3] - work[1]) as f32 / scale - if dock { 90.0 + GAP } else { 2.0 * GAP };
     // The toolkit asks where it goes when it's made, which is before it can say how tall it is.
     let (to, size) = place(first_size(view.words.lines.len(), room));
     stage::place_next([to.0, to.1], size);
@@ -208,6 +225,8 @@ fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log) -
     let win = build_in(&view, room, fixture).map_err(|e| e.to_string())?;
     let number = OPENED.fetch_add(1, Relaxed);
     let global = win.global::<ui::Mic>();
+    global.set_direct(source == Source::Settings);
+    global.set_more(source == Source::Settings);
     global.on_press(move || mic.toggle());
     global.on_close(close);
     global.on_flip(move |id| {
@@ -227,8 +246,8 @@ fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log) -
     });
     // Only this one: the last thing a closed window hears is that it lost the keyboard, and the next may be open by then.
     let lost = move || {
-        if OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.number == number)) {
-            LEFT.set(Some(Instant::now()));
+        if let Some(source) = OPEN.with_borrow(|o| o.as_ref().filter(|o| o.number == number).map(|o| o.source)) {
+            LEFT.set(Some((source, Instant::now())));
             close();
         }
     };
@@ -237,7 +256,7 @@ fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log) -
     again.start(TimerMode::Repeated, AGAIN, move || mic.refresh());
     let shown = win.show();
     let ours = win.clone_strong();
-    OPEN.set(Some(Open { number, win, view, fixture, _again: again, _sound: sound }));
+    OPEN.set(Some(Open { source, number, win, view, fixture, _again: again, _sound: sound }));
     SHOWN.store(true, Relaxed);
     shown.map_err(|e| e.to_string())?;
     ours.invoke_start();
@@ -254,7 +273,7 @@ fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log) -
     Ok(())
 }
 
-/// The "Everything" slider: the PC's own volume, or a made-up one.
+/// Volume of the current output, or the stand-in.
 fn volume(win: &PanelWindow, made: Option<Made>, log: &Log) -> Option<Sound> {
     let global = win.global::<ui::Mic>();
     if let Some(made) = made {
@@ -272,6 +291,9 @@ fn volume(win: &PanelWindow, made: Option<Made>, log: &Log) -> Option<Sound> {
     let sound = Sound::start(log.clone(), move |now| {
         let _ = weak.upgrade_in_event_loop(move |win| {
             let mic = win.global::<ui::Mic>();
+            let (name, full) = now.output_labels();
+            mic.set_output_name(name.into());
+            mic.set_output_full(full.into());
             mic.set_has_volume(now.output.is_some());
             mic.set_volume(now.volume);
         });
@@ -334,11 +356,12 @@ fn screen((x, y): (i32, i32)) -> ([i32; 4], f32) {
     let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dpi, mut same) = (96, 96);
     unsafe {
-        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let point = if (x, y) == Handle::DOCK { POINT::default() } else { POINT { x, y } };
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
         let _ = GetMonitorInfoW(monitor, &mut screen);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
     }
-    let work = screen.rcWork;
+    let work = if (x, y) == Handle::DOCK { screen.rcMonitor } else { screen.rcWork };
     ([work.left, work.top, work.right, work.bottom], dpi as f32 / 96.0)
 }
 
@@ -351,6 +374,12 @@ fn beside((x, y): (i32, i32), [w, h]: [i32; 2], [left, top, right, bottom]: [i32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_panels_leave_eight_above_the_dock_and_fourteen_on_the_right() {
+        assert_eq!(Handle::above_dock([0, 0, 1920, 1080], 1.0, [300, 400]), (1606, 590));
+        assert_eq!(Handle::above_dock([0, 0, 2560, 1440], 1.5, [450, 600]), (2089, 705));
+    }
 
     #[test]
     fn it_stays_on_the_screen_and_clear_of_the_taskbar() {

@@ -61,6 +61,15 @@ pub struct Settings {
     /// They're off because it's locked now. Kept here so a restart while it's locked can still put them back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// The keyboard and mousemat go red for as long as an app hears him through a microphone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub red_listening: bool,
+    /// They're red because of that now. Kept here so Rocker starting again can still put them back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub red_now: bool,
+    /// The keys that send all sound to the next output, as "Ctrl+Alt+O". None until he sets some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_keys: Option<String>,
     /// The memory lights have a colour waiting for a game to close. The tray sends it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ram_waits: bool,
@@ -195,15 +204,21 @@ impl Settings {
         }
     }
 
+    /// What this light should have now, as far as anyone knows.
+    pub fn showing(&self, id: LightId) -> Option<&Light> {
+        self.last.get(id).or_else(|| self.looks.get(self.look.as_ref()?)?.get(id))
+    }
+
     /// What Undo can put back: everything he chose, and nothing the program only noticed.
     pub fn choices(&self) -> Settings {
-        Settings { mouse: None, last: Look::default(), before_off: Look::default(), board_last_sent: None, recent: Vec::new(), locked: false, ..self.clone() }
+        Settings { mouse: None, last: Look::default(), before_off: Look::default(), board_last_sent: None, recent: Vec::new(), locked: false, red_now: false, output_keys: None, ..self.clone() }
     }
 
     pub fn put_back_choices(&mut self, was: &Settings) {
         let now = std::mem::replace(self, was.clone());
-        (self.mouse, self.last, self.before_off, self.recent, self.locked) =
-            (now.mouse, now.last, now.before_off, now.recent, now.locked);
+        // The tray saves the output's keys, after its own window asked for them, so they aren't a step here either.
+        (self.mouse, self.last, self.before_off, self.recent, self.locked, self.red_now, self.output_keys) =
+            (now.mouse, now.last, now.before_off, now.recent, now.locked, now.red_now, now.output_keys);
     }
 }
 

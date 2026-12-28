@@ -45,7 +45,7 @@ pub struct Switch {
 pub trait Extras: Send {
     /// Called once. Keep the handle: it works from any thread.
     fn start(&mut self, mic: Handle);
-    /// "Ctrl Alt M", for the button. Empty when there's no shortcut.
+    /// "Ctrl+Alt+M", for the button. Empty when there's no shortcut.
     fn keys(&self) -> String;
     /// Something changed. What was so, and what is. The first time, both are what there is.
     fn changed(&mut self, was: &Now, now: &Now);
@@ -98,6 +98,11 @@ impl Drop for Screens {
 /// Ask the running icon for something, from any program.
 pub fn ask(what: Ask) {
     Handle::find(MADE_UP.load(Ordering::Relaxed) || crate::fixture_mode()).ask(what);
+}
+
+/// A quick control can report a missing icon instead of appearing to do nothing.
+pub fn try_ask(what: Ask) -> bool {
+    Handle::find(MADE_UP.load(Ordering::Relaxed) || crate::fixture_mode()).try_ask(what)
 }
 
 /// What the line on Desk Control's own panel says, for as long as this is alive. It only reads, and never mutes anything.

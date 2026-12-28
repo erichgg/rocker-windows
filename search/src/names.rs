@@ -44,7 +44,7 @@ pub fn letters(text: &[u8]) -> u32 {
         return of(text);
     }
     // A few letters from elsewhere turn into plain ones when they're made small.
-    of(text) | of(String::from_utf8_lossy(text).to_lowercase().as_bytes())
+    of(text) | of(crate::score::folded(&String::from_utf8_lossy(text)).as_bytes())
 }
 
 const NONE: u32 = u32::MAX;
@@ -108,6 +108,8 @@ struct Saved {
     view: *const u8,
     rows: *const Row,
     letters: *const u32,
+    // Only an older index whose masks missed accents needs a private copy.
+    repaired: Vec<u32>,
     text: *const u8,
     count: usize,
     text_len: usize,
@@ -120,7 +122,7 @@ unsafe impl Sync for Saved {}
 impl Saved {
     fn none() -> Saved {
         let nothing = std::ptr::NonNull::<Row>::dangling().as_ptr();
-        Saved { _file: None, view: std::ptr::null(), rows: nothing, letters: nothing.cast(), text: nothing.cast(), count: 0, text_len: 0 }
+        Saved { _file: None, view: std::ptr::null(), rows: nothing, letters: nothing.cast(), repaired: Vec::new(), text: nothing.cast(), count: 0, text_len: 0 }
     }
 
     /// The whole file, and how long it is. Nothing is read until it's looked at.
@@ -139,7 +141,7 @@ impl Saved {
             if view.is_null() {
                 return Err(failed);
             }
-            Ok((Saved { _file: Some(file), view, ..Saved::none() }, len))
+            Ok((Saved { _file: Some(file), view, repaired: Vec::new(), ..Saved::none() }, len))
         }
     }
 
@@ -558,12 +560,27 @@ impl Names {
         if text_so_far as usize != text_len || !sorted || !whole {
             return Err(bad());
         }
+        let mut repaired = Vec::new();
+        for (i, r) in rows.iter().enumerate().filter(|(_, row)| row.flags & WIDE != 0) {
+            let at = r.name as usize;
+            let mask = letters(&text[at..at + r.len as usize]);
+            if mask != saved.letters()[i] {
+                if repaired.is_empty() {
+                    repaired = saved.letters().to_vec();
+                }
+                repaired[i] = mask;
+            }
+        }
+        if !repaired.is_empty() {
+            saved.letters = repaired.as_ptr();
+            saved.repaired = repaired;
+        }
         Ok(Names::over(saved, roots))
     }
 
     /// For measuring: how many bytes of the program's own memory the list takes. The saved copy isn't in it.
     pub fn bytes(&self) -> usize {
-        let changed = self.changed.capacity() * (4 + ROW) + self.marks.capacity() * 8;
+        let changed = self.saved.repaired.capacity() * 4 + self.changed.capacity() * (4 + ROW) + self.marks.capacity() * 8;
         // Each folder with new rows has a list of them.
         let inside = self.new_in.capacity() * (4 + size_of::<Vec<u32>>()) + if self.new_in.is_empty() { 0 } else { self.new_rows.capacity() * 4 };
         changed + inside + self.new_text.capacity() + self.new_rows.capacity() * ROW + self.new_letters.capacity() * 4
@@ -688,6 +705,20 @@ mod tests {
         assert_eq!(n.path(id), Path::new(r"C:\Made\Up\garden\Tulips.txt"));
         assert_eq!(n.find(Path::new(r"C:\Made\Up\garden\daisies.txt")), None);
         assert_eq!(n.find(Path::new(r"D:\Elsewhere\todo.txt")), None);
+    }
+
+    #[test]
+    fn an_old_letter_filter_still_finds_cafe() {
+        let path = std::env::temp_dir().join(format!("desk-search-accents-{}.bin", std::process::id()));
+        let mut names = sample();
+        let (id, _) = names.put(0, &file("café"));
+        names.new_letters[id as usize] = letters(b"caf");
+        names.save(&path).unwrap();
+        let back = Names::load(&path, names.roots()).unwrap();
+        let id = (0..back.end()).find(|&i| back.name(i) == "café").unwrap();
+        assert_eq!(back.letters(id), letters(b"cafe"));
+        drop(back);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

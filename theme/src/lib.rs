@@ -32,6 +32,9 @@ pub struct Theme {
 }
 
 const RED: Rgb = rgb(0xFF4F3A);
+/// Rocker's own mark, on dark and on light. Decision (28 December 2026): "there's too many, so I think it's getting it wrong or
+/// distracted." One logo in every theme, and the other tools' icons still follow the theme.
+const ROCKER: [[Rgb; 2]; 2] = [[RED, rgb(0xF4ECDD)], [rgb(0xC41100), rgb(0x1E1D20)]];
 const YELLOW: Rgb = rgb(0xFFC53A);
 const ORANGE: Rgb = rgb(0xFF8A2B);
 
@@ -43,7 +46,7 @@ pub const THEMES: [Theme; 5] = [
         background: rgb(0x1B1A1D),
         accent: YELLOW,
         body: rgb(0xF4ECDD),
-        lit: &[(Tool::Rocker, RED), (Tool::Volume, ORANGE), (Tool::Mic, RED), (Tool::Clipboard, ORANGE)],
+        lit: &[(Tool::Volume, ORANGE), (Tool::Mic, RED), (Tool::Clipboard, ORANGE)],
     },
     Theme { id: "lit-switch", name: "Lit switch", background: rgb(0x161416), accent: rgb(0xFF4438), body: rgb(0xEDE9E6), lit: &[] },
     Theme { id: "guitar-amp", name: "Guitar amp", background: rgb(0x1A1815), accent: rgb(0xD9B15A), body: rgb(0xF3E9D2), lit: &[] },
@@ -180,6 +183,9 @@ impl Mode {
 impl Look {
     /// The lit piece and the body of a tool's mark. On something light, the lit piece goes darker until it can be seen.
     pub fn mark(&self, tool: Tool, dark: bool) -> [Rgb; 2] {
+        if tool == Tool::Rocker {
+            return ROCKER[usize::from(!dark)];
+        }
         let lit = self.theme.and_then(|t| t.lit.iter().find(|l| l.0 == tool)).map_or(self.colours.hot, |l| l.1);
         if dark {
             return [lit, self.theme.map_or_else(|| palette::body(self.colours.hot), |t| t.body)];
@@ -315,10 +321,12 @@ mod tests {
     #[test]
     fn marks_are_the_mockups() {
         let drum = Chosen::default();
-        assert_eq!(drum.look_in(true).mark(Tool::Rocker, true), [RED, rgb(0xF4ECDD)]);
         assert_eq!(drum.look_in(true).mark(Tool::Search, true), [YELLOW, rgb(0xF4ECDD)]);
         for t in THEMES.iter().map(|t| t.id).chain([OWN]) {
             let look = Chosen { theme: t.into(), ..Chosen::default() }.look_in(true);
+            assert_eq!([look.mark(Tool::Rocker, true), look.mark(Tool::Rocker, false)], ROCKER, "one logo, and not one for each theme");
+            let [lit, body] = ROCKER[0];
+            assert!(contrast(lit, look.colours.panel) >= 4.5 && contrast(body, look.colours.panel) >= 7.0, "the logo on dark {t}");
             for tool in Tool::ALL {
                 let ([lit, body], on) = (look.mark(tool, false), look_light(t));
                 assert!(contrast(lit, on) >= 4.5 && contrast(body, on) >= 7.0, "{t} {tool:?} on light");

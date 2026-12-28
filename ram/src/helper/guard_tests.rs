@@ -131,12 +131,30 @@ fn nothing_ever_saves_for_good() {
 fn sticks_move_once_each_and_only_from_the_start() {
     let fake = Fake::at([0x77, 0x77]);
     let mut g = fake.guard();
-    g.move_sticks().unwrap();
+    assert!(g.prove_sticks().unwrap());
+    assert_eq!(g.named(), &Place::STICKS);
+    assert!(g.proven(Place::Start).is_err());
     assert_eq!(fake.0.borrow().chips.iter().map(|c| c.address).collect::<Vec<_>>(), [0x71, 0x73]);
     assert_eq!(fake.written(), [(0x77, 0x80F8, vec![1]), (0x77, 0x80F9, vec![0xE2]), (0x77, 0x80F8, vec![3]), (0x77, 0x80F9, vec![0xE6])]);
     // Something in the way stops it before anything is written.
     let fake = Fake::at([0x77, 0x77]);
     fake.0.borrow_mut().stranger = Some(0x71);
-    assert!(fake.guard().move_sticks().is_err());
+    assert!(fake.guard().prove_sticks().is_err());
     assert!(fake.written().is_empty());
+}
+
+#[test]
+fn a_lost_reply_cancels_the_old_proof_and_never_repeats_a_completed_move() {
+    for to in Place::STICKS {
+        let fake = Fake::at([0x77, 0x77]);
+        fake.0.borrow_mut().lose_move_reply = Some(to.address());
+        let mut g = fake.guard();
+        assert!(g.prove_sticks().unwrap_err().contains("lost the reply"));
+        assert!(g.proven(Place::Start).is_err() && g.proven(to).is_err());
+        assert_eq!(fake.0.borrow().sent.last(), Some(&(0x77, What::Write(to.address() << 1))));
+        let mut next = fake.guard();
+        next.prove_sticks().unwrap();
+        assert_eq!(next.named(), &Place::STICKS);
+        assert_eq!(fake.written(), [(0x77, 0x80F8, vec![1]), (0x77, 0x80F9, vec![0xE2]), (0x77, 0x80F8, vec![3]), (0x77, 0x80F9, vec![0xE6])]);
+    }
 }

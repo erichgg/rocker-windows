@@ -23,6 +23,7 @@ struct Fake {
     from: Source,
     page: Option<String>,
     text: Option<String>,
+    html: bool,
     files: Option<Vec<PathBuf>>,
     dib: Option<Vec<u8>>,
     /// What was read, in order.
@@ -57,7 +58,7 @@ impl Board for Fake {
         self.dib.clone().map(Raw::Dib)
     }
     fn rich(&self) -> [Option<Vec<u8>>; 2] {
-        [None, None]
+        [self.html.then(|| b"<span>Selection</span>".to_vec()), None]
     }
 }
 
@@ -194,7 +195,8 @@ fn none_of_forty_secrets_is_saved_and_everything_ordinary_is() {
     k.keeper.change(|s| s.on = true);
     let all = secrets();
     assert_eq!(all.len(), 40);
-    let ordinary = |t: &str| Fake { text: Some(t.into()), from: source(Some(FIREFOX), FIREFOX, "A page — Mozilla Firefox"), ..Default::default() };
+    // These are ordinary page selections. Plain Firefox writes are covered separately below.
+    let ordinary = |t: &str| Fake { text: Some(t.into()), html: true, from: source(Some(FIREFOX), FIREFOX, "A page — Mozilla Firefox"), ..Default::default() };
     // An ordinary copy between each two secrets, so nothing carries over from one to the next.
     let words = [
         "https://slint.dev/docs", "The panel opens in under 50 ms.", "#FF9A2E", "cargo build --release", "Kitchen shelf: 82 cm wide", "Thanks, Tuesday works for me.",
@@ -310,12 +312,36 @@ fn labelled_passwords_are_skipped_without_losing_ordinary_copies() {
         assert!(matches!(take(&copy(text), 0), Taken::Skip(Why::Secret)), "an explicit password field was kept");
     }
     for text in ordinary {
-        assert!(matches!(take(&copy(text), 0), Taken::Keep(_)), "ordinary copy was filtered: {text}");
+        assert!(matches!(take(&Fake { html: true, ..copy(text) }, 0), Taken::Keep(_)), "page selection was filtered: {text}");
+        // These were previously kept in plain Firefox text. They are indistinguishable from an
+        // extension copy, so the user can now recover them with Keep it. A selection still passes.
+        if matches!(text, "forest lantern pocket" | "silver-fern") {
+            assert!(matches!(take(&copy(text), 0), Taken::Skip(Why::Firefox)));
+        } else {
+            assert!(matches!(take(&copy(text), 0), Taken::Keep(_)), "ordinary copy was filtered: {text}");
+        }
     }
 }
 
 // The six synthetic strings missed in the original twelve-case review.
 const BY_HAND: [&str; 6] = ["Summer2026!", "hunter2", "MyDog2019", "fluffybunny", "correct horse battery staple", "correct-horse-battery-staple"];
+
+#[test]
+fn firefox_plain_text() {
+    let firefox = |text: &str| Fake { text: Some(text.into()), from: source(Some(FIREFOX), "other.exe", ""), ..Default::default() };
+    let skip = |text: &str| matches!(take(&firefox(text), 0), Taken::Skip(_));
+    for text in BY_HAND { assert!(skip(text)); }
+    for text in ["one", "one two three", "one two three four five six seven eight nine ten"] { assert!(skip(text)); }
+    for text in ["one two", "one two three.", "one two three four five six seven eight nine ten eleven",
+        "https://example.com", "person@example.com", "src/file.rs", "one\ntwo", "cargo build --release"] { assert!(!skip(text)); }
+    assert!(matches!(take(&Fake { html: true, ..firefox("one two three") }, 0), Taken::Keep(_)));
+    let words: Vec<_> = include!("ordinary_copies.rs").into_iter().filter(|s| s.split_whitespace().count() == 1).collect();
+    let lost = words.iter().filter(|s| skip(s)).count();
+    let extra = words.iter().filter(|s| matches!(take(&firefox(s), 0), Taken::Skip(Why::Firefox))).count();
+    let plain = words.iter().filter(|s| s.chars().all(char::is_alphabetic)).collect::<Vec<_>>();
+    println!("ordinary alphabetic words dropped {}/{}", plain.iter().filter(|s| skip(s)).count(), plain.len());
+    println!("ordinary single tokens dropped {lost}/{}, of which {extra} are Firefox guesses", words.len());
+}
 
 #[test]
 fn history_needs_one_explicit_opt_in() {

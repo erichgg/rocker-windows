@@ -84,6 +84,12 @@ fn the_driver_is_closed_after_every_command_even_a_failed_one() {
         assert_eq!(fake.0.borrow().sent.len(), n + 1, "it stops there, and doesn't try again");
         assert_eq!(fake.0.borrow().open, 0);
         assert!(job.shown.is_none(), "a colour that got halfway isn't taken for shown");
+        fake.0.borrow_mut().sent.pop(); // The failed attempt was recorded, but never reached the chip.
+        fake.0.borrow_mut().fails_after = None;
+        assert_eq!(job.run(Ask::Show(CYAN), &mut fake.clone()), Answer::Done, "next request after message {n}");
+        let moves: Vec<_> = fake.written().into_iter().filter(|(_, r, _)| *r == 0x80F9).collect();
+        assert_eq!(moves, [(0x77, 0x80F9, vec![0xE2]), (0x77, 0x80F9, vec![0xE6])], "after message {n}");
+        same_as(CYAN, &fake);
     }
 }
 
@@ -101,11 +107,132 @@ fn the_old_colour_is_sent_again_after_a_new_one_failed_halfway() {
 }
 
 #[test]
-fn one_stick_missing_or_already_moved_changes_nothing() {
-    for start in [[0x71, 0x01], [0x01, 0x73], [0x71, 0x77], [0x77, 0x01], [0x01, 0x02]] {
+fn a_missing_stick_or_an_unexpected_move_never_gets_a_colour() {
+    for start in [[0x71, 0x01], [0x01, 0x73], [0x77, 0x73], [0x77, 0x01], [0x01, 0x02]] {
         let fake = Fake::at(start);
         assert!(matches!(Job::default().run(Ask::Show(CYAN), &mut fake.clone()), Answer::No(_)), "{start:02X?}");
-        assert!(fake.written().iter().all(|(at, ..)| *at == 0x77), "no colour was set");
+        let writes = fake.written();
+        assert!(writes.iter().all(|(at, ..)| *at == 0x77), "no colour was set");
+        if start.contains(&0x73) {
+            assert!(writes.is_empty(), "Rocker never moves the second stick first");
+        }
+    }
+}
+
+#[test]
+fn only_opening_the_controller_can_ask_for_a_retry() {
+    let mut pc = Fake::at([0x71, 0x73]);
+    let mut job = Job::default();
+    pc.0.borrow_mut().busy = 3;
+    for _ in 0..3 {
+        assert!(matches!(job.run(Ask::Show(CYAN), &mut pc), Answer::Busy(_)));
+        assert!(pc.0.borrow().sent.is_empty());
+    }
+    assert_eq!(job.run(Ask::Show(CYAN), &mut pc), Answer::Done);
+    assert_eq!(pc.written().len(), 20);
+    for wrong_controller in [true, false] {
+        let mut bad = Fake::at([0x71, 0x73]);
+        if wrong_controller {
+            bad.0.borrow_mut().controller = 0;
+        } else {
+            bad.0.borrow_mut().protected = false;
+        }
+        assert!(matches!(Job::default().run(Ask::Show(CYAN), &mut bad), Answer::No(_)));
+        assert!(bad.0.borrow().sent.is_empty());
+    }
+}
+
+#[test]
+fn a_slow_move_repeats_only_listens_at_the_destination() {
+    let mut pc = Fake::at([0x77, 0x77]);
+    pc.0.borrow_mut().settle = Duration::from_millis(30);
+    let start = pc.0.borrow().now;
+    assert_eq!(Job::default().run(Ask::Show(CYAN), &mut pc), Answer::Done);
+    assert_eq!(pc.0.borrow().now - start, Duration::from_millis(60));
+    for to in [0x71, 0x73] {
+        let sent = &pc.0.borrow().sent;
+        let after = 1 + sent.iter().position(|&m| m == (0x77, What::Write(to << 1))).unwrap();
+        assert_eq!(&sent[after..after + 7], &[(to, What::Listen); 7]);
+        assert_eq!(sent[after + 7], (to, What::Read(0xA0)));
+    }
+    assert_eq!(pc.written().iter().filter(|(_, r, _)| *r == 0x80F9).count(), 2);
+    same_as(CYAN, &pc);
+}
+
+#[test]
+fn a_silent_destination_stops_at_the_deadline_and_a_later_command_can_resume() {
+    let mut pc = Fake::at([0x77, 0x77]);
+    let mut job = Job::default();
+    let start = pc.0.borrow().now;
+    pc.0.borrow_mut().settle = Duration::from_secs(60);
+    assert!(matches!(job.run(Ask::Show(CYAN), &mut pc), Answer::No(_)));
+    assert_eq!(pc.0.borrow().now - start, Duration::from_millis(200));
+    assert_eq!(pc.0.borrow().sent.last(), Some(&(0x71, What::Listen)));
+    assert_eq!(pc.written(), [(0x77, 0x80F8, vec![1]), (0x77, 0x80F9, vec![0xE2])]);
+    assert_eq!(pc.0.borrow().open, 0);
+    pc.0.borrow_mut().now += Duration::from_secs(60);
+    pc.0.borrow_mut().settle = Duration::ZERO;
+    assert_eq!(job.run(Ask::Show(CYAN), &mut pc), Answer::Done);
+    assert_eq!(&pc.written()[..2], &[(0x77, 0x80F8, vec![3]), (0x77, 0x80F9, vec![0xE6])]);
+    same_as(CYAN, &pc);
+}
+
+#[test]
+fn a_new_helper_can_finish_the_second_move_only_after_both_names_match() {
+    for wrong in [None, Some(0), Some(1)] {
+        let fake = Fake::at([0x71, 0x77]);
+        if let Some(i) = wrong {
+            fake.0.borrow_mut().chips[i].registers.insert(0x1000, b'C');
+        }
+        let answer = Job::default().run(Ask::Find, &mut fake.clone());
+        if wrong.is_some() {
+            assert!(matches!(answer, Answer::No(_)));
+            assert!(fake.written().is_empty());
+        } else {
+            assert!(matches!(answer, Answer::Found(_)));
+            assert_eq!(fake.written(), [(0x77, 0x80F8, vec![3]), (0x77, 0x80F9, vec![0xE6])]);
+        }
+    }
+}
+
+#[test]
+fn an_acknowledged_move_that_did_nothing_stops_before_the_next_slot() {
+    let fake = Fake::at([0x77, 0x77]);
+    fake.0.borrow_mut().chips[0].slot = 0;
+    assert!(matches!(Job::default().run(Ask::Show(CYAN), &mut fake.clone()), Answer::No(_)));
+    assert_eq!(fake.written(), [(0x77, 0x80F8, vec![1]), (0x77, 0x80F9, vec![0xE2])]);
+}
+
+#[test]
+fn a_shared_answer_cannot_name_either_chip_after_the_move() {
+    // 'A' & 'C' reads as 'A' until the responders separate. Also start with old names on file.
+    for i in 0..2 {
+        let fake = Fake::at([0x71, 0x73]);
+        let mut job = Job::default();
+        assert!(matches!(job.run(Ask::Find, &mut fake.clone()), Answer::Found(_)));
+        for chip in &mut fake.0.borrow_mut().chips { chip.address = 0x77; }
+        fake.0.borrow_mut().chips[i].registers.insert(0x1000, b'C');
+        let Answer::No(why) = job.run(Ask::Show(CYAN), &mut fake.clone()) else { panic!("accepted chip {i}") };
+        assert!(why.contains("CUDA0"), "{why}");
+        assert_eq!(fake.written(), [(0x77, 0x80F8, vec![1]), (0x77, 0x80F9, vec![0xE2])]);
+        assert!(matches!(job.run(Ask::Find, &mut fake.clone()), Answer::No(_)));
+        assert!(fake.written().is_empty(), "a failed move must not leave trusted names behind");
+    }
+}
+
+#[test]
+fn remapping_drops_the_old_colour_even_during_readback() {
+    for read_first in [false, true] {
+        let mut job = Job::default();
+        let old = Fake::at([0x71, 0x73]);
+        assert_eq!(job.run(Ask::Show(CYAN), &mut old.clone()), Answer::Done);
+        let reset = Fake::at([0x77, 0x77]);
+        if read_first {
+            assert!(matches!(job.run(Ask::Find, &mut reset.clone()), Answer::Found(_)));
+        }
+        let next = if read_first { CYAN } else { Show::Off };
+        assert_eq!(job.run(Ask::Show(next), &mut reset.clone()), Answer::Done);
+        same_as(next, &reset);
     }
 }
 

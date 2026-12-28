@@ -694,6 +694,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn index(&self) -> Vec<(u64, State)> {
+        self.all.iter().map(|(&id, e)| (id, e.state)).collect()
+    }
+
+    /// Read just one row, trying the second list if the first is damaged.
+    pub(crate) fn one(&mut self, id: u64) -> Option<Head> {
+        let entry = self.all.get(&id)?;
+        let mut bytes = vec![0; entry.len as usize];
+        self.lists.iter_mut().zip(entry.at).find_map(|(file, at)| {
+            if at == NOWHERE { return None; }
+            file.seek(SeekFrom::Start(at + BODY as u64)).ok()?;
+            file.read_exact(&mut bytes).ok()?;
+            Head::unpack(&self.key.open(&id.to_le_bytes(), &bytes)?)
+        })
+    }
+
     /// Read and unlock all of it. What's damaged in one list comes from the other.
     pub fn read(&mut self) -> io::Result<Vec<(u64, State, Head)>> {
         let mut raw = [None, None];

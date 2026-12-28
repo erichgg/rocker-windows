@@ -10,7 +10,7 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 use crate::guard::{Result, Transfer, What, Wires};
-use crate::job::Pc;
+use crate::job::{OpenError, Pc};
 use crate::{games, wide};
 
 /// SmbusI801.bin, from PawnIO.Modules 0.2.12.
@@ -24,6 +24,9 @@ const fn code(function: u32) -> u32 {
     41394 << 16 | function << 2
 }
 
+/// What the module calls itself. Its CHAR4_CONST puts the first letter in the lowest byte.
+const INTEL: u64 = u32::from_le_bytes(*b"i801") as u64;
+
 /// The lock every hardware tool shares.
 const SHARED: &str = r"Global\Access_SMBUS.HTP.Method";
 
@@ -31,16 +34,21 @@ const SHARED: &str = r"Global\Access_SMBUS.HTP.Method";
 struct Lock(HANDLE);
 
 impl Lock {
-    fn take(name: &str) -> Result<Lock> {
+    fn take(name: &str) -> std::result::Result<Lock, OpenError> {
         let h = unsafe { CreateMutexW(null(), 0, wide(name).as_ptr()) };
         if h.is_null() {
-            return Err(format!("the lock hardware tools share couldn't be opened ({})", unsafe { GetLastError() }));
+            return Err(OpenError::Failed(format!("the lock hardware tools share couldn't be opened ({})", unsafe { GetLastError() })));
         }
         match unsafe { WaitForSingleObject(h, 2000) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Lock(h)),
-            _ => {
+            result => {
+                let error = unsafe { GetLastError() };
                 unsafe { CloseHandle(h) };
-                Err("another hardware tool is using the memory wires".into())
+                Err(if result == WAIT_TIMEOUT {
+                    OpenError::Busy("another hardware tool is using the memory wires".into())
+                } else {
+                    OpenError::Failed(format!("waiting for the memory wires failed ({error})"))
+                })
             }
         }
     }
@@ -69,25 +77,37 @@ pub struct Pawn {
     _lock: Lock,
 }
 
+fn check_module(module: &[u8]) -> std::result::Result<(), OpenError> {
+    if sha256(module) != MODULE_IS {
+        return Err(OpenError::Failed(format!("{MODULE} isn't the one this was written for")));
+    }
+    Ok(())
+}
+
+/// Only before a controller is open. Never interpret these codes as retryable on a transfer.
+fn opening(what: &str, error: u32) -> OpenError {
+    let why = format!("{what} ({error})");
+    match error {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_NOT_READY | ERROR_NO_SUCH_DEVICE |
+        ERROR_BUSY | ERROR_SHARING_VIOLATION | ERROR_RETRY | ERROR_SEM_TIMEOUT | ERROR_TIMEOUT | ERROR_IO_DEVICE => OpenError::Busy(why),
+        ERROR_ACCESS_DENIED => OpenError::Failed("PawnIO only answers an administrator".into()),
+        _ => OpenError::Failed(why),
+    }
+}
+
 impl Pawn {
-    fn open() -> Result<Pawn> {
-        let folder = std::env::current_exe().map_err(|e| e.to_string())?;
-        let module = std::fs::read(folder.with_file_name(MODULE)).map_err(|e| format!("{MODULE} couldn't be read: {e}"))?;
-        if sha256(&module) != MODULE_IS {
-            return Err(format!("{MODULE} isn't the one this was written for"));
-        }
+    fn open() -> std::result::Result<Pawn, OpenError> {
+        let folder = std::env::current_exe().map_err(|e| OpenError::Failed(e.to_string()))?;
+        let module = std::fs::read(folder.with_file_name(MODULE)).map_err(|e| OpenError::Failed(format!("{MODULE} couldn't be read: {e}")))?;
+        check_module(&module)?;
         let lock = Lock::take(SHARED)?;
         let path = wide(r"\\?\GLOBALROOT\Device\PawnIO");
         let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
         if h == INVALID_HANDLE_VALUE {
-            return Err(match unsafe { GetLastError() } {
-                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => "PawnIO isn't installed".into(),
-                ERROR_ACCESS_DENIED => "PawnIO only answers an administrator".into(),
-                e => format!("PawnIO couldn't be opened ({e})"),
-            });
+            return Err(opening("PawnIO couldn't be opened", unsafe { GetLastError() }));
         }
         let device = Device(h);
-        talk(&device, LOAD, &module, &mut []).map_err(|e| format!("PawnIO wouldn't take the module ({e})"))?;
+        talk(&device, LOAD, &module, &mut []).map_err(|e| opening("PawnIO wouldn't take the module", e))?;
         Ok(Pawn { device, _lock: lock })
     }
 
@@ -140,7 +160,7 @@ impl Wires for Pawn {
     fn controller(&mut self) -> Result<u32> {
         let mut out = [0; 3];
         self.call("ioctl_identity", &[], &mut out).map_err(|e| format!("the memory wires couldn't be identified ({e})"))?;
-        if out[0] != u64::from_be_bytes(*b"\0\0\0\0i801") {
+        if out[0] != INTEL {
             return Err("PawnIO's module isn't the Intel one".into());
         }
         Ok(out[2] as u32)
@@ -172,7 +192,7 @@ impl Pc for ThisPc {
         games::running()
     }
 
-    fn open(&mut self) -> Result<Pawn> {
+    fn open(&mut self) -> std::result::Result<Pawn, OpenError> {
         Pawn::open()
     }
 }
@@ -184,8 +204,21 @@ mod tests {
     use crate::guard::Place;
 
     #[test]
+    fn a_wrong_module_or_refusal_is_final_but_startup_contention_can_wait() {
+        assert!(matches!(check_module(b"wrong"), Err(OpenError::Failed(_))));
+        for code in [ERROR_ACCESS_DENIED, ERROR_NOT_SUPPORTED, ERROR_INVALID_DATA] {
+            assert!(matches!(opening("load", code), OpenError::Failed(_)));
+        }
+        for code in [ERROR_FILE_NOT_FOUND, ERROR_BUSY, ERROR_RETRY, ERROR_NOT_READY, ERROR_IO_DEVICE] {
+            assert!(matches!(opening("load", code), OpenError::Busy(_)));
+        }
+    }
+
+    #[test]
     fn the_numbers_are_the_modules_own() {
         assert_eq!((LOAD, RUN), (0xA1B2_2084, 0xA1B2_2104));
+        // 'i' | '8' << 8 | '0' << 16 | '1' << 24. The first look at the real sticks, 28 December 2026, stopped on this.
+        assert_eq!(INTEL, 0x3130_3869);
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
@@ -196,7 +229,7 @@ mod tests {
         let name = format!(r"Local\desk-ram-test-{}", std::process::id());
         let mine = Lock::take(&name).unwrap();
         let other = name.clone();
-        assert!(std::thread::spawn(move || Lock::take(&other).is_err()).join().unwrap());
+        assert!(std::thread::spawn(move || matches!(Lock::take(&other), Err(OpenError::Busy(_)))).join().unwrap());
         drop(mine);
         assert!(std::thread::spawn(move || Lock::take(&name).is_ok()).join().unwrap());
     }

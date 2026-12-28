@@ -77,6 +77,13 @@ impl Shown {
         slint::platform::update_timers_and_animations();
     }
 
+    #[cfg(test)]
+    pub fn shift_enter(&self) {
+        self.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+        self.key(Key::Return);
+        self.window.dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+    }
+
     pub fn typing(&self, text: &str) {
         text.chars().for_each(|c| self.key(c));
     }

@@ -26,7 +26,7 @@ export component PanelWindow inherits Window {
     keys := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (Mic.more) { Mic.more = false; } else { Mic.close(); }
+                if (Mic.more && !Mic.direct) { Mic.more = false; } else { Mic.close(); }
                 return accept;
             }
             reject

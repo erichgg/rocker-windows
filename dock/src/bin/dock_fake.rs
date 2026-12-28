@@ -114,6 +114,12 @@ fn main() -> ExitCode {
             let window = windows.get(id).copied();
             match (verb, window) {
                 ("wait", _) => pump(id.parse().unwrap_or(0)),
+                ("edge", _) if std::env::var_os("ROCKER_DOCK_FRAME_EVENT").is_some() => {
+                    let class = wide(&rocker_dock::run::class());
+                    if let Ok(edge) = FindWindowW(PCWSTR(class.as_ptr()), w!("Rocker dock: edge")) {
+                        let _ = PostMessageW(Some(edge), WM_APP + 98, WPARAM(0), LPARAM(0));
+                    }
+                }
                 ("end", _) => {
                     for w in windows.values() {
                         let _ = DestroyWindow(*w);

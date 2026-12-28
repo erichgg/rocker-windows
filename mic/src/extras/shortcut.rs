@@ -74,10 +74,9 @@ impl Shortcut {
         Some(s)
     }
 
-    /// "Ctrl Alt M", as the mockup's button has it.
+    /// The shortcut is written the same way on screen and in the settings file.
     pub fn on_button(&self) -> String {
-        let key = key_name(self.key).unwrap_or_default();
-        [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift")].iter().filter(|(on, _)| *on).map(|(_, n)| format!("{n} ")).collect::<String>() + &key
+        self.to_string()
     }
 
     /// Err says why not, in words for the screen. While a shortcut is ours, no other program gets those keys.
@@ -119,7 +118,7 @@ mod tests {
 
     #[test]
     fn written_and_read_back_the_same() {
-        assert_eq!((USUAL.to_string().as_str(), USUAL.on_button().as_str()), ("Ctrl+Alt+M", "Ctrl Alt M"));
+        assert_eq!((USUAL.to_string().as_str(), USUAL.on_button().as_str()), ("Ctrl+Alt+M", "Ctrl+Alt+M"));
         for text in ["Ctrl+Alt+M", "Ctrl+Alt+Shift+Num +", "Ctrl+Shift+F9", "F13", "Scroll Lock", "Ctrl+Alt+Page Up"] {
             assert_eq!(s(text).to_string(), text);
         }

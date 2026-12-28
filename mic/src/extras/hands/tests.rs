@@ -215,7 +215,7 @@ fn a_shortcut_another_program_has_is_taken_once_its_free() {
     assert!(d.hands.brain.keys.is_empty(), "the button doesn't promise one that isn't ours");
     d.fake.taken.set(false);
     d.pass(3000);
-    assert_eq!((d.told(), d.hands.brain.keys.as_str()), (vec!["take Ctrl+Alt+M".into()], "Ctrl Alt M"));
+    assert_eq!((d.told(), d.hands.brain.keys.as_str()), (vec!["take Ctrl+Alt+M".into()], "Ctrl+Alt+M"));
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn changing_it_lets_the_old_one_go() {
     let mut d = Desk::new(Settings::default(), false);
     let new = Shortcut { shift: true, alt: false, ..USUAL };
     d.hands.set(Settings { shortcut: new, ..Default::default() }, d.at);
-    assert_eq!((d.told(), d.hands.brain.keys.as_str()), (vec!["let go".into(), "take Ctrl+Shift+M".into()], "Ctrl Shift M"));
+    assert_eq!((d.told(), d.hands.brain.keys.as_str()), (vec!["let go".into(), "take Ctrl+Shift+M".into()], "Ctrl+Shift+M"));
     d.hands.set(Settings { shortcut_on: false, ..Default::default() }, d.at);
     assert_eq!((d.told(), d.hands.brain.keys.as_str()), (vec!["let go".into()], ""));
 }

@@ -50,7 +50,7 @@ fn look_with(folder: &str, known: impl FnOnce() -> Vec<String> + Send + 'static,
                 let tree = &walked.tree;
                 let mut inside: Vec<(String, u64)> = tree.folders_in(0).map(|f| (tree.name(f).to_string(), tree.bytes(f))).collect();
                 if tree.loose(0) > 0 {
-                    inside.push(("Files in no folder".into(), tree.loose(0)));
+                    inside.push(("Files in this folder".into(), tree.loose(0)));
                 }
                 inside.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 if inside.len() > MOST {
@@ -84,7 +84,7 @@ mod tests {
         let Look::Done { inside, unread } = told.iter().find(|l| !matches!(l, Look::Going(_))).unwrap() else { panic!("it failed") };
         // The biggest first, the files in no folder among them, and the folder nobody may read counted.
         let names: Vec<&str> = inside.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!((names, unread), (vec!["links", "a", "long", "Files in no folder", "empty", "locked"], 1));
+        assert_eq!((names, unread), (vec!["links", "a", "long", "Files in this folder", "empty", "locked"], 1));
         assert_eq!((inside[0].1, inside[2].1, inside[3].1, inside[5].1), (16384 + 131072, 12288, 4096, 0));
         drop(looking);
 

@@ -67,7 +67,8 @@ impl Look {
     pub fn chosen(style: &Chosen, light: bool) -> Look {
         let shared = style.look_in(!light);
         let p = shared.colours;
-        let [start, body] = shared.mark(Tool::Rocker, !light);
+        let [start, _] = shared.mark(Tool::Rocker, !light);
+        let [_, body] = shared.mark(Tool::Search, !light);
         let colour = |Rgb(r, g, b)| Colour::hex(u32::from_be_bytes([0, r, g, b]));
         let [background, accent] = style.colours();
         Look {
@@ -228,7 +229,7 @@ mod tests {
         assert_eq!((d.body, d.start, d.lit), (Colour::hex(0xF4ECDD), Colour::hex(0xFF4F3A), Colour::hex(0xFFC53A)));
         let l = Look::of(Theme::RockingChair, true);
         assert_eq!((l.panel, l.soft, l.hot_text, l.mat), (Colour::hex(0xF1F4F4), Colour::hex(0x505D5B), Colour::hex(0x1E6F58), Colour::hex(0xE9EDEC)));
-        assert_eq!((l.body, l.start), (l.ink, Colour::hex(0x1E6F58)), "in light the body is the ink");
+        assert_eq!((l.body, l.start), (l.ink, Colour::hex(0xC41100)), "in light the body is the ink, and the logo is the same in every theme");
         assert!(l.shadow < d.shadow);
     }
 

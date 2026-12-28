@@ -16,6 +16,7 @@ use crate::{Config, Host, t3};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum How {
     Enter,
+    Admin,
     ShowInFolder,
     CopyPath,
 }
@@ -91,6 +92,13 @@ impl Core {
         key.strip_prefix("app:").and_then(|id| self.items().open_counts.get(id).copied()).unwrap_or(0)
     }
 
+    pub(crate) fn app_path(&self, key: &str) -> Option<PathBuf> {
+        let id = key.strip_prefix("app:")?;
+        let items = self.items();
+        let path = Path::new(&items.apps.iter().find(|a| a.id == id)?.exe);
+        (path.is_absolute() && path.file_name().is_some()).then(|| path.to_owned())
+    }
+
     pub fn last_used(&self, path: &Path) -> u64 {
         self.used().last(&find::key(path))
     }
@@ -126,8 +134,9 @@ impl Core {
         let apps = self.items().apps.clone();
         let windows = self.doer.open_windows(&apps);
         self.change(|i| {
-            i.open = windows.iter().map(|(id, (hwnd, _))| (id.clone(), *hwnd)).collect();
-            i.open_counts = windows.into_iter().map(|(id, (_, count))| (id, count)).collect();
+            i.titles = windows.titles;
+            i.open = windows.apps.iter().map(|(id, (hwnd, _))| (id.clone(), *hwnd)).collect();
+            i.open_counts = windows.apps.into_iter().map(|(id, (_, count))| (id, count)).collect();
         });
     }
 
@@ -196,33 +205,64 @@ impl Core {
 
     /// Do it. What went wrong comes back in words for him, and it's in the log.
     pub fn act(&self, row: &Found, how: How) -> Result<(), String> {
+        self.pick("", row, how)
+    }
+
+    pub fn pick(&self, typed: &str, row: &Found, how: How) -> Result<(), String> {
         let result = self.try_to(row, how);
         match &result {
             Ok(()) if !row.key.is_empty() && how != How::CopyPath => {
-                if let Err(e) = self.used().opened(&row.key, used::now()) {
+                if let Err(e) = self.used().picked(typed, &row.key, used::now()) {
                     self.log(&format!("FAILED to remember what was opened: {e}"));
                 }
             }
-            Err(e) => self.log(&format!("FAILED {e}")),
+            Err(e) if !e.is_empty() => self.log(&format!("FAILED {e}")),
             _ => {}
         }
         result
     }
 
     fn try_to(&self, row: &Found, how: How) -> Result<(), String> {
-        let name = short(&row.name);
+        // These rows repeat what he typed. Keep it out of the error log.
+        let name = match row.kind {
+            find::Kind::Web => "The web search".into(),
+            find::Kind::Direct => "That address or path".into(),
+            _ => short(&row.name),
+        };
+        if how == How::Admin {
+            let target = match &row.does {
+                Does::Switch(_, id) | Does::Deed(Deed::App(id)) if row.kind == find::Kind::App => {
+                    if !self.items().apps.iter().any(|a| a.id == *id) {
+                        return Err("This app is no longer listed.".into());
+                    }
+                    act::app_target(id)
+                }
+                Does::Deed(Deed::File(path)) if executable(path) => path.to_string_lossy().into_owned(),
+                _ => return Err("Choose an app or an executable file.".into()),
+            };
+            return self.doer.run(&Deed::Admin(target)).map_err(|e| {
+                if e.is_empty() { e } else { format!("{name} didn't run as administrator: {e}.") }
+            });
+        }
         if let Some(path) = row.path() {
             if let How::CopyPath = how {
                 let path = path.to_string_lossy().into_owned();
                 return self.doer.run(&Deed::Copy(path)).map_err(|e| format!("The path wasn't copied: {e}."));
             }
-            if let Err(e) = path.symlink_metadata() {
+            if row.kind != find::Kind::Direct && let Err(e) = path.symlink_metadata() {
                 return Err(self.missing(row, path, &name, &e));
             }
             let deed = if how == How::ShowInFolder { Deed::ShowInFolder(path.into()) } else { Deed::File(path.into()) };
             return self.doer.run(&deed).map_err(|e| format!("{name} didn't open: {e}."));
         }
         match &row.does {
+            Does::Deed(Deed::SwitchTo(window)) => {
+                if !self.doer.still_open(*window) {
+                    self.change(|items| items.titles.retain(|(id, _)| id != window));
+                    return Err("That window has closed.".into());
+                }
+                self.doer.run(&Deed::SwitchTo(*window)).map_err(|e| format!("Couldn't switch to that window: {e}."))
+            }
             Does::Switch(window, _) if self.doer.still_open(*window) => {
                 self.doer.run(&Deed::SwitchTo(*window)).map_err(|e| format!("Couldn't switch to {name}: {e}."))
             }
@@ -237,7 +277,8 @@ impl Core {
                 }
             }),
             Does::Thing(id) => self.host.run(id).map_err(|e| format!("{name} didn't work: {}.", e.trim_end_matches('.'))),
-            Does::Forget => self.used().clear().map_err(|e| format!("It couldn't be cleared: {e}.")),
+            Does::Power(_) => Err("Choose this action in the Power menu.".into()),
+            Does::Forget => self.used().clear().map_err(|e| format!("Couldn’t clear search history. {}.", e.to_string().trim_end_matches('.'))),
             Does::Deed(deed) => self.doer.run(deed).map_err(|e| format!("{name} didn't work: {e}.")),
         }
     }
@@ -268,6 +309,10 @@ impl Core {
         self.watch.shared.busy.store(false, Relaxed);
         self.watch.closed();
     }
+}
+
+pub(crate) fn executable(path: &Path) -> bool {
+    path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
 }
 
 /// Short enough to say in a sentence.
@@ -301,8 +346,8 @@ impl Doer for act::Real {
         apps::match_up(apps, &apps::open_now())
     }
 
-    fn open_windows(&self, apps: &[App]) -> HashMap<String, (isize, u32)> {
-        apps::match_windows(apps, &apps::open_now())
+    fn open_windows(&self, apps: &[App]) -> act::Windows {
+        apps::window_list(apps, apps::open_now())
     }
 
     fn recent_files(&self, app: &str) -> Vec<PathBuf> { apps::recent_files(app) }

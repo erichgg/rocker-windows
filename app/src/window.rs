@@ -52,6 +52,7 @@ use desk_control::look::{Light, LightId, LookFile};
 use desk_control::onboard::Choices;
 use desk_control::settings::{self, Settings};
 use desk_control::takeover::{self, Takeover};
+use desk_control::win_v::WinV;
 use desk_mic::screens::{self as mic_screens, Row};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Weak};
@@ -59,6 +60,7 @@ use slint::{ComponentHandle, Weak};
 use editor::{Editor, LightView};
 use rows::{capital, model};
 use this_pc::ThisPc;
+use tray::dock_session::switch;
 
 slint::include_modules!();
 
@@ -67,6 +69,7 @@ slint::include_modules!();
 enum Job {
     /// Look at the mouse now.
     LookAtMouse,
+    QuickVisible(bool),
     /// PERMANENT. Save to the mouse's own memory: what was there, and what he wants there.
     Store(Choices, Choices),
     /// PERMANENT. Put back the copy that was made before a save.
@@ -126,7 +129,7 @@ fn main() {
             let [what, to] = [2, 3].map(|n| std::env::args().nth(n).unwrap_or_default());
             assert!(desk_control::fake::folder().is_some(), "only on stand-in lights");
             try_it::begin(&what, std::path::Path::new(&to));
-            window((what == "panel").then_some((1200, 900)), 0)
+            window(matches!(what.as_str(), "panel" | "quick-tray").then_some((1200, 900)), 0)
         }
         // For install.ps1: put these settings in with his, and with "clips" after the file, turn clipboard history on.
         Some("--set") => {
@@ -144,6 +147,10 @@ fn main() {
                 }
             }
             std::process::exit(done.is_err() as i32)
+        }
+        Some("--restore-taskbar") if PRIVATE_BUILD => {
+            let ok = std::env::args_os().nth(2).is_some_and(|folder| tray::dock_session::rescue(std::path::Path::new(&folder)));
+            std::process::exit(!ok as i32)
         }
         Some("--quit") => std::process::exit(!tray::quit() as i32),
         Some("--enable-mic-if-unset") if std::env::args().len() == 2 => {
@@ -166,6 +173,20 @@ fn main() {
                 Ok(()) => "ok mic: every microphone is unmuted".to_string(),
                 Err(e) => format!("FAILED mic: {e}"),
             });
+            std::process::exit(done.is_err() as i32)
+        }
+        // Only the tray takes the shortcut. Setup can also restore Windows after an interrupted tray.
+        Some("--win-v") => {
+            let engine = Engine::new(None);
+            let win_v = WinV::new(engine.home());
+            let arg = std::env::args().nth(2);
+            let done = match arg.as_deref() {
+                Some("on") => choose_win_v(&win_v, true),
+                Some("off") => choose_win_v(&win_v, false),
+                Some("restore") if desk_control::fake::on() || desk_control::place::protected() => win_v.restore(),
+                _ => wrong_use("--win-v without on or off"),
+            };
+            if let Err(e) = &done { engine.log().line(&format!("FAILED Win+V: {e}")); }
             std::process::exit(done.is_err() as i32)
         }
         // From the search, for one file's picture: whatever Windows draws it with runs in this copy, which then ends.
@@ -192,6 +213,7 @@ Rocker.exe --check <tool>      see that one tool still works: pc, search, clipbo
 Rocker.exe --scan <folder>     add up a drive or folder (rocker-cli scan --help has the options)
 Rocker.exe --set <file> [clips]  import settings (install.ps1)
 Rocker.exe --mic-let-go        unmute every microphone it muted (install.ps1)
+Rocker.exe --win-v on|off      use Win+V while the tray and Rocker clipboard history are on
 Rocker.exe --thumbnail <file> <size>  draw one file's picture and write it out (the search)
 It ends with 0 when that worked, 1 when it failed, and 2 for a switch there isn't.";
 
@@ -205,6 +227,7 @@ Rocker.exe --check <tool>      see that one tool still works: pc, search, clipbo
 Rocker.exe --scan <folder>     add up a drive or folder (rocker-cli scan --help has the options)
 Rocker.exe --set <file> [clips]  add the settings in a file to his (install.ps1)
 Rocker.exe --mic-let-go        unmute every microphone it muted (install.ps1)
+Rocker.exe --win-v on|off      use Win+V while the tray and Rocker clipboard history are on
 Rocker.exe --no-taskbar-menu   take its menu off the taskbar (install.ps1)
 Rocker.exe --thumbnail <file> <size>  draw one file's picture and write it out (the search)
 It ends with 0 when that worked, 1 when it failed, and 2 for a switch there isn't.";
@@ -324,9 +347,12 @@ pub const OPENED: &str = "opened.txt";
 /// https://learn.microsoft.com/windows/apps/develop/launch/launch-settings
 const WINDOWS_STARTUP: &str = "ms-settings:startupapps";
 
+// 5 is the Jobs request, which opens a section of Running now.
+const QUICK: i32 = 6;
+
 // Also covers requests from an existing tray or a registered window message.
 fn tab_for_build(tab: i32) -> i32 {
-    if PRIVATE_BUILD || matches!(tab, 1..=3) { tab } else { 1 }
+    if matches!(tab, 1..=3 | QUICK | tray::SEARCH_TAB) || PRIVATE_BUILD && matches!(tab, 0 | 4 | tray::JOBS_TAB) { tab } else { 1 }
 }
 
 #[cfg(all(test, not(feature = "jobs")))]
@@ -335,7 +361,7 @@ fn public_navigation_defaults_to_this_pc_and_rejects_private_tabs() {
     for tab in [-1, 0, 4, tray::JOBS_TAB, i32::MAX] {
         assert_eq!(tab_for_build(tab), 1);
     }
-    for tab in 1..=3 {
+    for tab in [1, 2, 3, QUICK, tray::SEARCH_TAB] {
         assert_eq!(tab_for_build(tab), tab);
     }
 }
@@ -348,6 +374,9 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
     let Some(_only) = single::claim(if panel.is_some() { "panel" } else { "window" }) else {
         if panel.is_none() && on_pc {
             single::ask_for_tab(first_tab);
+        }
+        if panel.is_some() && tray::running().is_some() && !tray::panel_shows() {
+            Engine::new(None).log().line("FAILED to open the panel: the last one never ended");
         }
         return;
     };
@@ -374,7 +403,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
     let known = settings.clone().unwrap_or_default();
     #[cfg(feature = "jobs")]
     ui.global::<Pc>().set_has_jobs(!known.jobs_command.is_empty());
-    let (known_share, mic) = (known.list_share, known.mic);
+    let known_share = known.list_share;
     let home = engine.home().to_path_buf();
     let scans = known.disk_scans.clone().unwrap_or_default();
     // What the tools log goes in the same file as the rest.
@@ -398,6 +427,21 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
     desk.set_private_build(PRIVATE_BUILD);
     desk.set_order_names(model(Order::ALL.iter().map(|o| o.name().into()).collect()));
     connect(&ui, &editor);
+    desk.set_dock_available(tray::dock_available());
+    #[cfg(feature = "try")]
+    if PRIVATE_BUILD && desk_control::fake::on() {
+        desk.set_dock_available(std::env::var_os("TRY_NO_DOCK").is_none());
+    }
+    if desk.get_dock_available() {
+        #[cfg(feature = "try")]
+        if desk_control::fake::on() {
+            taskbar(&ui, try_it::set_bar, |_| try_it::bar().map(|on| on as usize));
+        } else {
+            taskbar(&ui, tray::set_dock, tray::dock_row);
+        }
+        #[cfg(not(feature = "try"))]
+        taskbar(&ui, tray::set_dock, tray::dock_row);
+    }
     if panel.is_none() {
         background_priority::connect(&ui, &home);
     }
@@ -424,11 +468,48 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
             let Some(ui) = window.upgrade() else { return };
             if ui.global::<Desk>().get_mouse_test() { theme.mouse_test(&ui, false); }
             let n = tab_for_build(n);
+            if n == tray::SEARCH_TAB {
+                let desk = ui.global::<Desk>();
+                // Already there, and asking again would close it.
+                if desk.get_panel() != "setup" || desk.get_launcher() != "search" { navigate(&ui, Some(Layer::Setup("search"))); }
+                desk.set_setup_tab(2);
+                return;
+            }
             let jobs = n == tray::JOBS_TAB;
             let n = if jobs { 1 } else { n };
-            ui.global::<Desk>().set_top(n);
+            let desk = ui.global::<Desk>();
+            let was = desk.get_top();
+            if desk.get_panel() != "" { desk.set_panel("".into()); }
+            if !jobs && !(n == 1 && ui.global::<Pc>().get_page() == "jobs")
+                && route(Layer::Page(was), Some(Layer::Page(n))) == Move::Focus {
+                ui.invoke_regain();
+                return;
+            }
+            if was == QUICK {
+                ui.global::<Volume>().invoke_close();
+                #[cfg(feature = "jobs")]
+                if ui.global::<Waiting>().get_choosing() { ui.global::<Waiting>().invoke_close(); }
+                desk.invoke_select(desk.get_quick_previous());
+            }
+            // The tray always controls the whole desk, even when one device was selected before.
+            if n == QUICK {
+                desk.set_quick_previous(desk.get_selected());
+                desk.invoke_select(0);
+                ui.global::<Mic>().set_first(0);
+                ui.global::<Mic>().set_expanded(true);
+                ui.global::<Volume>().set_page(true);
+            }
+            desk.set_top(n);
+            if n == 1 && !jobs && ui.global::<Pc>().get_page() == "jobs" {
+                ui.global::<Pc>().invoke_page_picked("apps".into());
+            }
             if n == 4 {
                 theme.theme_opened(&ui);
+            }
+            // Route before waking the worker so returning to Performance
+            // doesn't restart a Jobs read that was cancelled on departure.
+            if n == 1 && !jobs {
+                ui.global::<Pc>().invoke_page_picked("apps".into());
             }
             pc.seen(n == 1 && !ui.window().is_minimized());
             if jobs {
@@ -447,6 +528,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
         }
         let window = ui.as_weak();
         let mouse = editor.clone();
+        let mut clicks = panel::Clicks::default();
         let mut keys = slint::winit_030::winit::keyboard::ModifiersState::empty();
         // Before the first picture, so Windows' own bar never shows.
         ui.window().on_winit_window_event(move |_, event| {
@@ -458,11 +540,13 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
             if let WindowEvent::ModifiersChanged(modifiers) = event { keys = modifiers.state(); }
             if matches!(event, WindowEvent::Focused(false)) { keys = Default::default(); }
             if matches!(event, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) { panel::keep_to_screen(&ui); }
+            if clicks.repeat(&ui, event) { return EventResult::PreventDefault; }
             if mouse.mouse_test_event(&ui, event, keys) { return EventResult::PreventDefault; }
             EventResult::Propagate
         });
     }
     if PRIVATE_BUILD { connect_takeover(&ui); }
+    connect_win_v(&ui, engine.home());
     let window = ui.as_weak();
     desk.on_windows_own(move || {
         if let (Err(e), Some(ui)) = (takeover::open_windows_own(""), window.upgrade()) {
@@ -477,23 +561,61 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
     });
     editor.settings_read(&ui, settings, 0);
     editor.show(&ui);
-    // Both are kept for as long as the panel is open.
-    let _mic = (panel.is_some() && mic).then(|| mic_row(&ui, log.clone(), &home));
+    // Only an open Quick controls page or tray panel subscribes to live readings.
     let _sound = panel.map(|at| {
-        desk.set_dock_available(tray::dock_available());
-        desk.set_dock_enabled(tray::dock_enabled(&home));
         desk.set_search_words(std::env::args().nth(4).unwrap_or_default().into());
         panel::close_when_left(&ui);
-        // try_it.rs fills it with its own.
-        #[cfg(all(feature = "jobs", not(feature = "try")))]
-        {
-            let log = log.clone();
-            panel_t3::start(&ui, move |line| log(line));
-        }
         let room = panel::room(&ui, at);
-        tools::panel(&ui, log, !desk_control::fake::on(), move |ui| panel::measure(ui, room), move |ui| panel::place(ui, at))
+        ui.global::<Mic>().set_compact(true);
+        if !cfg!(feature = "try") { desk.on_remeasure(tools::volume::remeasure); }
+        tools::panel(&ui, log.clone(), !desk_control::fake::on(), move |ui| panel::measure(ui, room), move |ui| panel::place(ui, at))
     });
-
+    let (mut mixer, mut microphone) = (Reader::new(), Reader::new());
+    let mut following = false;
+    let follow = editor.clone();
+    #[cfg(all(feature = "jobs", not(feature = "try")))]
+    let mut chats = None;
+    let window = ui.as_weak();
+    desk.on_read_quick(move |visible| {
+        if cfg!(feature = "try") { return; }
+        let Some(ui) = window.upgrade() else { return };
+        let desk = ui.global::<Desk>();
+        if !visible && !desk.get_dock_upgrade().is_empty() { desk.set_dock_upgrade("".into()); }
+        if PRIVATE_BUILD && following != visible {
+            following = visible;
+            follow.send(Job::QuickVisible(visible));
+        }
+        let volume = ui.global::<Volume>();
+        if !visible && !desk.get_panel_only() && volume.get_ready() {
+            // If Windows' sound service is stuck when he comes back, old levels mustn't look like live ones.
+            volume.set_ready(false);
+            volume.set_has_output(false);
+            volume.set_apps(Default::default());
+            let mic = ui.global::<Mic>();
+            mic.set_head("Checking microphones…".into());
+            mic.set_button("".into());
+            mic.set_lines(Default::default());
+        }
+        microphone.update(visible && desk.get_mic(), |active| mic_row(&ui, log.clone(), &home, active));
+        mixer.update(visible && !desk.get_panel_only(), |active| {
+            let volume = ui.global::<Volume>();
+            volume.set_ready(false);
+            volume.set_has_output(false);
+            tools::volume::start_while(&ui, log.clone(), active).0
+        });
+        #[cfg(all(feature = "jobs", not(feature = "try")))]
+        if visible {
+            chats.get_or_insert_with(|| {
+                let log = log.clone();
+                panel_t3::start(&ui, move |line| log(line))
+            });
+        } else {
+            chats = None;
+        }
+    });
+    if panel.is_some() { desk.invoke_read_quick(true); }
+    #[cfg(feature = "try")]
+    desk.set_dock_known(PRIVATE_BUILD);
     let paused = Arc::new(AtomicBool::new(false));
     let worker = {
         let (ui, paused) = (ui.as_weak(), paused.clone());
@@ -507,11 +629,15 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
     let (window, pause, pc, tools) = (ui.as_weak(), editor.clone(), page.clone(), pages.clone());
     let mut marked = panel.is_some(); // a second start only brings up the window
     watch.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
-        marked = marked || single::mark();
+        if !marked && single::mark() {
+            marked = true;
+            tray::ask("shown");
+        }
         if let Some(ui) = window.upgrade() {
             let (minimised, top) = (ui.window().is_minimized(), ui.global::<Desk>().get_top());
             let on_pc = top == 1;
-            let away = minimised || top != 0;
+            let away = minimised || !matches!(top, 0 | QUICK);
+            ui.global::<Desk>().invoke_read_quick(!minimised && (top == QUICK || panel.is_some()));
             if paused.swap(away, Ordering::Relaxed) != away {
                 pause.live.pause(away);
             }
@@ -532,6 +658,31 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32) {
     editor.live.finish();
     editor.send(Job::Stop);
     let _ = worker.join();
+}
+
+fn choose_win_v(choice: &WinV, on: bool) -> desk_control::error::Result<()> {
+    choice.choose(on)?;
+    if tray::running().is_some() {
+        tray::ask("settings");
+    } else if !on && (desk_control::fake::on() || desk_control::place::protected()) {
+        choice.restore()?;
+    }
+    Ok(())
+}
+
+fn connect_win_v(ui: &DeskWindow, home: &std::path::Path) {
+    let desk = ui.global::<Desk>();
+    desk.set_win_v(WinV::new(home).on());
+    let (window, home) = (ui.as_weak(), home.to_path_buf());
+    desk.on_flip_win_v(move || {
+        let Some(ui) = window.upgrade() else { return };
+        let win_v = WinV::new(&home);
+        let done = choose_win_v(&win_v, !win_v.on());
+        let desk = ui.global::<Desk>();
+        desk.set_win_v(win_v.on());
+        desk.set_win_v_needs_history(win_v.on() && !desk_clipboard::keep::Settings::enabled_in(&home.join("clips")));
+        if let Err(e) = done { message(&ui, &capital(&e.to_string()), true); }
+    });
 }
 
 fn connect_takeover(ui: &DeskWindow) {
@@ -555,19 +706,228 @@ fn connect_takeover(ui: &DeskWindow) {
     });
 }
 
+fn confirmed_state(wanted: bool, reply: std::result::Result<bool, &str>, current: Option<usize>) -> Option<usize> {
+    current.or_else(|| (reply == Ok(wanted)).then_some(wanted as usize))
+}
+
+fn switch_result(
+    wanted: bool,
+    reply: std::result::Result<bool, &str>,
+    current: Option<usize>,
+) -> String {
+    let status = match current {
+        Some(switch::ROCKER) if !wanted => "Rocker’s taskbar is on.",
+        Some(switch::WINDOWS) if wanted => "Windows’ taskbar is on.",
+        // The tray owns pending, recovery, and saved-choice messages.
+        Some(_) => return String::new(),
+        None => "Checking again…",
+    };
+    let reason = reply.err().unwrap_or("The switch didn’t finish.");
+    format!("{reason} {status}")
+}
+
+#[test]
+fn switch_uses_the_reply_or_checks_again_after_failure() {
+    for actual in [false, true] {
+        assert_eq!(confirmed_state(actual, Ok(actual), None), Some(actual as usize));
+        assert_eq!(confirmed_state(actual, Ok(!actual), None), None);
+        assert_eq!(confirmed_state(actual, Ok(actual), Some(switch::RESTORE)), Some(switch::RESTORE));
+        for reply in [Err("Another app is using Ctrl+Alt+D."), Ok(actual)] {
+            let text = switch_result(!actual, reply, Some(actual as usize));
+            assert!(text.contains(if actual { "Rocker’s taskbar" } else { "Windows’ taskbar" }));
+        }
+    }
+    assert_eq!(switch_result(true, Err("No reply."), None), "No reply. Checking again…");
+    for code in [switch::WAITING, switch::RETRYING, switch::RESTORE, switch::DELAYED, switch::UNSAVED] {
+        assert!(switch_result(true, Ok(false), Some(code)).is_empty());
+        assert!(!switch::notice(code).is_empty());
+    }
+}
+
+fn show_taskbar(ui: &DeskWindow, state: Option<usize>, reply: Option<String>) {
+    let d = ui.global::<Desk>();
+    let Some(code) = state else {
+        d.set_dock_known(false);
+        d.set_dock_error(reply.unwrap_or_else(|| "Rocker’s tray didn’t respond. Checking again…".into()).into());
+        return;
+    };
+    let active = matches!(code, switch::ROCKER | switch::DELAYED);
+    let pending = matches!(code, switch::WAITING | switch::RETRYING | switch::STARTING | switch::RESUMING);
+    let restoring = matches!(code, switch::RESTORE | switch::DELAYED);
+    if let Some(error) = reply {
+        d.set_dock_error(error.into());
+    } else if !d.get_dock_known() || active != d.get_dock_enabled() || d.get_dock_pending() || d.get_dock_restoring() {
+        d.set_dock_error("".into());
+    }
+    if code == switch::UPGRADE {
+        d.set_dock_upgrade(switch::notice(code).into());
+    } else if code != switch::WINDOWS {
+        d.set_dock_upgrade("".into());
+    }
+    if code > switch::ROCKER {
+        d.set_dock_error(if pending || code == switch::RESTORE || code == switch::UPGRADE {
+            "".into()
+        } else {
+            switch::notice(code).into()
+        });
+    }
+    d.set_dock_note(if pending || restoring { switch::notice(code).into() } else { "".into() });
+    d.set_dock_pending(pending);
+    d.set_dock_restoring(restoring);
+    d.set_dock_enabled(active);
+    d.set_dock_known(true);
+}
+
+// Decision (28 December 2026): changing taskbars isn’t navigation. A reply, even a
+// late one, only changes this row. The tray owns both the truth and the handover.
+fn taskbar(
+    ui: &DeskWindow,
+    set: fn(bool) -> std::result::Result<bool, &'static str>,
+    read: fn(bool) -> Option<usize>,
+) {
+    let desk = ui.global::<Desk>();
+    let weak = ui.as_weak();
+    desk.on_switch_dock(move |wanted| {
+        let Some(ui) = weak.upgrade() else { return };
+        let d = ui.global::<Desk>();
+        if !d.get_dock_known() || d.get_dock_busy() || d.get_dock_selected() == wanted { return; }
+        d.set_dock_upgrade("".into());
+        d.set_dock_error("".into());
+        d.set_dock_request(d.get_dock_request().wrapping_add(1));
+        d.set_dock_busy(true);
+        let window = ui.as_weak();
+        let started = thread::Builder::new().name("taskbar".into()).spawn(move || {
+            let reply = set(wanted);
+            let state = confirmed_state(wanted, reply, read(false));
+            let error = switch_result(wanted, reply, state);
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                show_taskbar(&ui, state, Some(error));
+                ui.global::<Desk>().set_dock_busy(false);
+            });
+        });
+        if started.is_err() {
+            d.set_dock_error("Couldn’t switch taskbars. Try again.".into());
+            d.set_dock_busy(false);
+        }
+    });
+    let weak = ui.as_weak();
+    desk.on_check_dock(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let d = ui.global::<Desk>();
+        if d.get_dock_busy() || d.get_dock_reading() { return; }
+        d.set_dock_reading(true);
+        let generation = d.get_dock_request();
+        let quick = (d.get_quick() || d.get_panel_only()) && d.get_panel() != "setup" && !ui.window().is_minimized();
+        let window = ui.as_weak();
+        if thread::Builder::new().name("taskbar-state".into()).spawn(move || {
+            let actual = read(quick);
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                let d = ui.global::<Desk>();
+                d.set_dock_reading(false);
+                if !d.get_dock_busy() && generation == d.get_dock_request() {
+                    show_taskbar(&ui, actual, None);
+                    if quick && actual == Some(switch::UPGRADE) && ui.window().is_visible() && !ui.window().is_minimized()
+                        && (d.get_quick() || d.get_panel_only()) && d.get_panel() != "setup"
+                    {
+                        tray::taskbar_upgrade_shown();
+                    }
+                }
+            });
+        }).is_err() {
+            d.set_dock_reading(false);
+            d.set_dock_known(false);
+            d.set_dock_error("Couldn’t check the taskbar. Trying again…".into());
+        }
+    });
+}
+
+// The Windows readers join their threads on drop. Never wait for that on the UI
+// thread. A quick return waits for the previous reader on the next visibility
+// tick, and any last queued readings are ignored as soon as we leave.
+struct Reader<T> {
+    current: Option<(T, Arc<AtomicBool>)>,
+    stopping: Option<thread::JoinHandle<()>>,
+}
+
+impl<T: Send + 'static> Reader<T> {
+    fn new() -> Self { Self { current: None, stopping: None } }
+
+    fn update(&mut self, visible: bool, start: impl FnOnce(Arc<AtomicBool>) -> T) {
+        if !visible {
+            if let Some((reader, active)) = self.current.take() {
+                active.store(false, Ordering::Release);
+                self.stopping = Some(thread::spawn(move || drop(reader)));
+            }
+        } else if self.current.is_none() && self.stopping.as_ref().is_none_or(|stop| stop.is_finished()) {
+            self.stopping = None;
+            let active = Arc::new(AtomicBool::new(true));
+            self.current = Some((start(active.clone()), active));
+        }
+    }
+}
+
+#[test]
+fn a_stopping_reader_never_blocks_the_window_or_overlaps_its_replacement() {
+    struct Wait(Receiver<()>);
+    impl Drop for Wait {
+        fn drop(&mut self) { let _ = self.0.recv_timeout(Duration::from_secs(3)); }
+    }
+    let (release, wait) = channel();
+    let mut reader = Reader::new();
+    reader.update(true, |_| Wait(wait));
+    let active = reader.current.as_ref().unwrap().1.clone();
+    reader.update(false, |_| unreachable!());
+    assert!(!active.load(Ordering::Acquire));
+    reader.update(true, |_| panic!("reader restarted before shutdown"));
+    release.send(()).unwrap();
+    reader.stopping.take().unwrap().join().unwrap();
+    reader.update(true, |_| Wait(channel().1));
+    assert!(reader.current.is_some());
+}
+
 /// The panel's line for the microphones. It only reads. The tray program does the muting, because it's still there when the
 /// panel has closed.
-fn mic_row(ui: &DeskWindow, log: desk_mic::Log, home: &std::path::Path) -> Row {
+fn mic_row(ui: &DeskWindow, log: desk_mic::Log, home: &std::path::Path, active: Arc<AtomicBool>) -> Row {
     let mic = ui.global::<Mic>();
+    mic.set_head("Checking microphones…".into());
+    mic.set_button("".into());
+    mic.set_lines(Default::default());
     mic.set_muted(mic_screens::left_muted(home));
-    mic.on_press(|| mic_screens::ask(mic_screens::Ask::Press));
+    let weak = ui.as_weak();
+    mic.on_settings(move |x, y| {
+        let Some(ui) = weak.upgrade() else { return };
+        let at = ui.window().position();
+        let scale = ui.window().scale_factor();
+        let anchor = mic_screens::Ask::Settings(at.x + (x * scale).round() as i32, at.y + (y * scale).round() as i32);
+        if !mic_screens::try_ask(anchor) { message(&ui, "Couldn’t open mic settings.", true); }
+    });
+    let weak = ui.as_weak();
+    mic.on_press(move || {
+        if !mic_screens::try_ask(mic_screens::Ask::Press) && let Some(ui) = weak.upgrade() {
+            message(&ui, "The mic controls aren’t running. Mute didn’t change.", true);
+        }
+    });
     let ui = ui.as_weak();
     Row::start(log, home, move |words| {
+        let active = active.clone();
         let _ = ui.upgrade_in_event_loop(move |ui| {
+            if !active.load(Ordering::Acquire) { return; }
             let mic = ui.global::<Mic>();
             mic.set_muted(words.muted);
             mic.set_tone(mic_screens::panel::tone(words.tone));
-            mic.set_head(words.head.into());
+            use mic_screens::words::Dot;
+            let mut lines: Vec<_> = words.lines.iter().filter(|l| l.dot != Dot::Closed).collect();
+            lines.sort_by_key(|l| l.dot != Dot::Listening);
+            let head = match (words.tone, lines.first()) {
+                (mic_screens::words::Tone::Bad, Some(first)) if words.head == "1 app is listening" => format!("{} is using the mic", first.name),
+                _ => words.head,
+            };
+            mic.set_head(head.into());
+            mic.set_sub(words.sub.into());
+            mic.set_lines(model(lines.into_iter().map(|l| {
+                let icon = if desk_control::fake::on() { None } else { l.program.as_deref().and_then(mic_screens::panel::picture) };
+                MicLine { name: l.name.as_str().into(), says: l.says.as_str().into(), dot: l.dot as i32, has_icon: icon.is_some(), icon: icon.unwrap_or_default() }
+            }).collect()));
             mic.set_button(words.button.into());
         });
     })
@@ -590,9 +950,10 @@ fn work(engine: Engine, inbox: Receiver<Job>, ui: Weak<DeskWindow>, paused: Arc<
     if whole && startup::installed() {
         tell(&ui, |ui, _| ui.global::<Desk>().set_has_sign_in(true));
     }
+    let mut quick = false;
     let (mut shown, mut edits, mut mouse_known, mut menu) = (None, 0, false, vec![]);
     loop {
-        if PRIVATE_BUILD && whole && !paused.load(Ordering::Relaxed) {
+        if PRIVATE_BUILD && whole && !quick && !paused.load(Ordering::Relaxed) {
             let mouse = engine.mouse();
             // Its memory only changes from here, so it's read once each time it's plugged in.
             let memory = (mouse.is_ok() && !mouse_known).then(|| engine.mouse_choices());
@@ -611,14 +972,16 @@ fn work(engine: Engine, inbox: Receiver<Job>, ui: Weak<DeskWindow>, paused: Arc<
                     menu = lines;
                 }
             }
-            let tray_goes_by = |s: &Result<Settings>| s.as_ref().map(|s| (s.search, s.space_preview, s.mic, s.theme.clone())).ok();
+            let tray_goes_by = |s: &Result<Settings>| s.as_ref().map(|s| (s.search, s.space_preview, s.mic, s.red_listening, s.theme.clone())).ok();
             if whole && shown.as_ref().is_some_and(|was| tray_goes_by(was) != tray_goes_by(&settings)) {
                 tray::ask("settings");
             }
             shown = Some(settings.clone());
             tell(&ui, move |ui, editor| editor.settings_read(ui, settings, edits));
         }
-        let first = match inbox.recv_timeout(Duration::from_secs(3)) {
+        // The tray and the page share saved looks, even when the other one has focus.
+        let interval = if quick { Duration::from_millis(500) } else { Duration::from_secs(3) };
+        let first = match inbox.recv_timeout(interval) {
             Ok(job) => job,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -628,6 +991,7 @@ fn work(engine: Engine, inbox: Receiver<Job>, ui: Weak<DeskWindow>, paused: Arc<
             if !PRIVATE_BUILD && !matches!(job, Job::Edit(..) | Job::Stop) { continue; }
             match job {
                 Job::Stop => return,
+                Job::QuickVisible(on) => quick = on,
                 Job::LookAtMouse => {} // the loop does that next
                 Job::Store(was, now) => store(&engine, &ui, false, |e| e.store_choices(&was, &now)),
                 Job::PutBack(copy) => store(&engine, &ui, true, |e| e.store_memory(&e.plan_restore(Some(&copy))?.1)),
@@ -681,7 +1045,7 @@ fn run(engine: &Engine, job: Job) -> Option<(String, bool)> {
             engine.log().line("ok Windows Dynamic Lighting turned off, from the button");
             None
         }),
-        Job::Stop | Job::LookAtMouse | Job::Store(..) | Job::PutBack(_) => return None,
+        Job::Stop | Job::LookAtMouse | Job::QuickVisible(_) | Job::Store(..) | Job::PutBack(_) => return None,
     };
     said.unwrap_or_else(|e| Some((capital(&e.to_string()), true)))
 }
@@ -690,6 +1054,97 @@ fn run(engine: &Engine, job: Job) -> Option<(String, bool)> {
 
 thread_local! {
     static EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
+}
+
+// Decision (28 December 2026): pages stay open. Only the same launcher can
+// toggle its popup. Back peels off one layer and remembers where focus belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer<'a> {
+    Page(i32),
+    Setup(&'a str),
+    Looks,
+    Outputs,
+    Chats,
+    Mic,
+    Tray,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Move<'a> {
+    Open(Layer<'a>),
+    Focus,
+    Return(Layer<'a>),
+}
+fn route<'a>(current: Layer<'a>, request: Option<Layer<'a>>) -> Move<'a> {
+    match request {
+        Some(next) if next != current => Move::Open(next),
+        Some(Layer::Page(_)) => Move::Focus,
+        _ => Move::Return(current),
+    }
+}
+
+#[test]
+fn only_the_same_launcher_toggles_and_back_returns_one_layer() {
+    use Layer::*;
+    for page in [0, 1, 2, 3, 4, QUICK] {
+        assert_eq!(route(Page(page), Some(Page(page))), Move::Focus);
+        assert_eq!(route(Setup("list"), Some(Page(page))), Move::Open(Page(page)));
+    }
+    for from in ["list", "gear", "lights", "search"] {
+        assert_eq!(route(Setup(from), Some(Setup(from))), Move::Return(Setup(from)));
+        assert_eq!(route(Setup(from), None), Move::Return(Setup(from)));
+        for other in ["list", "gear", "lights", "search"] {
+            if other != from { assert_eq!(route(Setup(from), Some(Setup(other))), Move::Open(Setup(other))); }
+        }
+    }
+    for layer in [Outputs, Chats, Looks, Mic, Tray] { assert_eq!(route(layer, None), Move::Return(layer)); }
+}
+
+fn navigate(ui: &DeskWindow, request: Option<Layer<'_>>) -> bool {
+    let d = ui.global::<Desk>();
+    let volume = ui.global::<Volume>();
+    let mic = ui.global::<Mic>();
+    let launcher = d.get_launcher();
+    let current = if d.get_panel() == "setup" { Layer::Setup(launcher.as_str()) }
+        else if d.get_panel() == "looks" { Layer::Looks }
+        else if volume.get_choosing() { Layer::Outputs }
+        else if ui.global::<Waiting>().get_choosing() { Layer::Chats }
+        else if d.get_panel_only() && d.get_mic() && mic.get_expanded() { Layer::Mic }
+        else if d.get_panel_only() { Layer::Tray }
+        else { Layer::Page(d.get_top()) };
+    match route(current, request) {
+        Move::Open(Layer::Setup(from)) => {
+            if volume.get_choosing() { volume.invoke_close(); }
+            #[cfg(feature = "jobs")]
+            if ui.global::<Waiting>().get_choosing() { ui.global::<Waiting>().invoke_close(); }
+            d.set_launcher(from.into());
+            d.set_setup_tab(if matches!(from, "gear" | "search") { 2 } else { 0 });
+            d.set_panel("setup".into());
+        }
+        Move::Return(Layer::Setup(from)) => {
+            d.set_panel("".into());
+            match from {
+                "gear" => d.set_focus_gear(d.get_focus_gear().wrapping_add(1)),
+                "lights" => d.set_focus_lights(d.get_focus_lights().wrapping_add(1)),
+                _ => d.set_focus_list(d.get_focus_list().wrapping_add(1)),
+            }
+        }
+        Move::Return(Layer::Looks) => {
+            d.set_panel("".into());
+            d.set_focus_looks(d.get_focus_looks().wrapping_add(1));
+        }
+        Move::Return(Layer::Outputs) => { volume.set_by_keys(true); volume.invoke_close(); }
+        #[cfg(feature = "jobs")]
+        Move::Return(Layer::Chats) => ui.global::<Waiting>().invoke_close(),
+        Move::Return(Layer::Mic) => mic.set_expanded(false),
+        Move::Return(Layer::Tray) => d.invoke_panel_done("".into()),
+        Move::Return(Layer::Page(QUICK)) => {
+            d.set_launcher("quick".into());
+            d.set_focus_list(d.get_focus_list().wrapping_add(1));
+        }
+        Move::Focus => ui.invoke_regain(),
+        _ => return false,
+    }
+    true
 }
 
 fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
@@ -706,6 +1161,9 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
             });
         }};
     }
+    let weak = ui.as_weak();
+    desk.on_back(move || weak.upgrade().is_some_and(|ui| navigate(&ui, None)));
+    on!(on_settings_from, |w, _e, _d, from| { navigate(w, Some(Layer::Setup(from.as_str()))); });
     on!(on_select, |w, e, d, n| {
         if n != 4 && d.get_mouse_test() { e.mouse_test(w, false); }
         d.set_panel("".into());
@@ -721,6 +1179,7 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
     on!(on_let_go, |w, e, _d, what| e.let_go(w, &what));
 
     on!(on_paint_at, |w, e, _d, x, y| e.paint_at(w, x, y));
+    on!(on_paint_key, |w, e, _d, key| e.paint_key(w, key));
     on!(on_paint_group, |w, e, _d, name| e.paint_group(w, &name));
     on!(on_power, |w, e, _d| e.power(w));
     on!(on_effect_picked, |w, e, _d, name| e.effect_picked(w, &name));
@@ -747,7 +1206,7 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
         files::ask(Some(&name), move |path| {
             let text = serde_json::to_string_pretty(&look).expect("plain data") + "\n";
             if let Err(why) = std::fs::write(&path, text) {
-                tell(&ui, move |ui, _| message(ui, &format!("Couldn't save it: {why}"), true));
+                tell(&ui, move |ui, _| message(ui, &format!("Couldn’t export this look. {why}"), true));
             }
         })
     });
@@ -758,7 +1217,7 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
             let look = read.and_then(|t| serde_json::from_str::<LookFile>(&t).map_err(|e| e.to_string()));
             tell(&ui, move |ui, editor| match look {
                 Ok(look) => editor.import(ui, look),
-                Err(why) => message(ui, &format!("That file isn't a look from here: {why}"), true),
+                Err(why) => message(ui, &format!("Couldn’t import this look. {why}"), true),
             });
         })
     });
@@ -782,11 +1241,24 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
             }
         }
     });
-    on!(on_setup_opened, |w, _e, _d| show_search_words(w, Duration::ZERO));
+    on!(on_setup_opened, |w, e, _d| {
+        show_search_words(w, Duration::ZERO);
+        // A file that can't be read for a moment changes nothing.
+        if !cfg!(feature = "try") && let Ok(s) = settings::load(&settings::find_home()) {
+            e.output_keys(w, s.output_keys);
+        }
+    });
     desk.on_show_icon(files::open_taskbar_settings);
-    desk.on_ask_tray(|what| tray::ask(&what));
+    on!(on_ask_tray, |w, _e, _d, what| {
+        if tray::running().is_none() { message(w, "Rocker’s tray isn’t running.", true); }
+        else { tray::ask(&what); }
+    });
+    on!(on_drag, |w, _e, _d| panel::drag(w));
     on!(on_panel_done, |w, _e, _d, what| {
-        tray::ask(&what);
+        if !what.is_empty() {
+            if tray::running().is_none() { return message(w, "Rocker’s tray isn’t running.", true); }
+            tray::ask(&what);
+        }
         let _ = w.hide();
     });
 
@@ -824,6 +1296,12 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
     desk.on_picture(move |w, h, wide, _version| painter.paint(size(w), size(h), wide));
     let (size, painter) = (pixels.clone(), editor.clone());
     desk.on_keys_picture(move |w, h, wide, _version| painter.paint_close(size(w), size(h), wide));
+    desk.on_key_box(|at| {
+        let all = desk_control::keys::keys();
+        let k = &all[(at.max(0) as usize).min(all.len() - 1)];
+        crate::KeyBox { name: k.name.into(), x: k.x, y: k.y, w: k.w, h: k.h }
+    });
+    desk.on_key_beside(|at, right, down| desk_control::keys::beside(at.max(0) as usize, right, down) as i32);
     let (size, painter) = (pixels.clone(), editor.clone());
     desk.on_mouse_picture(move |w| painter.paint_mouse(size(w)));
 
@@ -854,6 +1332,7 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
 
 fn message(ui: &DeskWindow, text: &str, bad: bool) {
     let desk = ui.global::<Desk>();
+    desk.set_light_message(false);
     desk.set_message(text.into());
     desk.set_message_bad(bad);
     if text.is_empty() || bad {

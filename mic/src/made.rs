@@ -26,7 +26,7 @@ pub struct World {
 impl World {
     /// One microphone, one app that's listening, one that isn't, and one that has it closed.
     pub fn usual() -> World {
-        World { mics: vec![mic("a")], uses: vec![using("Discord", "a", true), using("T3 Code", "a", false)], running: vec![who("Epic Games")], volume: 1.0, ..Default::default() }
+        World { mics: vec![mic("a")], uses: vec![using("Recorder", "a", true), using("T3 Code", "a", false)], running: vec![who("Epic Games")], volume: 1.0, ..Default::default() }
     }
 }
 

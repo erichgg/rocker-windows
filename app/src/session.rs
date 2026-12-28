@@ -76,6 +76,7 @@ pub fn is_offered(id: LightId) -> bool {
 fn waiting(t: desk_ram::Trouble) -> Error {
     match t {
         desk_ram::Trouble::Game(_) => Error::Waiting(t.to_string()),
+        desk_ram::Trouble::Busy(why) => Error::RamBusy(why),
         desk_ram::Trouble::Failed(why) => Error::Refused(why),
     }
 }
@@ -269,6 +270,19 @@ impl Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_memory_tune_is_applied_once_before_sending_and_on_readback() {
+        let mut settings = crate::settings::Settings::default();
+        settings.set_tune(LightId::Ram, crate::tune::Tune { depth: 67, warmth: 0, tint: 40 });
+        let setup = settings.setup(LightId::Ram);
+        let picked = Light::solid(Colour(0, 0xDC, 0xFF));
+        let expected = [0, 0x83, 0xFF];
+        assert_eq!(for_ram(&picked, &setup), desk_ram::Show::solid(expected));
+        let seen = [desk_ram::Seen { direct: true, effect: 0, colours: [expected; desk_ram::wire::LIGHTS] }; 2];
+        assert_eq!(read_ram(seen, Some(&picked), &setup).0, Some(picked));
+        assert!(settings.setup(LightId::Keyboard).tune.is_neutral());
+    }
 
     #[test]
     fn memory_keeps_the_picker_colour_only_when_the_readback_agrees() {

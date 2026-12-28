@@ -16,7 +16,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, APPBARDATA, SHAppBarMessage};
+use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, APPBARDATA};
+
+// A single route for both reservations and taskbar state. The icon host
+// supplies its Explorer-only replacement at this import.
+pub(crate) use windows::Win32::UI::Shell::SHAppBarMessage as send;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
@@ -119,6 +123,7 @@ pub enum Ask {
 pub const WM_FULL: u32 = WM_APP + 21;
 const WM_NEWS: u32 = WM_APP + 22;
 const WM_ASK: u32 = WM_APP + 23;
+const WM_DEFERRED: u32 = WM_APP + 97;
 
 /// The real shell: Explorer, by the documented messages.
 struct Explorer {
@@ -142,7 +147,7 @@ impl Shell for Explorer {
     fn register(&mut self) -> bool {
         let mut d = self.data(Rect::default());
         // Safety: a documented message to the shell about our own window, with a struct of the size it says.
-        unsafe { SHAppBarMessage(ABM_NEW, &mut d) != 0 }
+        unsafe { send(ABM_NEW, &mut d) != 0 }
     }
 
     fn hold(&mut self, strip: Rect) -> Rect {
@@ -150,9 +155,9 @@ impl Shell for Explorer {
         // Safety: as above. Windows first says where a strip this size may go, clear of its own taskbar, and is then
         // told the strip is taken. It moves the bottom edge up, so the height is put back before the second message.
         unsafe {
-            SHAppBarMessage(ABM_QUERYPOS, &mut d);
+            send(ABM_QUERYPOS, &mut d);
             d.rc.top = d.rc.bottom - strip.h;
-            SHAppBarMessage(ABM_SETPOS, &mut d);
+            send(ABM_SETPOS, &mut d);
         }
         Rect::new(d.rc.left, d.rc.top, d.rc.right - d.rc.left, d.rc.bottom - d.rc.top)
     }
@@ -161,7 +166,7 @@ impl Shell for Explorer {
         let mut d = self.data(Rect::default());
         // Safety: as above. Harmless when Windows keeps nothing for this window.
         unsafe {
-            SHAppBarMessage(ABM_REMOVE, &mut d);
+            send(ABM_REMOVE, &mut d);
         }
     }
 }
@@ -179,7 +184,13 @@ impl Thread {
     pub fn leave(mut self) {
         self.ask(Ask::Leave);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            // Explorer may be stuck in an app-bar call. Never trap
+            // shutdown or a watcher acknowledgement behind that call.
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{Foundation::{HANDLE, WAIT_OBJECT_0}, System::Threading::WaitForSingleObject};
+            if unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 250) } == WAIT_OBJECT_0 {
+                let _ = thread.join();
+            }
         }
     }
 
@@ -217,6 +228,14 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             LRESULT(0)
         }
         WM_NEWS => {
+            // Explorer can send a notification synchronously from inside
+            // SHAppBarMessage while WM_ASK still owns the registration.
+            if wparam.0 as u32 == ABN_FULLSCREENAPP {
+                unsafe { let _ = PostMessageW(Some(window), WM_DEFERRED, wparam, lparam); }
+            }
+            LRESULT(0)
+        }
+        WM_DEFERRED => {
             if wparam.0 as u32 == ABN_FULLSCREENAPP {
                 let dock = HERE.with_borrow(|here| here.as_ref().map(|h| h.2));
                 if let Some(dock) = dock {
@@ -264,7 +283,7 @@ pub fn start(dock: isize, class: &str) -> Option<Thread> {
             }
         })
         .ok()?;
-    let window = hear.recv().ok().filter(|w| *w != 0)?;
+    let window = hear.recv_timeout(std::time::Duration::from_secs(2)).ok().filter(|w| *w != 0)?;
     Some(Thread { to, window, thread: Some(thread) })
 }
 

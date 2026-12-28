@@ -8,6 +8,8 @@ use crate::look::Colour;
 
 pub const ROWS: usize = 6;
 pub const COLUMNS: usize = 22;
+/// One key and the room around it, in millimetres.
+const U: f32 = 19.05;
 
 /// Millimetres from the keyboard's corner, as in design/src/art.js.
 pub struct Key {
@@ -23,7 +25,6 @@ pub struct Key {
 /// Everything on it, in one order for good: a painted keyboard is a list of colours in this order.
 pub fn keys() -> &'static [Key] {
     static KEYS: OnceLock<Vec<Key>> = OnceLock::new();
-    const U: f32 = 19.05;
     /// A name, its column in the grid, then its width, the gap before it, and its height, in keys. The columns are
     /// OpenRGB's for this keyboard. No name is only a space.
     type Row = &'static [(&'static str, usize, f32, f32, f32)];
@@ -86,6 +87,28 @@ pub fn keys() -> &'static [Key] {
         }
         all
     })
+}
+
+/// The key an arrow leads to: the nearest one straight that way, or when there's none, the nearest off to the side. It stays
+/// where it is when there's nothing that way.
+pub fn beside(at: usize, right: i32, down: i32) -> usize {
+    let keys = keys();
+    let from = &keys[at.min(keys.len() - 1)];
+    // Keys in two rows touch, so they have to share more than an edge.
+    let shares = |a: f32, a_long: f32, b: f32, b_long: f32| (a + a_long).min(b + b_long) - a.max(b) > 1.0;
+    let far = |k: &Key| {
+        let (x, y) = (k.x + k.w / 2.0 - from.x - from.w / 2.0, k.y + k.h / 2.0 - from.y - from.h / 2.0);
+        let (ahead, off, straight) = if down == 0 {
+            (x * right as f32, y, shares(from.y, from.h, k.y, k.h))
+        } else {
+            (y * down as f32, x, shares(from.x, from.w, k.x, k.w))
+        };
+        // Beside a key twice as tall there are middles half a key further down, and those aren't below it. Between two that
+        // are as near as each other, it's the left one.
+        (ahead > if straight { 1.0 } else { U * 0.75 }).then_some((!straight, ahead + if straight { 0.1 } else { 2.0 } * off.abs() + k.x * 0.0001))
+    };
+    let all = keys.iter().enumerate().filter_map(|(i, k)| Some((i, far(k)?)));
+    all.min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))).map_or(at, |(i, _)| i)
 }
 
 /// The groups that can be painted at once.
@@ -208,6 +231,34 @@ mod tests {
         assert_eq!((keys().len(), names.len(), places.len()), (110, 110, 110));
         let sizes = GROUPS.map(|g| group(g).len());
         assert_eq!(sizes, [4, 4, 12, 17, 110]);
+    }
+
+    #[test]
+    fn the_arrows_go_to_the_key_he_expects_and_reach_every_one() {
+        let at = |name: &str| keys().iter().position(|k| k.name == name).unwrap();
+        let go = |from: &str, (right, down)| keys()[beside(at(from), right, down)].name;
+        let (left, right, up, down) = ((-1, 0), (1, 0), (0, -1), (0, 1));
+        for (from, way, to) in [
+            ("Esc", right, "F1"), ("Esc", down, "`"), ("Esc", left, "M6"), ("Esc", up, "Esc"), ("F12", right, "Print Screen"),
+            ("A", right, "S"), ("S", up, "W"), ("S", down, "Z"), ("G", down, "V"), ("B", down, "Space"), ("Space", up, "B"),
+            ("Enter", right, "Num 4"), ("Page Down", down, "Right"), ("End", down, "Up"), ("Up", down, "Down"), ("Up", left, "Right Shift"),
+            ("Up", right, "Num 1"), ("Num 0", up, "Num 1"), ("Num -", down, "Num +"), ("Num +", down, "Num Enter"), ("Num Enter", up, "Num +"),
+            ("Num 6", right, "Num +"), ("Num 3", right, "Num Enter"), ("Num .", right, "Num Enter"), ("Num +", left, "Num 9"),
+            ("Num Enter", right, "Num Enter"), ("Tab", left, "M2"), ("M1", up, "M6"), ("Left Ctrl", down, "Left Ctrl"),
+        ] {
+            assert_eq!(go(from, way), to, "{from} {way:?}");
+        }
+        let (mut met, mut next) = (vec![at("Esc")], 0);
+        while let Some(&k) = met.get(next) {
+            next += 1;
+            for (r, d) in [left, right, up, down] {
+                let to = beside(k, r, d);
+                if !met.contains(&to) {
+                    met.push(to);
+                }
+            }
+        }
+        assert_eq!(met.len(), keys().len());
     }
 
     #[test]

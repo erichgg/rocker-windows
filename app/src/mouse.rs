@@ -154,7 +154,7 @@ impl Mouse {
     pub fn set_rate(&self, hz: u16) -> Result<()> {
         let rates = self.rates()?;
         if !rates.contains(&hz) {
-            return Err(Error::Invalid(format!("the polling rate must be one of {rates:?}")));
+            return Err(Error::Invalid(crate::onboard::rate_message(&rates)));
         }
         self.feature(REPORT_RATE, 2, &[(1000 / hz) as u8]).map(|_| ())
     }

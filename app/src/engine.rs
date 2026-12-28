@@ -232,10 +232,10 @@ impl Engine {
             }
         };
         let start = Instant::now();
-        let chosen = settings.look.as_ref().and_then(|n| settings.looks.get(n));
-        let light = |id| settings.last.get(id).or_else(|| chosen?.get(id));
+        let light = |id| settings.showing(id);
         let mut lights: Vec<_> = which.iter().filter(|&&id| is_offered(id)).filter_map(|&id| Some((id, light(id)?))).collect();
         let mut mouse = settings.mouse.as_ref().filter(|_| which.len() == LightId::ALL.len());
+        let mut ram_failed = false;
         loop {
             let last_try = start.elapsed() >= patience;
             // Quiet until it works or it's given up, so a slow start doesn't fill the log.
@@ -249,8 +249,32 @@ impl Engine {
             };
             let (hids, mut set) = (hid::enumerate(), Vec::new());
             lights.retain(|(id, light)| {
+                if *id == LightId::Ram && ram_failed {
+                    return false;
+                }
                 let parts = Parts { effect: true, brightness: light.brightness.is_some() };
-                !settled(id.name(), self.set_light(*id, light, parts, &hids, &mut set))
+                let result = self.set_light(*id, light, parts, &hids, &mut set);
+                // A slow helper can start later. Once it reports a failure, loses the reply, or
+                // reads back a different colour, sending again could repeat a hardware write.
+                match (*id, result) {
+                    (LightId::Ram, Err(Error::RamBusy(why))) if last_try => {
+                        // No transfer was attempted. The tray can pick this up on its next minute.
+                        if let Err(e) = self.ram_waits(*id, true) {
+                            self.log.line(&format!("FAILED remembering the waiting memory colour: {e}"));
+                        }
+                        !settled(id.name(), Err(Error::RamBusy(why)))
+                    }
+                    (LightId::Ram, Err(Error::Refused(why)) | Ok(Outcome::Failed(why))) => {
+                        ram_failed = true;
+                        self.note(id.name(), Outcome::Failed(why));
+                        // A colour deferred by a game mustn't be retried every minute either.
+                        if settings.ram_waits && let Err(e) = self.ram_waits(*id, false) {
+                            self.log.line(&format!("FAILED clearing the waiting memory colour: {e}"));
+                        }
+                        false
+                    }
+                    (_, result) => !settled(id.name(), result),
+                }
             });
             self.keep(&set, Vec::new());
             if let Some(m) = mouse
@@ -261,8 +285,9 @@ impl Engine {
             let done = lights.is_empty() && mouse.is_none();
             if done || last_try {
                 let took = start.elapsed().as_millis();
-                self.log.line(&format!("{} put back, {took} ms", if done { "ok" } else { "FAILED" }));
-                return done;
+                let success = done && !ram_failed;
+                self.log.line(&format!("{} put back, {took} ms", if success { "ok" } else { "FAILED" }));
+                return success;
             }
             for _ in 0..20 {
                 if overtaken() {
@@ -302,7 +327,7 @@ impl Engine {
         Ok(Outcome::Done(done))
     }
 
-    /// Whether the memory lights have a colour waiting for a game to close. Written only when that changes.
+    /// A game or a busy controller can leave a colour waiting. Written only when that changes.
     pub fn ram_waits(&self, id: LightId, waits: bool) -> Result<()> {
         if id == LightId::Ram && self.settings()?.ram_waits != waits {
             self.edit_settings(|s| s.ram_waits = waits)?;
@@ -348,6 +373,34 @@ impl Engine {
         if self.settings()?.locked {
             self.lights_on()?;
             self.edit_settings(|s| s.locked = false)?;
+        }
+        Ok(())
+    }
+
+    /// An app hears him through a microphone now, or none does. If he wants it, the keyboard and mousemat are red for that long.
+    /// Nothing is saved as a colour he picked, so what they go back to is what they'd have had anyway. One he's switched off, or
+    /// whose colour isn't known, stays as it is.
+    pub fn listening(&self, heard: bool) -> Result<()> {
+        const RED: [LightId; 2] = [LightId::Keyboard, LightId::Mousemat];
+        let settings = self.settings()?;
+        if heard && settings.red_listening && !settings.locked {
+            let lit = |id: &LightId| settings.showing(*id).is_some_and(|l| l.effect != Effect::Off);
+            let lights: Vec<_> = RED.into_iter().filter(lit).collect();
+            if lights.is_empty() {
+                return Ok(());
+            }
+            // First, so that however this ends, the next start knows there's something to put back.
+            self.edit_settings(|s| s.red_now = true)?;
+            let hids = hid::enumerate();
+            for id in lights {
+                let red = Light::solid(crate::look::Colour(255, 0, 0));
+                let done = self.set_light(id, &red, Parts { effect: true, brightness: false }, &hids, &mut Vec::new());
+                // An unplugged one is no fault, and it's asked again when it's back.
+                self.note(&format!("{} while an app is listening", id.name()), done.unwrap_or_else(|e| Outcome::Failed(e.to_string())));
+            }
+        } else if settings.red_now {
+            self.put_back(&RED, Duration::from_secs(4), &|| false);
+            self.edit_settings(|s| s.red_now = false)?;
         }
         Ok(())
     }

@@ -21,6 +21,21 @@ pub enum Power {
 impl Power {
     pub const ALL: [Self; 4] = [Self::Lock, Self::Sleep, Self::Restart, Self::ShutDown];
 
+    // Only literal prefixes. A typo in an app name mustn't put the PC to sleep.
+    pub(crate) fn matching(typed: &str) -> Option<(Self, bool)> {
+        let typed = typed.trim();
+        if typed.len() < 3 { return None; }
+        if typed.eq_ignore_ascii_case("power off") { return Some((Self::ShutDown, true)); }
+        let names = [
+            ("lock", Self::Lock), ("sleep", Self::Sleep),
+            ("restart", Self::Restart), ("reboot", Self::Restart),
+            ("shut down", Self::ShutDown), ("shutdown", Self::ShutDown),
+        ];
+        names.into_iter().find_map(|(name, action)| {
+            name.get(..typed.len())?.eq_ignore_ascii_case(typed).then_some((action, name.len() == typed.len()))
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Lock => "Lock",

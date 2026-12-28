@@ -3,7 +3,7 @@
 
 import "../../app/brand/font/Barlow-Regular.ttf";
 import "../../app/brand/font/Barlow-SemiBold.ttf";
-import { T, Txt, Bold, Soft, Icon } from "../../app/ui/parts.slint";
+import { T, I, Txt, Bold, Soft, Icon } from "../../app/ui/parts.slint";
 import { Mic } from "mic.slint";
 
 export { T }
@@ -19,6 +19,8 @@ export component SignWindow inherits Window {
     default-font-size: T.rem;
 
     in property <bool> muted;
+    // It's about where the sound plays, and not the microphone.
+    in property <bool> output;
     in property <int> tone;
     in property <string> head;
     // "Discord is listening.", then "Ctrl Alt M" in orange, then "unmutes".
@@ -35,8 +37,8 @@ export component SignWindow inherits Window {
     preferred-width: root.wide;
     preferred-height: root.tall;
 
-    Icon { x: T.rem; y: (root.tall - self.height) / 2; size: T.rem * 24 / 15; shape: root.muted ? Mic.off : Mic.on; colour: Mic.colour(root.tone); }
-    head := Bold { x: root.left; y: T.rem * 14 / 15; text: root.head; font-size: T.rem * 18 / 15; overflow: clip; }
+    Icon { x: T.rem; y: (root.tall - self.height) / 2; size: T.rem * 24 / 15; shape: root.output ? I.sound : root.muted ? Mic.off : Mic.on; colour: root.output ? T.ink : Mic.colour(root.tone); }
+    head := Bold { x: root.left; y: root.sub == "" && root.keys == "" ? (root.tall - self.height) / 2 : T.rem * 14 / 15; text: root.head; font-size: T.rem * 18 / 15; overflow: clip; }
     sub := Soft { x: root.left; y: T.rem * 38 / 15; text: root.sub; font-size: root.small; overflow: clip; }
     keys := Txt { x: root.left + (root.sub == "" ? 0px : sub.preferred-width + root.gap); y: sub.y; text: root.keys; font-size: root.small; color: T.hot-text; overflow: clip; }
     does := Soft { x: keys.x + keys.preferred-width + root.gap; y: sub.y; text: root.does; font-size: root.small; overflow: clip; }

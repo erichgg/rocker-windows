@@ -17,7 +17,7 @@ use crate::Core;
 use crate::find::{self, Item, Look};
 use crate::keep::Said;
 use crate::picture::{self, Picture};
-use crate::store::{Kind, Part};
+use crate::store::{Kind, Part, State};
 
 mod made {
     slint::include_modules!();
@@ -42,6 +42,9 @@ pub struct Ui {
     pub win: ClipWindow,
     core: Arc<Core>,
     shape: Shape,
+    // With no search, only the page in sight has been unlocked.
+    index: Vec<(u64, State)>,
+    offset: usize,
     items: Vec<Item>,
     /// Which of the items are in the list, in order.
     found: Vec<usize>,
@@ -51,11 +54,15 @@ pub struct Ui {
     shown: Option<u64>,
     asked: u64,
     trouble: String,
+    firefox: u32,
     said: Said,
     /// The window he was in.
     pub back_to: isize,
     /// When the shortcut that opened it was pressed.
     pressed: Option<Instant>,
+    turned_on: Option<Instant>,
+    /// The first copy in sight at his last click. It stays, so a double-click lands on one copy.
+    held: Option<usize>,
     busy: bool,
     fetch: Option<Sender<Fetch>>,
     /// It's done, and closes as soon as it can.
@@ -183,8 +190,8 @@ fn tall(shape: &Shape, trouble: f32) -> f32 {
 impl Ui {
     /// `before` is called just before the window is made.
     pub fn new(core: Arc<Core>, shape: Shape, before: impl FnOnce()) -> Result<Ui, slint::PlatformError> {
-        let (items, mut trouble) = match core.keeper.read() {
-            Ok(all) => (all.into_iter().map(Item::new).collect(), String::new()),
+        let (index, mut trouble) = match core.keeper.index() {
+            Ok(all) => (all, String::new()),
             Err(e) => (Vec::new(), format!("Rocker can't open what it kept: {e}")),
         };
         let said = core.keeper.said();
@@ -203,12 +210,15 @@ impl Ui {
             with(Ui::edited);
         });
         win.on_move(|by, pages| with(|ui| ui.step(by, pages)));
-        win.on_pick(|i| with(|ui| ui.choose(i as usize)));
+        win.on_pick(|i| with(|ui| ui.pick(i as usize)));
         win.on_do(|what| match what.as_str() {
             "paste" => with(Ui::paste),
+            "plain" => with(|ui| ui.paste_as(true)),
             "pin" => with(Ui::pin),
-            _ => with(Ui::forget),
+            "forget" => with(Ui::forget),
+            _ => {}
         });
+        win.on_keep_firefox(|| with(Ui::keep_firefox));
         win.on_turn(|on| with(|ui| ui.turn(on)));
         win.on_keep_for(|days| with(|ui| ui.keep_for(days as u32)));
         win.on_clear(|all| with(|ui| ui.clear(all)));
@@ -221,10 +231,13 @@ impl Ui {
             }
         });
         let mut ui = Ui {
+            firefox: core.keeper.firefox(),
             win,
             core,
             shape,
-            items,
+            index,
+            offset: 0,
+            items: Vec::new(),
             found: Vec::new(),
             rows,
             chosen: 0,
@@ -234,11 +247,12 @@ impl Ui {
             said,
             back_to: 0,
             pressed: None,
+            turned_on: None,
+            held: None,
             busy: false,
             fetch: None,
             finished: false,
         };
-        find::sort(&mut ui.items);
         ui.search();
         Ok(ui)
     }
@@ -254,6 +268,7 @@ impl Ui {
     }
 
     fn edited(&mut self) {
+        self.held = None;
         self.trouble.clear();
         self.chosen = 0;
         self.search();
@@ -270,12 +285,38 @@ impl Ui {
     }
 
     fn search(&mut self) {
-        self.found = find::find(&self.items, &self.typed());
+        let typed = self.typed();
+        self.offset = 0;
+        if typed.trim().is_empty() {
+            self.index.sort_unstable_by_key(|&(id, s)| std::cmp::Reverse((s.pinned, s.when, id)));
+            self.items.clear();
+            self.found = (0..self.index.len()).collect();
+        } else {
+            // Searching needs every row. Read the list in one pass, once per search.
+            if self.items.len() != self.index.len() {
+                match self.core.keeper.read() {
+                    Ok(all) => {
+                        self.index = all.iter().map(|(id, state, _)| (*id, *state)).collect();
+                        self.items = all.into_iter().map(Item::new).collect();
+                    }
+                    Err(e) => {
+                        self.items.clear();
+                        self.trouble = format!("Rocker can't open what it kept: {e}");
+                    }
+                }
+            }
+            self.found = find::find(&self.items, &typed);
+        }
         self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
     }
 
     pub fn current(&self) -> Option<&Item> {
-        self.found.get(self.chosen).map(|i| &self.items[*i])
+        self.found.get(self.chosen).and_then(|i| self.items.get(i.checked_sub(self.offset)?))
+    }
+
+    /// For measuring how many rows are unlocked while the window is open.
+    pub fn unlocked(&self) -> usize {
+        self.items.len()
     }
 
     pub fn count(&self) -> usize {
@@ -283,8 +324,14 @@ impl Ui {
     }
 
     pub fn step(&mut self, by: i32, pages: bool) {
+        self.held = None;
         let by = if pages { by * self.fits() as i32 } else { by };
         self.choose((self.chosen as i32 + by).max(0) as usize);
+    }
+
+    fn pick(&mut self, i: usize) {
+        self.held = Some(self.win.get_from() as usize);
+        self.choose(i);
     }
 
     fn choose(&mut self, i: usize) {
@@ -310,6 +357,41 @@ impl Ui {
         self.update();
     }
 
+    /// Carry overlapping rows along when moving by one. A search already has the whole list.
+    fn page(&mut self, from: usize, fits: usize) {
+        if from == self.offset && self.items.len() == fits.min(self.index.len().saturating_sub(from)) {
+            return;
+        }
+        let mut previous = std::mem::take(&mut self.items);
+        self.offset = from;
+        let loaded = self.core.keeper.with(|store| {
+            let mut page = Vec::new();
+            let mut at = from;
+            while at < self.index.len() && page.len() < fits {
+                let (id, state) = self.index[at];
+                if let Some(i) = previous.iter().position(|i| i.id == id) {
+                    page.push(previous.swap_remove(i));
+                } else if let Some(head) = store.one(id) {
+                    page.push(Item::new((id, state, head)));
+                } else {
+                    self.index.remove(at);
+                    continue;
+                }
+                at += 1;
+            }
+            Ok(page)
+        });
+        match loaded {
+            Ok(page) => self.items = page,
+            Err(e) => {
+                self.index.clear();
+                self.trouble = format!("Rocker can't open what it kept: {e}");
+            }
+        }
+        self.found.truncate(self.index.len());
+        self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
+    }
+
     /// Put everything on the window.
     pub fn update(&mut self) {
         let win = &self.win;
@@ -319,8 +401,19 @@ impl Ui {
 
         let now = self.core.keeper.now();
         let fits = self.fits();
-        let from = (self.chosen + 1).saturating_sub(fits).min(self.found.len().saturating_sub(fits));
-        let showing: Vec<&Item> = self.found.iter().skip(from).take(fits).map(|i| &self.items[*i]).collect();
+        let last = self.found.len().saturating_sub(fits);
+        let mut from = self.held.filter(|h| *h <= last && (*h..*h + fits).contains(&self.chosen)).unwrap_or((self.chosen + 1).saturating_sub(fits));
+        let typed = self.typed();
+        if typed.trim().is_empty() {
+            self.page(from, fits);
+            // A damaged or expired last row may have disappeared.
+            if from > self.chosen {
+                from = self.chosen.saturating_sub(fits - 1);
+                self.page(from, fits);
+            }
+        }
+        let win = &self.win;
+        let showing: Vec<&Item> = self.found.iter().skip(from).take(fits).map(|i| &self.items[*i - self.offset]).collect();
         for (i, item) in showing.iter().enumerate() {
             let row = row(item, now);
             if i < self.rows.row_count() { self.rows.set_row_data(i, row) } else { self.rows.push(row) }
@@ -331,8 +424,7 @@ impl Ui {
         win.set_from(from as i32);
         win.set_chosen(self.chosen as i32);
         win.set_count(self.found.len() as i32);
-        let typed = self.typed();
-        let (typed, all) = (typed.trim(), self.items.len());
+        let (typed, all) = (typed.trim(), self.index.len());
         win.set_found(match self.found.len() {
             0 => String::new(),
             n if !typed.is_empty() => format!("{} found", commas(n)),
@@ -341,13 +433,14 @@ impl Ui {
             n => format!("{} kept", commas(n)),
         }.into());
         win.set_note(self.note(typed).into());
+        win.set_offer(self.firefox != 0 && self.said.on);
         win.set_foot(foot(&self.said).into());
         win.set_on(self.said.on);
         win.set_retry_off(self.said.unsaved && !self.said.on);
         win.set_manage(manage(&self.said, all));
         win.set_keep(self.said.keep as i32);
         win.set_all(all as i32);
-        win.set_loose(self.items.iter().filter(|i| !i.state.pinned).count() as i32);
+        win.set_loose(self.index.iter().filter(|(_, s)| !s.pinned).count() as i32);
         self.describe(now);
     }
 
@@ -357,11 +450,11 @@ impl Ui {
         }
         if !typed.is_empty() {
             let long = self.items.iter().any(|i| i.head.cut);
-            let more = if long { " In very long copies it only looks at the first 64,000 letters." } else { "" };
+            let more = if long { " Rocker searches only the first 64 KB of long copies." } else { "" };
             return format!("Nothing you've copied says \"{typed}\".{more}");
         }
         if self.said.unsaved && !self.said.on {
-            return "History is off for now. Choose Change, then Retry off to save this choice.".into();
+            return "History is off for now. Choose Change, then Retry turning off to save this choice.".into();
         }
         if self.said.on {
             "Nothing here yet. What you copy from now on shows up in this list.".into()
@@ -374,7 +467,7 @@ impl Ui {
     /// What's beside the list. A picture comes a moment later.
     fn describe(&mut self, now: u64) {
         let win = &self.win;
-        let Some(item) = self.found.get(self.chosen).map(|i| &self.items[*i]) else {
+        let Some(item) = self.found.get(self.chosen).and_then(|i| self.items.get(i.checked_sub(self.offset)?)) else {
             self.shown = None;
             return win.set_any(false);
         };
@@ -427,9 +520,13 @@ impl Ui {
 
     /// Everything after a change to what's kept, staying on the same thing when it's still there.
     fn look_again(&mut self, id: Option<u64>) {
-        find::sort(&mut self.items);
+        self.items.clear();
+        self.index = self.core.keeper.index().unwrap_or_else(|e| {
+            self.trouble = format!("Rocker can't open what it kept: {e}");
+            Vec::new()
+        });
         self.search();
-        if let Some(at) = id.and_then(|id| self.found.iter().position(|i| self.items[*i].id == id)) {
+        if let Some(at) = id.and_then(|id| self.found.iter().position(|i| self.index[*i].0 == id)) {
             self.chosen = at;
         }
         self.said = self.core.keeper.said();
@@ -441,15 +538,12 @@ impl Ui {
         let now = self.core.keeper.now();
         match self.core.keeper.with(|s| s.pin(id, pinned, now)) {
             Ok(()) => {
-                if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
-                    i.state.pinned = pinned;
-                }
                 // What's due may have changed.
                 self.core.keeper.look();
                 self.trouble.clear();
                 self.look_again(Some(id));
             }
-            Err(e) => self.say(format!("That didn't work: {e}")),
+            Err(e) => self.say(format!("Couldn’t update the pin. {e}")),
         }
     }
 
@@ -457,7 +551,6 @@ impl Ui {
         let Some(id) = self.current().map(|i| i.id) else { return };
         match self.core.keeper.with(|s| s.forget(id)) {
             Ok(()) => {
-                self.items.retain(|i| i.id != id);
                 self.trouble.clear();
                 self.look_again(None);
             }
@@ -466,49 +559,87 @@ impl Ui {
     }
 
     fn clear(&mut self, all: bool) {
+        self.firefox = 0;
         let went = if all { self.core.keeper.wipe() } else { self.core.keeper.clear_unpinned() };
         match went {
             Ok(()) => {
-                self.items.retain(|i| !all && i.state.pinned);
                 self.chosen = 0;
                 self.look_again(None);
             }
             Err(e) => {
-                self.items = self.core.keeper.read().unwrap_or_default().into_iter().map(Item::new).collect();
                 self.look_again(None);
                 self.say(format!("Not everything could be cleared. Try again: {e}"));
             }
         }
     }
 
+    fn keep_firefox(&mut self) {
+        if self.busy || self.firefox == 0 { return }
+        self.busy = true;
+        let (core, sequence, pressed) = (self.core.clone(), self.firefox, self.pressed);
+        std::thread::spawn(move || {
+            let result = core.doer.keep_firefox(sequence);
+            if result.is_ok() { core.keeper.finish(); }
+            let _ = slint::invoke_from_event_loop(move || with(|ui| {
+                if ui.pressed != pressed { return }
+                ui.busy = false;
+                if core.keeper.firefox() != sequence { ui.firefox = 0; }
+                match result {
+                    Ok(()) => {
+                        ui.trouble.clear();
+                        ui.look_again(None);
+                    }
+                    Err(e) => ui.say(e),
+                }
+            }));
+        });
+    }
+
     fn turn(&mut self, on: bool) {
+        self.firefox = 0;
         self.core.turn(on);
         self.look_again(None);
+        self.turned_on = on.then(Instant::now);
     }
 
     fn keep_for(&mut self, days: u32) {
         let id = self.current().map(|i| i.id);
         self.core.keeper.keep_for(days);
-        self.items = self.core.keeper.read().unwrap_or_default().into_iter().map(Item::new).collect();
         self.look_again(id);
     }
 
     /// Put it on the clipboard and press Ctrl+V in the window he came from, away from the window's thread. This
     /// window closes by itself when the other one gets the keyboard.
     pub fn paste(&mut self) {
+        self.paste_as(false);
+    }
+
+    fn paste_as(&mut self, plain: bool) {
+        // A double Enter on Turn on mustn't paste the first old copy.
+        if self.turned_on.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS) { return; }
         let Some(item) = self.current() else {
-            if !self.said.on && !self.said.unsaved && self.typed().is_empty() {
+            if !plain && !self.said.on && !self.said.unsaved && self.typed().is_empty() {
                 self.turn(true);
             }
             return;
         };
-        if self.busy {
+        if self.busy || (plain && item.head.kind != Kind::Text) {
             return;
         }
         let (id, head, core, to) = (item.id, item.head.clone(), self.core.clone(), self.back_to);
         self.busy = true;
+        let paste = move || core.keeper.restore(id, &head, plain).and_then(|b| core.doer.put(b)).and_then(|_| core.doer.paste(to));
+        // Drawn off screen there's no thread to come back to.
+        if self.fetch.is_none() {
+            match paste() {
+                Ok(()) => self.finished = true,
+                Err(e) => self.say(e),
+            }
+            return;
+        }
+        let core = self.core.clone();
         let work = move || {
-            let went = core.keeper.back(id, &head).and_then(|b| core.doer.put(b)).and_then(|_| core.doer.paste(to));
+            let went = paste();
             let host = core.host.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let open = UI.with(|ui| ui.try_borrow().is_ok_and(|ui| ui.is_some()));
@@ -519,16 +650,8 @@ impl Ui {
                 }
             });
         };
-        // Drawn off screen there's no thread to come back to, so it's done here.
-        if self.fetch.is_none() {
-            let head = self.current().map(|i| i.head.clone()).expect("just looked");
-            let went = self.core.keeper.back(id, &head).and_then(|b| self.core.doer.put(b)).and_then(|_| self.core.doer.paste(self.back_to));
-            match went {
-                Ok(()) => self.finished = true,
-                Err(e) => self.say(e),
-            }
-        } else if let Err(e) = std::thread::Builder::new().name("clipboard-paste".into()).spawn(work) {
-            self.say(format!("That didn't work: {e}"));
+        if let Err(e) = std::thread::Builder::new().name("clipboard-paste".into()).spawn(work) {
+            self.say(format!("Couldn’t paste. {e}"));
         }
     }
 }

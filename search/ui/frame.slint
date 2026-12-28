@@ -21,7 +21,7 @@ export component Field inherits Rectangle {
     callback edited();
     // How far, and whether that's in pages.
     callback moved(int, bool);
-    // "run", "show", or "path"
+    // "run", "admin", "show", or "path"
     callback pressed(string);
     callback escaped();
     public function start() { input.focus(); }
@@ -46,6 +46,9 @@ export component Field inherits Rectangle {
             if (e.text == Key.RightArrow && input.text == "") { root.pressed("right"); return accept; }
             if (e.text == Key.PageDown) { root.moved(1, true); return accept; }
             if (e.text == Key.PageUp) { root.moved(-1, true); return accept; }
+            // Holding Enter must never confirm a restart or shutdown.
+            if (e.text == Key.Return && e.repeat) { return accept; }
+            if (e.text == Key.Return && e.modifiers.control && e.modifiers.shift) { root.pressed("admin"); return accept; }
             if (e.text == Key.Return) { root.pressed(e.modifiers.control ? "show" : "run"); return accept; }
             if (e.text == Key.Escape) { root.escaped(); return accept; }
             // The keyboard stays in the box, or typing would stop working.
@@ -118,7 +121,12 @@ export component Go inherits Rectangle {
         font-size: max(14px, T.rem * 0.9);
         text: "Enter";
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        property <string> pressed-verb;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pressed-verb = root.text; } }
+        clicked => { if (self.pressed-verb == root.text) { root.clicked(); } }
+    }
 }
 
 // One line of the list. What's in it is up to whoever uses it.
@@ -143,8 +151,11 @@ export component Slot inherits Rectangle {
     accessible-action-default => { root.picked(); root.opened(); }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.picked(); }
-        double-clicked => { root.opened(); }
+        // A refresh can replace a row while the mouse button is down.
+        property <string> pressed-label;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pressed-label = root.label; } }
+        clicked => { if (self.pressed-label == root.label) { root.picked(); } }
+        double-clicked => { if (self.pressed-label == root.label) { root.opened(); } }
     }
     @children
 }

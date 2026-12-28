@@ -4,12 +4,13 @@ use std::thread;
 use super::{App, Ask, Msg, Now, Output, Sound};
 
 pub(super) fn initial(with_apps: bool) -> Now {
-    let speakers = Output { id: "speakers".into(), name: "Speakers".into() };
-    let headphones = Output { id: "headphones".into(), name: "Headphones".into() };
+    let speakers = Output { id: "speakers".into(), name: "Speakers".into(), level: Some((0.72, false)) };
+    let headphones = Output { id: "headphones".into(), name: "Headphones".into(), level: Some((0.45, false)) };
     let app = App { key: "music".into(), name: "Music".into(), program: None, volume: 0.60,
-        muted: false, on: speakers.id.clone(), own: None, stayed: false };
+        muted: false, on: speakers.id.clone(), own: None, stayed: false, playing: true, heard: true };
+    let quiet = App { key: "chat".into(), name: "Chat".into(), volume: 0.70, playing: false, heard: false, ..app.clone() };
     Now { output: Some(speakers.id.clone()), outputs: vec![speakers, headphones], volume: 0.72,
-        apps: with_apps.then_some(app).into_iter().collect(), can_move_app: with_apps,
+        apps: if with_apps { vec![app, quiet] } else { vec![] }, can_move_app: with_apps,
         can_move_all: with_apps, ..Default::default() }
 }
 
@@ -44,13 +45,22 @@ mod tests {
 
     use super::*;
 
+    fn next_after(ask: &impl Fn(Ask), next: &impl Fn() -> Now, what: Ask) -> Now {
+        ask(what);
+        next()
+    }
+
+    fn now_quiet(now: &Now) -> Option<f32> {
+        now.apps.iter().find(|a| !a.heard && !a.playing).map(|a| a.volume)
+    }
+
     #[test]
     fn fixture_volume_changes_only_its_own_devices_and_apps() {
         let (tell, hear) = channel();
         let changed = move |now| tell.send(now).unwrap();
         let sound = if crate::only_looking() {
             let lines = super::super::check();
-            assert_eq!(lines[0].1.as_deref(), Ok("2 fixture outputs, 1 fixture app"));
+            assert_eq!(lines[0].1.as_deref(), Ok("2 fixture outputs, 2 fixture apps"));
             Sound::start(Arc::new(|_| {}), changed)
         } else {
             start(true, changed)
@@ -70,6 +80,14 @@ mod tests {
         assert_eq!((now.volume, now.apps[0].volume), (0.25, 0.4));
         ask(Ask::Mute(Some("music".into()), true));
         assert!(next().apps[0].muted);
+
+        // A quiet app is told apart, and has a volume he can set.
+        assert_eq!(now_quiet(&next_after(&ask, &next, Ask::Volume(Some("chat".into()), 0.5))), Some(0.5));
+        // Each output has its own volume. The one in use is the same slider as Everything's.
+        let now = next_after(&ask, &next, Ask::OutputVolume("headphones".into(), 0.1));
+        assert_eq!((now.volume, now.outputs[1].level), (0.25, Some((0.1, false))));
+        let now = next_after(&ask, &next, Ask::OutputVolume("speakers".into(), 0.3));
+        assert_eq!((now.volume, now.outputs[0].level), (0.3, Some((0.3, true))));
 
         ask(Ask::MoveAll("outside-the-fixture".into()));
         ask(Ask::MoveAll("headphones".into()));
@@ -101,6 +119,21 @@ fn apply(now: &mut Now, ask: Ask) {
     match ask {
         Ask::Volume(None, v) if now.can_move_all => now.volume = v.clamp(0.0, 1.0),
         Ask::Mute(None, on) if now.can_move_all => now.muted = on,
+        Ask::OutputVolume(id, v) if now.can_move_all => {
+            if now.output.as_ref() == Some(&id) {
+                now.volume = v.clamp(0.0, 1.0);
+            } else if let Some((level, _)) = now.outputs.iter_mut().find(|o| o.id == id).and_then(|o| o.level.as_mut()) {
+                *level = v.clamp(0.0, 1.0);
+            }
+        }
+        Ask::OutputHeard(id) if now.can_move_all => {
+            if now.output.as_ref() == Some(&id) {
+                now.muted = false;
+            }
+            if let Some((_, muted)) = now.outputs.iter_mut().find(|o| o.id == id).and_then(|o| o.level.as_mut()) {
+                *muted = false;
+            }
+        }
         Ask::Volume(Some(key), v) => {
             if let Some(app) = now.apps.iter_mut().find(|a| a.key == key) {
                 app.volume = v.clamp(0.0, 1.0);
@@ -119,10 +152,17 @@ fn apply(now: &mut Now, ask: Ask) {
         }
         Ask::MoveAll(to) if now.can_move_all && has_output(&to) => {
             now.output = Some(to.clone());
+            if let Some((volume, muted)) = now.outputs.iter().find(|o| o.id == to).and_then(|o| o.level) {
+                (now.volume, now.muted) = (volume, muted);
+            }
             for app in now.apps.iter_mut().filter(|a| a.own.is_none()) {
                 app.on.clone_from(&to);
             }
         }
         _ => {}
+    }
+    // What "Everything" shows is the volume of the output in use.
+    if let Some(one) = now.outputs.iter_mut().find(|o| Some(&o.id) == now.output.as_ref()) {
+        one.level = Some((now.volume, now.muted));
     }
 }

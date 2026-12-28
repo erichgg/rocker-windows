@@ -25,7 +25,17 @@ use card::Card;
 use read::Raw;
 
 /// Memory Windows can't pin on one app: its own core, drivers, pages apps share, and files not written to disk yet.
-pub const SHARED: &str = "Shared and drivers";
+pub const SHARED: &str = "Shared by all apps";
+pub const SHARED_TIP: &str = "Windows' own core, drivers, open files kept in memory, and what apps share";
+
+/// The parts of [`SHARED`].
+const LEFT_OVER: [&str; 4] = [
+    "Windows' core and drivers",
+    "Open files, kept in memory",
+    "Shared between apps, and what Windows doesn't split up",
+    // Hundreds of small commands can start and end between two readings, and Windows only says the processor was busy.
+    "Programs that ended since the last reading",
+];
 
 /// What one app, or one part of it, is using. Processor is a share of the whole PC.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -60,6 +70,8 @@ pub struct Process {
     pub key: Key,
     /// The file's name, such as `firefox.exe`.
     pub file: String,
+    /// What it's called in plain words: the service it runs, or what its file says it is. Empty when neither says anything.
+    pub name: String,
     pub using: Use,
     pub threads: u32,
     pub handles: u32,
@@ -80,6 +92,8 @@ pub struct Part {
 
 #[derive(Debug, Clone)]
 pub struct App {
+    /// Which app it is. Two apps from different makers can have one name, and the name then says which it is.
+    pub id: String,
     pub name: String,
     pub kind: Kind,
     pub using: Use,
@@ -130,7 +144,7 @@ pub struct AtWork {
 pub struct Snapshot {
     pub totals: Totals,
     pub jobs: Vec<AtWork>,
-    /// Most memory first. "Shared and drivers" is one of them, and holds what no process accounts for.
+    /// Most memory first. [`SHARED`] is one of them, and holds what no process accounts for.
     pub apps: Vec<App>,
 }
 
@@ -210,6 +224,8 @@ fn add_up(raw: &Raw, since: Option<(&Raw, f64)>, memory: &read::Memory, card: Op
         before(k)
     };
     let mut apps: Vec<App> = Vec::new();
+    // How well the program that stands for each app fits it, and when it started.
+    let mut stands: Vec<Option<(u8, std::cmp::Reverse<(i64, u32)>)>> = Vec::new();
     let mut all = Use::default();
     let mut jobs: Vec<AtWork> = Vec::new();
     for (p, s) in raw.processes.iter().zip(sorted) {
@@ -229,7 +245,7 @@ fn add_up(raw: &Raw, since: Option<(&Raw, f64)>, memory: &read::Memory, card: Op
             files: (io as f64 / secs) as u64,
         };
         all.add(&using);
-        let process = Process { key: p.key, file: p.name.clone(), using, threads: p.threads, handles: p.handles };
+        let process = Process { key: p.key, file: p.name.clone(), name: s.called, using, threads: p.threads, handles: p.handles };
         if let Some((id, root)) = s.started_by {
             let at = jobs.iter().position(|j| j.id == id).unwrap_or_else(|| {
                 jobs.push(AtWork { id, root, app: String::new(), using: Use::default(), processes: Vec::new() });
@@ -241,17 +257,22 @@ fn add_up(raw: &Raw, since: Option<(&Raw, f64)>, memory: &read::Memory, card: Op
                 jobs[at].app = s.app.clone();
             }
         }
-        let app = match apps.iter_mut().position(|a| a.name == s.app) {
-            Some(i) => &mut apps[i],
+        let at = match apps.iter().position(|a| a.id == s.id) {
+            Some(i) => i,
             None => {
-                apps.push(App { name: s.app, kind: s.kind, using: Use::default(), largest: 0, program: None, parts: Vec::new() });
-                apps.last_mut().expect("just added")
+                stands.push(None);
+                apps.push(App { id: s.id, name: s.app, kind: s.kind, using: Use::default(), largest: 0, program: None, parts: Vec::new() });
+                apps.len() - 1
             }
         };
+        let app = &mut apps[at];
         app.using.add(&using);
         app.largest = app.largest.max(p.memory);
-        if app.program.is_none() || s.main {
+        // The one that's called what the app is, and then the one that opened first. Never whichever came last in the list.
+        let fits = s.program.as_deref().filter(|_| s.main).map(|path| (apps::fits(path, &app.name), std::cmp::Reverse((p.key.born, p.key.id))));
+        if fits > stands[at] || app.program.is_none() {
             app.program = s.program.or(app.program.take());
+            stands[at] = fits.max(stands[at]);
         }
         let part = match app.parts.iter_mut().position(|x| x.name == s.part && x.chat == s.chat) {
             Some(i) => &mut app.parts[i],
@@ -270,16 +291,17 @@ fn add_up(raw: &Raw, since: Option<(&Raw, f64)>, memory: &read::Memory, card: Op
     let graphics = card.as_ref().map_or(0, |c| c.used).max(all.graphics);
     let processor = busy.max(all.processor).min(100.0);
     let core = memory.core.min(used - all.memory);
+    let files = memory.files.min(used - all.memory - core);
     let interrupts = since.map_or(0.0, |(r, secs)| percent(raw.interrupts.saturating_sub(r.interrupts), secs)).min(processor - all.processor);
     let of = |memory, processor, graphics| Use { processes: 0, memory, processor, graphics, files: 0 };
     let rest = [
-        ("Windows core and drivers", of(core, interrupts, graphics - all.graphics)),
-        ("Shared between apps, or not written to disk yet", of(used - all.memory - core, 0.0, 0)),
-        // Hundreds of small commands can start and end between two readings, and Windows only says the processor was busy.
-        ("Programs that ended since the last reading", of(0, processor - all.processor - interrupts, 0)),
+        (LEFT_OVER[0], of(core, interrupts, graphics - all.graphics)),
+        (LEFT_OVER[1], of(files, 0.0, 0)),
+        (LEFT_OVER[2], of(used - all.memory - core - files, 0.0, 0)),
+        (LEFT_OVER[3], of(0, processor - all.processor - interrupts, 0)),
     ];
-    let mut shared = App { name: SHARED.into(), kind: Kind::Shared, using: Use::default(), largest: 0, program: None, parts: Vec::new() };
-    for (name, using) in rest {
+    let mut shared = App { id: SHARED.into(), name: SHARED.into(), kind: Kind::Shared, using: Use::default(), largest: 0, program: None, parts: Vec::new() };
+    for (name, using) in rest.into_iter().filter(|r| r.1 != Use::default()) {
         shared.using.add(&using);
         shared.parts.push(Part { name: name.into(), note: String::new(), chat: None, job: None, using, processes: Vec::new() });
     }
@@ -308,12 +330,14 @@ fn add_up(raw: &Raw, since: Option<(&Raw, f64)>, memory: &read::Memory, card: Op
     Snapshot { totals, jobs, apps }
 }
 
-/// 7.8 GB, 543 MB, or 0.
+/// 7.8 GB, 543 MB, <1 MB, or 0.
 pub fn size(bytes: u64) -> String {
     let mb = bytes as f64 / 1048576.0;
     match mb {
         m if m >= 1000.0 => format!("{:.1} GB", m / 1024.0),
         m if m >= 0.95 => format!("{m:.0} MB"),
+        // It's open, so it has something.
+        m if m > 0.0 => "<1 MB".into(),
         _ => "0".into(),
     }
 }
@@ -333,5 +357,50 @@ pub fn share(percent: f32) -> String {
         p if p >= 9.95 => format!("{p:.0}%"),
         p if p >= 0.05 => format!("{p:.1}%"),
         _ => "0%".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_apps_with_one_name_end_and_open_apart() {
+        let raw = |id: u32| read::RawProcess { key: Key { id, born: i64::from(id) }, parent: 0, name: "l.exe".into(), cpu: 0, memory: 1 << 20, io: 0, threads: 1, handles: 1, session: 1 };
+        let raw = Raw { processes: [1, 2, 3, 4].map(raw).into(), idle: 0, interrupts: 0 };
+        let one = |id: &str, app: &str, path: &str| Sorted { main: true, program: Some(path.into()), ..Sorted::made(id, app) };
+        let sorted = vec![
+            one("a", "Launcher by A", "C:\\A\\launcher.exe"),
+            one("b", "Launcher by B", "C:\\B\\launcher.exe"),
+            one("a", "Launcher by A", "C:\\A\\updater.exe"),
+            one("b", "Launcher by B", "C:\\B\\launcher.exe"),
+        ];
+        let memory = read::Memory { total: 1 << 30, used: 4 << 20, promised: 0, promise_limit: 0, core: 0, files: 0 };
+        let now = add_up(&raw, None, &memory, None, sorted);
+        let app = |id: &str| now.apps.iter().find(|a| a.id == id).unwrap();
+        let ids = |id: &str| app(id).keys().iter().map(|k| k.id).collect::<Vec<_>>();
+        assert_eq!((ids("a"), ids("b")), (vec![1, 3], vec![2, 4]));
+        // Its own program stands for it, and not the last one in the list.
+        assert_eq!(app("a").program.as_deref(), Some("C:\\A\\launcher.exe"));
+        assert_eq!(app("b").program.as_deref(), Some("C:\\B\\launcher.exe"));
+    }
+
+    #[test]
+    fn the_program_that_opened_first_stands_for_the_app() {
+        // Windows gives low numbers out again, so the helper has the lower one and still came later.
+        let raw = |id: u32, born: i64| read::RawProcess { key: Key { id, born }, parent: 0, name: "l.exe".into(), cpu: 0, memory: 1 << 20, io: 0, threads: 1, handles: 1, session: 1 };
+        let one = |path: &str| Sorted { main: true, program: Some(path.into()), ..Sorted::made("a", "Launcher") };
+        let memory = read::Memory { total: 1 << 30, used: 2 << 20, promised: 0, promise_limit: 0, core: 0, files: 0 };
+        let (app, helper) = ("C:\\A\\launcher64.exe", "C:\\A\\launcherhelper.exe");
+        assert_eq!(apps::fits(app, "Launcher"), apps::fits(helper, "Launcher"));
+        for helper_first in [true, false] {
+            let mut both = [(raw(4, 200), one(helper)), (raw(900, 100), one(app))];
+            if !helper_first {
+                both.reverse();
+            }
+            let (processes, sorted): (Vec<_>, Vec<_>) = both.into_iter().unzip();
+            let now = add_up(&Raw { processes, idle: 0, interrupts: 0 }, None, &memory, None, sorted);
+            assert_eq!(now.apps[0].program.as_deref(), Some(app));
+        }
     }
 }

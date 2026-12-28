@@ -102,6 +102,8 @@ pub enum Why {
     Private,
     /// It looks like a key or a password.
     Secret,
+    /// Unmarked Firefox plain text. Only this decision can be reconsidered.
+    Firefox,
     TooBig,
 }
 
@@ -124,6 +126,10 @@ pub fn take_from(board: &dyn Board, when: u64, ignore: &[String]) -> Taken {
 
 /// Windows can ask the owner to render a format on demand. Check again between reads.
 pub(crate) fn take_checked(board: &dyn Board, when: u64, ignore: &[String], apps: &OnceCell<Apps>, allowed: &dyn Fn() -> bool) -> Taken {
+    read_copy(board, when, ignore, apps, allowed, false)
+}
+
+pub(crate) fn read_copy(board: &dyn Board, when: u64, ignore: &[String], apps: &OnceCell<Apps>, allowed: &dyn Fn() -> bool, keep_firefox: bool) -> Taken {
     if board.has(OURS) {
         return Taken::Nothing;
     }
@@ -152,7 +158,13 @@ pub(crate) fn take_checked(board: &dyn Board, when: u64, ignore: &[String], apps
         if !allowed() {
             return Taken::Skip(Why::Private);
         }
-        What::Text { text, rich: board.rich() }
+        let rich = board.rich();
+        if !keep_firefox && (apps.owner == "firefox.exe" || apps.front == "firefox.exe")
+            && !rich[0].as_ref().is_some_and(|html| html.split(|&b| b == b'<').skip(1).any(|s| s.first().is_some_and(u8::is_ascii_alphabetic) && s.contains(&b'>')))
+            && firefox_plain(&text) {
+            return Taken::Skip(Why::Firefox);
+        }
+        What::Text { text, rich }
     } else if !allowed() {
         return Taken::Skip(Why::Private);
     } else if let Some(raw) = board.picture() {
@@ -165,6 +177,26 @@ pub(crate) fn take_checked(board: &dyn Board, when: u64, ignore: &[String], apps
         return Taken::Nothing;
     };
     if allowed() { Taken::Keep(Copied { what, from, when }) } else { Taken::Skip(Why::Private) }
+}
+
+// Firefox gives an extension's writeText the same format as a plain copy from a page.
+// Prefer a reversible skip for short words and passphrases. The ordinary secret checks run first.
+fn firefox_plain(text: &str) -> bool {
+    if text.contains(['\r', '\n']) || text.chars().take(129).count() > 128 { return false }
+    let s = text.trim();
+    let words = s.split_whitespace().count();
+    if words != 1 {
+        return (3..=10).contains(&words) && s.chars().all(|c| c.is_alphanumeric() || c.is_whitespace());
+    }
+    if s.contains("://") || ["www.", "mailto:", "tel:", "./", "../", "~/"].iter().any(|p| s.starts_with(*p))
+        || s.starts_with(['/', '\\', '=']) || s.contains('\\')
+        || s.contains('/') && (s.contains('.') || s.contains(':'))
+        || s.rsplit_once('.').is_some_and(|(base, ext)| !base.is_empty() && (2..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphabetic()))
+        || s.split_once('@').is_some_and(|(name, site)| !name.is_empty() && site.contains('.') && !site.ends_with('.'))
+        || s.ends_with(['.', ',', ';', ':', '?']) || s.starts_with("--") || s.contains(['|', '>', '<', '(', ')', '=']) {
+        return false;
+    }
+    true
 }
 
 /// A mark that's there but can't be read counts as no.

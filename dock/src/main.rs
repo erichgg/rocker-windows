@@ -11,11 +11,11 @@ use rocker_dock::run::{self, Options};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
 const HELP: &str = "\
-rocker-dock: Rocker's floating dock.
+rocker-dock: Rocker’s taskbar.
 
-It runs beside Windows' taskbar and hides nothing of Windows'. It never takes the keyboard.
+Only Rocker’s tray can switch between the two taskbars.
 
-  rocker-dock                      run the dock
+  rocker-dock                      started by Rocker’s tray
   rocker-dock --help               this text
   rocker-dock --version            its version
   rocker-dock --check              report which shell features this build can enable
@@ -25,9 +25,9 @@ Options:
   --theme NAME                     drum-machine, lit-switch, guitar-amp, stage-light, rocking-chair
   --light | --dark                 light or dark. Without either it follows Windows
   --text SIZE                      normal, large, largest
-  --data FOLDER                    where the dock keeps its pins (dock-pins.json) and its setting (dock.json).
+  --data FOLDER                    where Rocker keeps its pins (dock-pins.json) and its setting (dock.json).
                                    Without it, pins are read from Windows each start and kept nowhere
-  --host PID:HWND                   Rocker's tray owner. Used when the tray starts the dock
+  --host PID:HWND                   Rocker's tray owner. Used when the tray starts Rocker’s taskbar
 Exit codes: 0 fine, 1 it failed, 2 the command line wasn't understood.
 ";
 
@@ -83,6 +83,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = rocker_dock::watcher::command(&args) { std::process::exit(code); }
     let json = args.iter().any(|a| a == "--json");
     let switches: Vec<_> = args.iter().filter(|a| a.as_str() != "--json").map(String::as_str).collect();
     if matches!(switches.as_slice(), ["--help"] | ["-h"]) {
@@ -104,9 +105,12 @@ fn main() -> ExitCode {
     }
     if switches == ["--check"] {
         if json {
-            say("{\"ok\":true,\"mode\":\"alongside-windows\",\"can_hide_windows_taskbar\":false,\"can_replace_windows_key\":false}\n", false);
+            let live = cfg!(feature = "released");
+            let info = serde_json::json!({"ok":true,"mode":if live { "tray-handover" } else { "fixture" },
+                "can_hide_windows_taskbar":live, "can_replace_windows_key":false});
+            say(&format!("{info}\n"), false);
         } else {
-            say("The dock runs alongside Windows’ taskbar. Taskbar and Windows-key takeover are disabled in this build.\n", false);
+            say("Rocker’s tray can hand over the taskbar. Windows keeps the Windows key.\n", false);
         }
         return ExitCode::SUCCESS;
     }
@@ -115,7 +119,11 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     match parse(&args) {
-        Ok(options) => ExitCode::from(run::run(options) as u8),
+        Ok(options) => {
+            #[cfg(feature="released")]
+            if !options.host.is_some_and(rocker_dock::watcher::real_tray) { say("Turn on Rocker’s taskbar in Quick controls.\n", true); return ExitCode::from(2); }
+            ExitCode::from(run::run(options) as u8)
+        },
         Err(why) => {
             say(&format!("{why}\n"), true);
             ExitCode::from(2)

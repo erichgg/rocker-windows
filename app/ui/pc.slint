@@ -1,7 +1,7 @@
 // This PC: the picture on top, the apps at the bottom left, and whatever's chosen at the bottom right. Nothing opens in
 // place. The Rust side works everything out and fills the Pc global; this file only lays it out.
 
-import { T, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Input, Panel, Switch, Knob } from "parts.slint";
+import { T, I, Tip, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Input, Panel, Switch, Knob } from "parts.slint";
 
 export struct Figure {
     text: string,
@@ -22,6 +22,7 @@ export struct AppRow {
     change: string,
     growing: bool,
     chosen: bool,
+    tip: string, // what's in it, when its name can't say
 }
 
 export struct BandLabel {
@@ -31,15 +32,31 @@ export struct BandLabel {
     chosen: bool,
     app: bool, // not the smaller ones together
     growing: bool,
+    tip: string,
 }
 
 export struct PieceRow {
     name: string,
     more: string,
+    // The same where all of it doesn't fit.
+    short: string,
     memory: Figure,
     processor: Figure,
+    graphics: Figure,
     files: Figure,
     opens: bool,
+}
+
+// An app at an earlier moment.
+export struct ThenLine {
+    name: string,
+    program: string,
+    plain: string,
+    memory: Figure,
+    // What it has today.
+    now: Figure,
+    processor: Figure,
+    files: Figure,
 }
 
 export struct Fact {
@@ -55,12 +72,27 @@ export struct LongRow {
 
 export struct JobRow {
     id: string,
+    label: string,
+    source: string,
+    why: string,
+    chat: string,
+    lead: string,
+    since: string,
+    forecast: string,
+    usual: string,
+    project: string,
+    verified: bool,
     name: string,
     state: string,
     ram: string,
     booked: string,
+    booking-cell: string,
+    booking-field: string,
+    unbooked: bool,
+    shared: bool,
     elapsed: string,
     reason: string,
+    exact-reason: string,
     owner: string,
     position: string,
     memory: string,
@@ -76,7 +108,13 @@ export global Pc {
     callback page-picked(string);
     in property <bool> has-jobs;
     in property <[JobRow]> jobs-rows;
-    in-out property <string> jobs-chosen;
+    in-out property <int> jobs-index;
+    in-out property <int> jobs-focus: -1;
+    in-out property <bool> jobs-departed;
+    in property <string> jobs-booking-heading;
+    private property <JobRow> no-job;
+    out property <JobRow> jobs-current: self.jobs-index < self.jobs-rows.length ? self.jobs-rows[self.jobs-index] : self.no-job;
+    out property <string> jobs-chosen: self.jobs-current.id;
     in-out property <int> jobs-first;
     in-out property <int> jobs-fit: 8;
     in property <string> jobs-memory;
@@ -90,8 +128,15 @@ export global Pc {
     in property <string> jobs-note;
     in property <bool> jobs-bad;
     in property <string> jobs-summary;
+    in property <string> jobs-quiet;
     in property <bool> jobs-busy;
     in property <bool> jobs-empty;
+    in property <string> jobs-cores;
+    in property <string> jobs-graphics;
+    in property <string> jobs-feedback;
+    in property <bool> jobs-stopping;
+    callback jobs-stop(string);
+    callback jobs-step(int);
     callback jobs-refresh();
 
     in property <string> sentence;
@@ -117,8 +162,24 @@ export global Pc {
     in property <string> pointed-text;
     callback picked-at(float, float);
 
+    // The moment he clicked: where it is on the picture, from 0 to 1, and what was open then.
+    in property <bool> then-on;
+    in property <float> then-place;
+    in property <string> then-time;
+    in property <string> then-says;
+    in property <int> then-sort: 1;
+    in property <[ThenLine]> then-rows;
+    in-out property <int> then-from;
+    // Earlier or later, for the arrow keys.
+    callback then-step(int);
+    callback then-done();
+
     in property <string> count;
     in property <string> processes;
+    // "Past hour", over the little line and its change.
+    in property <string> past;
+    // He's holding Ctrl, so nothing moves.
+    in property <bool> held;
     in property <[AppRow]> rows;
     in-out property <int> from;
     in-out property <int> fit: 8;
@@ -140,32 +201,51 @@ export global Pc {
     in property <string> under;
     in property <string> program;
     in property <string> plain;
-    in property <string> status;
-    in property <string> status-tip;
-    in property <string> status-icon;
-    in property <string> instead;
+    // How much it has, in bold, and the line under it.
+    in property <string> big;
+    in property <string> say;
+    in property <bool> say-bad;
     in property <bool> can-close;
-    in property <string> close-tip;
+    in property <string> close-says;
     in property <bool> growing;
     in property <bool> asks;
-    in property <string> end-text;
+    // Only an administrator can end what's left of it.
+    in property <bool> admin;
+    // What ending it does. Nothing when it can't be ended.
+    in property <string> end-says;
     in property <int> end-seconds: 1;
     in property <string> end-tip;
     in property <bool> has-folder;
     in property <[PieceRow]> pieces;
     in-out property <int> pieces-from;
+    // What the pieces are: "Part", "Process", or "Program".
+    in property <string> head;
+    in property <[Fact]> figures;
     in property <[Fact]> facts;
+    in property <bool> has-details;
+    callback open-details();
     // A few sentences, in place of a table.
     in property <string> words;
     in property <bool> has-line;
+    // "Memory, last hour"
+    in property <string> span;
     in property <string> then;
     in property <string> now;
     pure callback big-line(length, length, int) -> image;
     callback open-piece(int);
     callback back();
-    // For an agent's job: what's asked before it's stopped, and whether that's being asked.
+    // For an agent's job: what's asked before it's stopped, what that stops, and whether it's being asked.
     in property <string> stop-text;
+    in property <string> stops;
+    in property <string> stop-says;
     in-out property <bool> stopping;
+    // The same for ending, when it's pressed and not held, as a screen reader does.
+    in-out property <bool> ending;
+    in property <string> end-text;
+    // Goes up when something else is chosen, or what was chosen has gone. Nobody's holding for that one any more.
+    in-out property <int> choice;
+    // From here on, "end" and "stop" are for what's on the right now, whatever is there when they come.
+    callback mean();
     // "close", "restart", "show", "end", "stop", "folder", "again", "admin", or "settings".
     callback do(string);
 
@@ -173,6 +253,7 @@ export global Pc {
     in property <string> said;
     in property <bool> said-bad;
     in property <string> said-way;
+    in property <string> said-id;
     callback said-done();
 
     in property <int> finds;
@@ -222,13 +303,27 @@ component Pager inherits HorizontalLayout {
     if root.all > root.fit: Btn { icon: I.after; label: "Next"; enabled: root.from + root.fit < root.all; clicked => { root.moved(min(root.all - root.fit, root.from + root.fit)); } }
 }
 
-// Held, not clicked, so nothing ends by a slip. It fills up while it's held.
+// Held, not clicked, so nothing ends by a slip. It fills up while it's held. A screen reader can't hold, so it's asked instead.
 component Hold inherits Rectangle {
+    // Letting go for him, once it's about something else.
+    in property <int> choice;
+    out property <bool> focused: focus.has-focus;
+    callback began;
+    callback asked;
     in property <string> text;
     in property <string> tip;
     in property <int> seconds: 1;
     callback done;
     property <bool> held;
+    // A key that's still down when the hold is over sends more presses. Only a new one starts another.
+    property <bool> down;
+    function hold() {
+        if (!root.held) {
+            root.began();
+            root.held = true;
+        }
+    }
+    changed choice => { root.held = false; }
     property <float> far: root.held ? 1 : 0;
     animate far { duration: root.held ? root.seconds * 1s : 150ms; }
     height: T.rem * 2.15;
@@ -239,6 +334,7 @@ component Hold inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.tip;
+    accessible-action-default => { root.held = false; root.asked(); }
     Rectangle { x: 0; width: parent.width * root.far; height: 100%; border-radius: parent.border-radius; background: T.bad.with-alpha(0.45); }
     Icon { x: T.rem * 0.8; shape: I.power; }
     words := Txt { x: T.rem * 2.4; text: root.text; }
@@ -260,15 +356,24 @@ component Hold inherits Rectangle {
     }
     focus := FocusScope {
         focus-on-click: false;
-        key-pressed(e) => { if (e.text == Key.Return || e.text == " ") { root.held = true; return accept; } reject }
-        key-released(e) => { root.held = false; accept }
-        changed has-focus => { if (!self.has-focus) { root.held = false; } }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                if (!root.down && !e.repeat) {
+                    root.down = true;
+                    root.hold();
+                }
+                return accept;
+            }
+            reject
+        }
+        key-released(e) => { root.down = false; root.held = false; accept }
+        changed has-focus => { if (!self.has-focus) { root.down = false; root.held = false; } }
     }
     if focus.has-focus: Rectangle { border-radius: root.border-radius; border-width: 2px; border-color: T.ink; }
     touch := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
-            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; Tip.text = ""; root.held = true; }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; Tip.text = ""; root.hold(); }
             if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.held = false; }
         }
         changed has-hover => { if (!self.has-hover) { root.held = false; Tip.text = ""; } }
@@ -312,6 +417,7 @@ component Stack inherits Rectangle {
             if (e.kind == PointerEventKind.move) { Pc.pointed(self.mouse-x / self.width, self.mouse-y / self.height); }
         }
         changed has-hover => { if (!self.has-hover) { Pc.pointed(-1, -1); } }
+        mouse-cursor: pointer;
         clicked => { Tip.clicks += 1; Pc.picked-at(self.mouse-x / self.width, self.mouse-y / self.height); }
         if self.has-hover: Rectangle { x: parent.mouse-x; width: 1px; height: 100%; background: T.faint; }
         if self.has-hover && Pc.pointed-text != "": Rectangle {
@@ -324,6 +430,40 @@ component Stack inherits Rectangle {
             said := Txt { text: Pc.pointed-text; color: T.on-ink; }
         }
     }
+    if Pc.then-on: Rectangle {
+        x: clamp(root.wide * Pc.then-place - 1px, 0px, root.wide - 2px);
+        y: root.top;
+        width: 2px;
+        height: root.tall;
+        background: T.ink;
+    }
+    if Pc.then-on: Rectangle {
+        x: clamp(root.wide * Pc.then-place - self.width / 2, 0px, root.wide + T.rem * 1.2 - self.width);
+        y: root.top + root.tall + T.rem * 0.1;
+        width: at.preferred-width + T.rem * 0.9;
+        height: T.rem * 1.4;
+        border-radius: T.rem * 0.35;
+        background: T.ink;
+        at := Bold { text: Pc.then-time; color: T.on-ink; horizontal-alignment: center; }
+    }
+    back := FocusScope {
+        x: 0;
+        y: root.top;
+        width: root.wide;
+        height: root.tall;
+        focus-on-click: false;
+        accessible-role: slider;
+        accessible-label: "Look back";
+        accessible-value: Pc.then-on ? Pc.then-time : "Now";
+        accessible-action-decrement => { Pc.then-step(-1); }
+        accessible-action-increment => { Pc.then-step(1); }
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow) { Pc.then-step(-1); return accept; }
+            if (e.text == Key.RightArrow && Pc.then-on) { Pc.then-step(1); return accept; }
+            reject
+        }
+        if self.has-focus: Rectangle { border-width: 2px; border-color: T.ink; }
+    }
     for b[i] in Pc.bands: Press {
         x: root.wide + T.rem * 1.2;
         y: root.top + root.each * Pc.label-at(i, root.tall / root.each, Pc.version);
@@ -333,9 +473,10 @@ component Stack inherits Rectangle {
         visible: self.y + self.height <= root.height;
         enabled: b.app;
         label: b.name + ", " + b.now;
+        tip: b.tip != "" ? b.tip : called.preferred-width > called.width ? b.name : "";
         clicked => { Pc.chosen(b.name); }
         Rectangle { x: 0; width: T.rem * 0.7; height: self.width; border-radius: T.rem * 0.2; background: T.graph[b.colour]; }
-        Txt {
+        called := Txt {
             x: T.rem * 1.2;
             width: parent.width - T.rem * 1.7 - value.preferred-width;
             text: b.name;
@@ -393,6 +534,8 @@ component Metric inherits Press {
 component PcStrip inherits Rectangle {
     callback setup();
     callback startup();
+    in property <int> focus-gear;
+    changed focus-gear => { if (root.visible) { gear.focus-tab(); } }
     in property <length> whole;
     property <float> began;
     background: T.strip;
@@ -425,11 +568,7 @@ component PcStrip inherits Rectangle {
         width: self.preferred-width;
         height: T.rem * 2.15;
         spacing: T.rem * 0.5;
-        if Pc.said != "": Txt { text: Pc.said; color: Pc.said-bad ? T.bad : T.good; max-width: T.rem * 26; }
-        if Pc.said-way == "again": Btn { icon: I.again; text: "Open it again"; clicked => { Pc.do("again"); } }
-        if Pc.said-way == "admin": Btn { go: true; text: "End as administrator"; tip: "Windows will ask you once"; clicked => { Pc.do("admin"); } }
-        if Pc.said != "": Btn { icon: I.close; label: "Close"; clicked => { Pc.said-done(); } }
-        if Pc.said == "" && Pc.page == "apps": Rectangle {
+        if Pc.page == "apps": Rectangle {
             width: T.rem * 11.4;
             looking := Input {
                 height: 100%;
@@ -455,18 +594,42 @@ component PcStrip inherits Rectangle {
         }
         Btn { text: "Run"; tip: Pc.running ? "" : "Open a program, a folder, or a page"; on: Pc.running; clicked => { Pc.running = !Pc.running; } }
         Btn { text: "Startup"; tip: "What starts with Windows"; clicked => { root.startup(); } }
-        if Pc.has-jobs: Btn {
-            text: "Jobs";
-            tip: "Running and waiting jobs";
-            clicked => { Pc.page-picked("jobs"); }
-        }
         if Pc.has-watch: Btn {
             text: (Pc.finds > 0 ? "\u{25CF} " : "") + "Alerts " + Pc.finds;
             tip: "What the PC's own health check found";
             on: Pc.page == "watch";
             clicked => { Pc.page-picked(Pc.page == "watch" ? "apps" : "watch"); }
         }
-        Btn { icon: I.setup; label: "Settings"; tip: "Settings"; clicked => { root.setup(); } }
+        gear := Btn { icon: I.setup; label: "Settings"; tip: "Settings"; clicked => { root.setup(); } }
+    }
+}
+
+// What happened to an app he closed or ended. It's over the bottom of the list, because the strip is full.
+component Said inherits Panel {
+    in property <length> room;
+    width: min(line.preferred-width, root.room);
+    height: T.rem * 3.05;
+    border-color: Pc.said-bad ? T.bad : T.line;
+    border-radius: T.rem * 0.8;
+    line := HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        padding: T.rem * 0.45;
+        padding-left: T.rem;
+        spacing: T.rem * 0.5;
+        Txt {
+            horizontal-stretch: 1;
+            text: Pc.said;
+            color: Pc.said-bad ? T.bad : T.good;
+            accessible-role: AccessibleRole.text;
+            accessible-label: Pc.said;
+            accessible-live-region: polite;
+        }
+        if Pc.said-way == "again": Btn { about: Pc.said-id; icon: I.again; text: "Open it again"; clicked => { Pc.do("again"); } }
+        if Pc.said-way == "admin": Btn { about: Pc.said-id; go: true; text: "End as administrator"; tip: "Windows will ask you once"; clicked => { Pc.do("said-admin"); } }
+        Btn { about: Pc.said-id; icon: I.close; label: "Close this message"; clicked => { Pc.said-done(); } }
     }
 }
 
@@ -520,7 +683,7 @@ component Heads inherits Columns {
     ColumnHead { x: T.rem * 0.6; width: T.rem * 6; text: "App"; which: 0; left: true; }
     ColumnHead { x: root.memory-at; width: T.rem * 5.2; text: "Memory"; which: 1; }
     // How much the memory went up or down along the little line. Nothing's sorted by it.
-    Soft { x: root.change-at; width: T.rem * 4.4; height: 100%; horizontal-alignment: right; text: "Change"; }
+    Soft { x: root.change-at; width: T.rem * 4.4; height: 100%; horizontal-alignment: right; text: Pc.past; }
     ColumnHead { x: root.processor-at; width: T.rem * 5.3; text: "Processor"; which: 2; }
     ColumnHead { x: root.graphics-at; width: T.rem * 5.3; text: "Graphics"; which: 3; tip: "The graphics card's own memory"; }
     ColumnHead { x: root.files-at; width: T.rem * 5.2; text: "Files"; which: 4; tip: "What it reads and writes, cached files included"; }
@@ -532,6 +695,7 @@ component AppLine inherits Columns {
     Press {
         corner: T.rem * 0.4;
         label: root.one.name + ", " + root.one.memory.text;
+        tip: root.one.tip != "" ? root.one.tip : called.preferred-width > called.width ? root.one.name : "";
         on: root.one.chosen;
         background: self.hover ? T.row-hover : transparent;
         border-width: root.one.chosen ? 2px : 0px;
@@ -539,7 +703,7 @@ component AppLine inherits Columns {
         clicked => { Pc.chosen(root.one.name); }
     }
     Picture { x: T.rem * 0.6; program: root.one.program; plain: root.one.plain; }
-    Txt {
+    called := Txt {
         x: T.rem * 2.5;
         width: (root.roomy ? root.bar-at : root.memory-at) - self.x - T.rem * 0.3;
         text: root.one.name;
@@ -585,6 +749,20 @@ component Apps inherits Rectangle {
         spacing: T.rem * 0.5;
         Bold { text: Pc.count; }
         Soft { text: Pc.processes; }
+        if Pc.held: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: held.preferred-width + T.rem * 0.9;
+                height: T.rem * 1.4;
+                border-radius: T.rem * 0.35;
+                border-width: 1.5px;
+                border-color: T.edge;
+                background: T.hot;
+                held := Bold { text: "Held"; color: T.on-hot; horizontal-alignment: center; accessible-label: "List paused while you hold Ctrl"; }
+                Tipped { pointed: pause.has-hover; tip: "List paused while you hold Ctrl"; }
+                pause := TouchArea { }
+            }
+        }
         Pager {
             horizontal-stretch: 1;
             from: Pc.from;
@@ -605,125 +783,422 @@ component Apps inherits Rectangle {
 
 // ---- what's chosen ----
 
-component PieceLine inherits Press {
-    in property <PieceRow> one;
-    in property <bool> first;
-    height: T.rem * 1.95;
-    corner: 0px;
-    enabled: root.one.opens;
-    label: root.one.name;
-    background: root.hover ? T.row-hover : transparent;
-    if !root.first: Rectangle { y: 0; height: 1px; background: T.rule; }
-    property <length> room: root.width - T.rem * 17.4;
-    // What doesn't fit is in the tip.
-    tip: name.preferred-width + more.preferred-width + T.rem * 0.4 > root.room ? root.one.name + (root.one.more == "" ? "" : ", " + root.one.more) : "";
-    name := Txt { x: 0; width: min(self.preferred-width, root.room); text: root.one.name; }
-    more := Soft {
-        x: name.width + T.rem * 0.4;
-        width: min(self.preferred-width, max(0px, root.room - name.width - T.rem * 0.4));
-        visible: self.width > T.rem * 3 || self.width == self.preferred-width;
-        text: root.one.more;
-    }
-    Number { x: parent.width - T.rem * 16; width: T.rem * 5; figure: root.one.memory; }
-    Number { x: parent.width - T.rem * 10.2; width: T.rem * 4; figure: root.one.processor; }
-    Number { x: parent.width - T.rem * 5.4; width: T.rem * 5.4; figure: root.one.files; }
+// Where each number ends, for the heads and the rows alike.
+component PieceColumns inherits Rectangle {
+    out property <length> files-end: self.width - T.rem * 1.3;
+    out property <length> graphics-end: self.files-end - T.rem * 5.3;
+    out property <length> processor-end: self.graphics-end - T.rem * 5.1;
+    out property <length> memory-end: self.processor-end - T.rem * 5.3;
+    out property <length> names: self.memory-end - T.rem * 5.1;
 }
 
-component Chosen inherits Rectangle {
-    property <length> below: T.rem * 4.8;
-    property <length> big: Pc.has-line && Pc.pieces.length * T.rem * 1.95 + T.rem * 5.5 < root.height - root.below ? T.rem * 5 : 0px;
-    // A job has a few facts first, and its processes under them. The question needs two lines.
-    property <length> above: (Pc.stopping ? T.rem * 3.4 : 0px) + Pc.facts.length * T.rem * 1.95;
-    property <int> fits: max(1, floor((root.height - root.below - root.above - root.big) / (T.rem * 1.95)));
-    changed fits => { root.keep(); }
-    function keep() { Pc.pieces-from = clamp(Pc.pieces-from, 0, max(0, Pc.pieces.length - root.fits)); }
+component PieceHeads inherits PieceColumns {
+    in property <int> fits;
+    // The keyboard is on one of its buttons.
+    callback reached;
+    height: T.rem * 1.75;
+    HorizontalLayout {
+        x: 0;
+        width: self.preferred-width;
+        spacing: T.rem * 0.4;
+        Soft { text: Pc.head; }
+        if Pc.pieces.length > root.fits && root.fits > 0: Soft { text: (Pc.pieces-from + 1) + " to " + min(Pc.pieces.length, Pc.pieces-from + root.fits) + " of " + Pc.pieces.length; }
+        if Pc.pieces.length > root.fits && root.fits > 0: Btn {
+            icon: I.before;
+            label: "Back";
+            width: T.rem * 1.75;
+            height: T.rem * 1.65;
+            enabled: Pc.pieces-from > 0;
+            changed focused => { if (self.focused) { root.reached(); } }
+            clicked => { Pc.pieces-from = max(0, Pc.pieces-from - root.fits); }
+        }
+        if Pc.pieces.length > root.fits && root.fits > 0: Btn {
+            icon: I.after;
+            label: "Next";
+            width: T.rem * 1.75;
+            height: T.rem * 1.65;
+            enabled: Pc.pieces-from + root.fits < Pc.pieces.length;
+            changed focused => { if (self.focused) { root.reached(); } }
+            clicked => { Pc.pieces-from = min(Pc.pieces.length - root.fits, Pc.pieces-from + root.fits); }
+        }
+    }
+    Bold { x: root.memory-end - self.width - T.rem * 1.05; height: 100%; text: "Memory"; }
+    Icon { x: root.memory-end - self.width; size: T.rem * 0.9; shape: I.down; }
+    Soft { x: root.processor-end - self.width; height: 100%; text: "Processor"; }
+    Soft { x: root.graphics-end - self.width; height: 100%; text: "Graphics"; }
+    Soft { x: root.files-end - self.width; height: 100%; text: "Files"; }
+}
+
+component PieceLine inherits Press {
+    in property <PieceRow> one;
+    // The one with the most memory, where that says something.
+    in property <bool> most;
+    property <int> weight: root.most ? 600 : 400;
+    height: T.rem * 1.8;
+    corner: 0px;
+    enabled: root.one.opens;
+    // Two can have one name, and then what's after it is what tells them apart.
+    label: root.one.name + (root.one.more == "" ? "" : ", " + root.one.more) + (root.one.memory.text == "" ? "" : ", memory " + root.one.memory.text);
+    background: root.hover ? T.row-hover : transparent;
+    at := PieceColumns { x: 0; y: 0; width: 100%; height: 100%; }
+    Rectangle { y: 0; height: 1px; background: T.rule; }
+    all := Txt { visible: false; text: root.one.more; }
+    property <bool> whole: root.one.more == "" || name.preferred-width + all.preferred-width + T.rem * 0.4 <= at.names;
+    // What doesn't fit is in the tip.
+    tip: name.preferred-width > at.names || !root.whole ? root.one.name + (root.one.more == "" ? "" : ", " + root.one.more) : "";
+    name := Txt { x: 0; width: min(self.preferred-width, at.names); text: root.one.name; font-weight: root.weight; }
+    more := Soft {
+        x: name.width + T.rem * 0.4;
+        width: min(self.preferred-width, max(0px, at.names - name.width - T.rem * 0.4));
+        visible: self.width == self.preferred-width;
+        text: root.whole ? root.one.more : root.one.short;
+    }
+    Number { x: at.memory-end - self.width; width: T.rem * 5; figure: root.one.memory; font-weight: root.weight; }
+    Number { x: at.processor-end - self.width; width: T.rem * 4.8; figure: root.one.processor; font-weight: root.weight; }
+    Number { x: at.graphics-end - self.width; width: T.rem * 4.8; figure: root.one.graphics; font-weight: root.weight; }
+    Number { x: at.files-end - self.width; width: T.rem * 5; figure: root.one.files; font-weight: root.weight; }
+    if root.one.opens: Icon { x: parent.width - self.width; size: T.rem; shape: I.after; colour: T.faint; }
+}
+
+// ---- a moment he clicked on the picture ----
+
+component ThenHead inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    height: T.rem * 2;
+    words := Txt {
+        x: parent.width - self.width - (root.on ? T.rem * 1.05 : 0px);
+        text: root.text;
+        color: root.on ? T.ink : T.soft;
+        font-weight: root.on ? 600 : 400;
+    }
+    if root.on: Icon { x: parent.width - self.width; size: T.rem * 0.9; shape: I.down; }
+}
+
+// In place of the chosen app.
+component Moment inherits Rectangle {
+    property <length> each: T.rem * 1.95;
+    property <length> top: T.rem * 5.75;
+    property <int> fits: max(1, floor((root.height - root.top) / root.each));
+    property <int> most: max(0, Pc.then-rows.length - root.fits);
+    property <int> from: clamp(Pc.then-from, 0, root.most);
+    // Where each number ends.
+    property <length> processor-end: root.width - T.rem * 5.5;
+    property <length> now-end: root.processor-end - T.rem * 5.6;
+    property <length> memory-end: root.now-end - T.rem * 6.6;
     TouchArea {
         scroll-event(e) => {
-            Pc.pieces-from = clamp(Pc.pieces-from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.pieces.length - root.fits));
+            Pc.then-from = clamp(root.from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, root.most);
             accept
         }
     }
     HorizontalLayout {
         y: 0;
         height: T.rem * 2.15;
-        spacing: T.rem * 0.55;
-        if Pc.under != "": Btn { icon: I.left; label: "Back to " + Pc.under; tip: "Back to " + Pc.under; clicked => { Pc.back(); } }
-        VerticalLayout { alignment: center; Picture { program: Pc.program; plain: Pc.plain; } }
-        Head { text: Pc.title; }
-        if Pc.under != "": Soft { text: "in " + Pc.under; }
-        if Pc.status != "": Press {
-            width: T.rem * 1.35 + status.preferred-width;
-            label: Pc.status;
-            tip: Pc.status-tip;
-            Icon { x: 0; size: T.rem * 0.95; shape: Pc.status-icon == "lock" ? I.lock : I.bot; colour: T.soft; }
-            status := Soft { x: T.rem * 1.25; text: Pc.status; }
-        }
+        spacing: T.rem * 0.7;
+        Btn { go: true; icon: I.left; text: "Back to now"; clicked => { Pc.then-done(); } }
+        Head { text: Pc.then-time; }
         Pager {
             horizontal-stretch: 1;
-            from: Pc.pieces-from;
+            from: root.from;
             fit: root.fits;
-            all: Pc.pieces.length;
-            moved(n) => { Pc.pieces-from = n; }
+            all: Pc.then-rows.length;
+            moved(n) => { Pc.then-from = n; }
         }
     }
-    HorizontalLayout {
-        y: T.rem * 2.25;
-        height: T.rem * 2.15;
-        spacing: T.rem * 0.5;
-        alignment: start;
-        if Pc.instead != "": Soft { text: Pc.instead; }
-        if Pc.asks: Txt { text: "Still open. It may be asking you to save."; }
-        if Pc.asks: Btn { go: true; text: "Show it"; tip: "Some apps go to the tray instead of closing"; clicked => { Pc.do("show"); } }
-        if Pc.can-close && !Pc.asks && Pc.growing: Btn { go: true; icon: I.again; text: "Close and reopen"; tip: "Gives the memory back"; clicked => { Pc.do("restart"); } }
-        if Pc.can-close && !Pc.asks && !Pc.growing: Btn { icon: I.close; text: "Close"; tip: Pc.close-tip; clicked => { Pc.do("close"); } }
-        if Pc.instead == "" && Pc.end-text != "": Hold { text: Pc.end-text; seconds: Pc.end-seconds; tip: Pc.end-tip; done => { Pc.do("end"); } }
-        if Pc.stop-text != "" && !Pc.stopping: Btn { icon: I.power; text: "Stop"; tip: "Stops this job and what it started. Asks first"; clicked => { Pc.stopping = true; } }
-        if Pc.stop-text != "" && Pc.stopping: Btn { go: true; icon: I.power; text: "Stop it"; clicked => { Pc.stopping = false; Pc.do("stop"); } }
-        if Pc.stop-text != "" && Pc.stopping: Btn { text: "Leave it running"; clicked => { Pc.stopping = false; } }
-        if Pc.has-folder: Btn { icon: I.folder; text: "Open folder"; clicked => { Pc.do("folder"); } }
-    }
-    if Pc.stopping: Text {
-        y: root.below;
+    Txt { x: 0; y: T.rem * 2.3; width: 100%; height: T.rem * 1.6; text: Pc.then-says; }
+    Soft { x: 0; y: T.rem * 3.95; height: T.rem * 1.8; text: "App"; }
+    ThenHead { x: root.memory-end - self.width; y: T.rem * 3.95; width: T.rem * 5.6; text: "Memory"; on: Pc.then-sort == 1; }
+    ThenHead { x: root.now-end - self.width; y: T.rem * 3.95; width: T.rem * 6; text: "Memory now"; }
+    ThenHead { x: root.processor-end - self.width; y: T.rem * 3.95; width: T.rem * 5.5; text: "Processor"; on: Pc.then-sort == 2; }
+    ThenHead { x: root.width - self.width; y: T.rem * 3.95; width: T.rem * 5.4; text: "Files"; on: Pc.then-sort == 4; }
+    for i in max(0, min(root.fits, Pc.then-rows.length - root.from)): Rectangle {
+        property <ThenLine> one: Pc.then-rows[root.from + i];
+        property <int> weight: root.from + i == 0 ? 600 : 400;
+        y: root.top + i * root.each;
         width: 100%;
-        height: T.rem * 3.2;
-        color: T.ink;
-        font-size: T.rem;
-        wrap: word-wrap;
-        overflow: elide;
-        text: Pc.stop-text;
+        height: root.each;
+        accessible-role: list-item;
+        accessible-label: self.one.name + ", " + self.one.memory.text + ", now " + self.one.now.text + ", " + self.one.processor.text + ", " + self.one.files.text;
+        accessible-item-index: root.from + i;
+        Rectangle { y: 0; height: 1px; background: T.rule; }
+        Picture { x: 0; program: parent.one.program; plain: parent.one.plain; }
+        Txt { x: T.rem * 1.9; width: root.memory-end - T.rem * 5.2 - self.x; text: parent.one.name; font-weight: parent.weight; }
+        Number { x: root.memory-end - self.width; width: T.rem * 5.1; figure: parent.one.memory; font-weight: parent.weight; }
+        Soft { x: root.now-end - self.width; width: T.rem * 5.2; height: 100%; horizontal-alignment: right; text: parent.one.now.text; color: parent.one.now.faint ? T.faint : T.soft; }
+        Number { x: root.processor-end - self.width; width: T.rem * 5.2; figure: parent.one.processor; font-weight: parent.weight; }
+        Number { x: root.width - self.width; width: T.rem * 5.2; figure: parent.one.files; font-weight: parent.weight; }
     }
-    for i in min(root.fits, Pc.pieces.length - Pc.pieces-from): PieceLine {
-        y: root.below + root.above + i * T.rem * 1.95;
-        width: 100%;
-        first: i == 0;
-        one: Pc.pieces[Pc.pieces-from + i];
-        clicked => { Pc.open-piece(Pc.pieces-from + i); }
+}
+
+// One of the buttons in a column. All of them are as wide as the widest.
+component Does inherits Press {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> go;
+    property <color> fore: root.go ? T.on-hot : T.ink;
+    label: root.text;
+    height: T.rem * 2.15;
+    background: root.go ? (root.hover ? T.hot-hover : T.hot) : root.hover ? T.ctl-hover : T.ctl;
+    border-width: root.go ? 1.5px : 0px;
+    border-color: T.edge;
+    Icon { x: T.rem * 0.8; shape: root.icon; colour: root.fore; }
+    Txt { x: T.rem * 2.4; text: root.text; color: root.fore; font-weight: root.go ? 600 : 400; }
+}
+
+// How much it has and which way that's going, why, what he can do about it, and then what's inside it.
+component Chosen inherits Rectangle {
+    // The area can be dragged so low, or the words can be so long, that not everything fits. Then all of it scrolls.
+    property <bool> asking: Pc.stopping || Pc.ending;
+    property <int> choice: Pc.choice;
+    property <length> down;
+    // It's one short list or a few rows of a long one, and never none.
+    property <int> natural: floor((root.height - root.rows-at + 1px) / (T.rem * 1.8));
+    property <length> least: Pc.words != "" ? T.rem * 2.8 + words.preferred-height
+        : Pc.pieces.length == 0 ? root.heads-at
+        : root.natural >= min(2, Pc.pieces.length) ? 0px : root.rows-at + min(4, Pc.pieces.length) * T.rem * 1.8;
+    property <length> tall: max(root.height, root.least);
+    property <length> room: root.tall - root.height > 1px ? root.tall - root.height : 0px;
+    property <length> at: clamp(root.down, 0px, root.room);
+    changed choice => { root.down = 0px; }
+    changed asking => { root.down = 0px; }
+    function scroll(by: length) { root.down = clamp(root.at + by, 0px, root.room); }
+    // The keyboard is on something there, so it's on screen.
+    function reach(y: length, tall: length) {
+        if (y < root.at) { root.down = max(0px, y - T.rem * 0.3); }
+        else if (y + tall > root.at + root.height) { root.down = clamp(y + tall + T.rem * 0.3 - root.height, 0px, root.room); }
     }
-    for f[i] in Pc.facts: HorizontalLayout {
-        y: root.below + (Pc.stopping ? T.rem * 3.4 : 0px) + i * T.rem * 1.95;
-        width: 100%;
-        height: T.rem * 1.95;
-        Soft { width: T.rem * 7; text: f.name; }
-        Txt { horizontal-stretch: 1; text: f.value; }
+    property <bool> low: root.height < T.rem * 15;
+    property <bool> graph: Pc.has-line && !root.low;
+    property <length> graph-wide: T.rem * 11;
+    property <length> side: root.width - (root.graph ? root.graph-wide + T.rem * 1.4 : 0px);
+
+    // The buttons, from the top.
+    property <string> one: Pc.asks && !Pc.admin ? "Show window" : Pc.can-close ? (Pc.growing && !Pc.admin ? "Close and reopen" : "Close") : Pc.stop-text != "" ? "Stop job" : "";
+    property <bool> one-go: !Pc.admin && (Pc.asks || (Pc.growing && Pc.can-close));
+    property <string> two: Pc.admin ? "End as administrator" : Pc.end-says != "" ? "Hold to end" : "";
+    property <length> button-wide: max(root.one == "" ? 0px : one-words.preferred-width, root.two == "" ? 0px : two-words.preferred-width) + T.rem * 3.2;
+    one-words := Txt { visible: false; text: root.one; font-weight: root.one-go ? 600 : 400; }
+    two-words := Txt { visible: false; text: root.two; font-weight: Pc.admin ? 600 : 400; }
+
+    // What's asked before something ends is never cut off, so it takes the lines it needs.
+    property <length> big-tall: root.asking ? max(T.rem * 1.45, big.preferred-height) : T.rem * 1.45;
+    property <length> say-tall: say.preferred-height > T.rem * 2 ? max(T.rem * 2.8, say.preferred-height) : T.rem * 1.4;
+    property <length> do-at: Pc.big == "" ? T.rem * 2.4 : T.rem * 2.65 + root.big-tall + root.say-tall;
+    property <length> two-at: root.do-at + (root.one == "" ? 0px : T.rem * 2.35);
+    property <length> did-at: root.asking ? root.do-at + T.rem * 2.35 : root.two-at + (root.two == "" ? 0px : T.rem * 2.35);
+    property <length> graph-end: max(root.did-at - T.rem * 0.2, T.rem * 7.9);
+    property <length> figures-at: (root.graph ? root.graph-end + T.rem * 0.2 : root.did-at) + (Pc.big == "" ? 0px : T.rem * 0.25);
+    property <length> facts-at: root.figures-at + (Pc.figures.length > 0 ? T.rem * 2.35 : 0px);
+    property <length> heads-at: root.facts-at + Pc.facts.length * T.rem * 1.95;
+    property <length> rows-at: root.heads-at + T.rem * 1.75;
+    property <int> fits: max(0, floor((root.tall - root.rows-at + 1px) / (T.rem * 1.8)));
+    changed fits => { root.keep(); }
+    function keep() { Pc.pieces-from = clamp(Pc.pieces-from, 0, max(0, Pc.pieces.length - root.fits)); }
+
+    TouchArea {
+        scroll-event(e) => {
+            if (e.delta-y < 0 ? root.at < root.room : root.at > 0px && Pc.pieces-from == 0) {
+                root.scroll(e.delta-y < 0 ? T.rem * 3 : T.rem * -3);
+                return accept;
+            }
+            Pc.pieces-from = clamp(Pc.pieces-from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.pieces.length - root.fits));
+            accept
+        }
     }
-    if Pc.words != "": Text {
-        y: root.below;
-        width: 100%;
-        height: root.height - root.below;
-        color: T.ink;
-        font-size: T.rem;
-        wrap: word-wrap;
-        overflow: elide;
-        text: Pc.words;
+    // The ring around whatever the keyboard is on goes a little outside, so there's room for it at each edge.
+    Rectangle {
+        x: -5px;
+        y: -5px;
+        width: root.width + 10px;
+        height: root.height + 10px;
+        clip: root.room > 0px;
+        Rectangle {
+            x: 5px;
+            y: 5px - root.at;
+            width: root.width;
+            height: root.tall;
+            HorizontalLayout {
+                y: 0;
+                height: T.rem * 2.15;
+                spacing: T.rem * 0.55;
+                if Pc.under != "": Btn { icon: I.left; label: "Back to " + Pc.under; tip: "Back to " + Pc.under; changed focused => { if (self.focused) { root.reach(0px, T.rem * 2.15); } } clicked => { Pc.back(); } }
+                VerticalLayout { alignment: center; Picture { program: Pc.program; plain: Pc.plain; } }
+                Head { text: Pc.title; }
+                if Pc.under != "": Soft { text: "in " + Pc.under; }
+                Rectangle { horizontal-stretch: 1; }
+                if Pc.has-details: Btn { text: "Details"; changed focused => { if (self.focused) { root.reach(0px, T.rem * 2.15); } } clicked => { Pc.open-details(); } }
+                if Pc.has-folder: Btn { icon: I.folder; text: "Open folder"; changed focused => { if (self.focused) { root.reach(0px, T.rem * 2.15); } } clicked => { Pc.do("folder"); } }
+            }
+
+            big := Bold {
+                visible: Pc.big != "";
+                x: 0;
+                y: T.rem * 2.4;
+                width: root.side;
+                height: root.big-tall;
+                wrap: root.asking ? word-wrap : no-wrap;
+                text: Pc.stopping ? Pc.stop-text : Pc.ending ? Pc.end-text : Pc.big;
+                color: Pc.say-bad && !root.asking ? T.bad : T.ink;
+            }
+            say := Txt {
+                x: 0;
+                y: T.rem * 2.4 + root.big-tall;
+                width: root.side;
+                height: root.say-tall;
+                wrap: word-wrap;
+                text: Pc.big == "" ? "" : Pc.stopping ? Pc.stops : Pc.ending ? Pc.end-says + "." : Pc.say;
+            }
+
+            if Pc.stopping: HorizontalLayout {
+                x: 0;
+                y: root.do-at;
+                width: self.preferred-width;
+                height: T.rem * 2.15;
+                spacing: T.rem * 0.5;
+                Btn { go: true; icon: I.power; text: "Stop job"; changed focused => { if (self.focused) { root.reach(root.do-at, T.rem * 2.15); } } clicked => { Pc.stopping = false; Pc.do("stop"); } }
+                Btn { text: "Leave it running"; changed focused => { if (self.focused) { root.reach(root.do-at, T.rem * 2.15); } } clicked => { Pc.stopping = false; } }
+            }
+            if Pc.ending: HorizontalLayout {
+                x: 0;
+                y: root.do-at;
+                width: self.preferred-width;
+                height: T.rem * 2.15;
+                spacing: T.rem * 0.5;
+                Btn { go: true; icon: I.power; text: "End it"; changed focused => { if (self.focused) { root.reach(root.do-at, T.rem * 2.15); } } clicked => { Pc.ending = false; Pc.do("end"); } }
+                // The keyboard starts on the one that changes nothing.
+                Btn { text: "Leave it open"; init => { self.focus-tab(); } changed focused => { if (self.focused) { root.reach(root.do-at, T.rem * 2.15); } } clicked => { Pc.ending = false; } }
+            }
+            if !root.asking && root.one != "": Does {
+                x: 0;
+                y: root.do-at;
+                width: root.button-wide;
+                about: Pc.choice + root.one;
+                text: root.one;
+                go: root.one-go;
+                changed focused => { if (self.focused) { root.reach(root.do-at, T.rem * 2.15); } }
+                icon: root.one == "Show window" ? I.app : root.one == "Close and reopen" ? I.again : root.one == "Close" ? I.close : I.power;
+                clicked => {
+                    if (root.one == "Show window") { Pc.do("show"); }
+                    else if (root.one == "Close and reopen") { Pc.do("restart"); }
+                    else if (root.one == "Close") { Pc.do("close"); }
+                    else { Pc.mean(); Pc.stopping = true; }
+                }
+            }
+            if !root.asking && root.one != "": Soft {
+                x: root.button-wide + T.rem * 0.8;
+                y: root.do-at;
+                width: root.side - self.x;
+                height: T.rem * 2.15;
+                text: root.one == "Show window" ? "Brings it to the front" : root.one == "Stop job" ? Pc.stop-says : Pc.close-says;
+            }
+            if !root.asking && root.two != "" && !Pc.admin: Hold {
+                x: 0;
+                y: root.two-at;
+                width: root.button-wide;
+                text: root.two;
+                seconds: Pc.end-seconds;
+                tip: Pc.end-tip;
+                choice: Pc.choice;
+                changed focused => { if (self.focused) { root.reach(root.two-at, T.rem * 2.15); } }
+                began => { Pc.mean(); }
+                asked => { Pc.mean(); Pc.ending = true; }
+                done => { Pc.do("end"); }
+            }
+            if !root.asking && Pc.admin: Does { about: Pc.choice + root.two; x: 0; y: root.two-at; width: root.button-wide; go: true; icon: I.power; text: root.two; changed focused => { if (self.focused) { root.reach(root.two-at, T.rem * 2.15); } } clicked => { Pc.do("admin"); } }
+            if !root.asking && root.two != "": Soft {
+                x: root.button-wide + T.rem * 0.8;
+                y: root.two-at;
+                width: root.side - self.x;
+                height: T.rem * 2.15;
+                text: Pc.admin ? "Windows asks you first" : Pc.end-says;
+            }
+
+            if root.graph: Rectangle {
+                x: root.width - root.graph-wide;
+                y: T.rem * 2.4;
+                width: root.graph-wide;
+                height: root.graph-end - self.y;
+                property <length> tall: self.height - T.rem * 3.1;
+                Soft { x: 0; y: 0; height: T.rem * 1.4; text: Pc.span; }
+                Image {
+                    y: T.rem * 1.55;
+                    width: 100%;
+                    height: parent.tall;
+                    source: Pc.big-line(self.width, self.height, Pc.version);
+                    accessible-role: image;
+                    accessible-label: Pc.span + ", " + Pc.then + " to " + Pc.now;
+                }
+                Rectangle { y: T.rem * 1.55 + parent.tall; height: 1px; background: T.line; }
+                Soft { x: 0; y: parent.height - self.height; height: T.rem * 1.4; text: Pc.then; }
+                Bold { x: parent.width - self.width; y: parent.height - self.height; height: T.rem * 1.4; text: Pc.now; color: Pc.growing ? T.bad : T.ink; }
+            }
+
+            if Pc.figures.length > 0: HorizontalLayout {
+                x: 0;
+                y: root.figures-at;
+                width: self.preferred-width;
+                height: T.rem * 2.15;
+                spacing: T.rem * 0.8;
+                for f[i] in Pc.figures: HorizontalLayout {
+                    spacing: T.rem * 0.4;
+                    if i > 0: VerticalLayout {
+                        alignment: center;
+                        padding-right: T.rem * 0.4;
+                        Rectangle { width: 1px; height: T.rem * 1.35; background: T.line; }
+                    }
+                    Soft { text: f.name; }
+                    Txt { text: f.value; }
+                }
+            }
+            for f[i] in Pc.facts: Rectangle {
+                y: root.facts-at + i * T.rem * 1.95;
+                width: 100%;
+                height: T.rem * 1.95;
+                visible: self.y + self.height <= root.tall + 1px;
+                Rectangle { y: 0; height: 1px; background: T.rule; }
+                Soft { x: 0; width: T.rem * 6.2; height: 100%; text: f.name; }
+                Txt { x: T.rem * 6.4; width: parent.width - self.x; height: 100%; text: f.value; }
+            }
+            if Pc.pieces.length > 0 && root.fits > 0: PieceHeads { x: 0; y: root.heads-at; width: 100%; fits: root.fits; reached => { root.reach(root.heads-at, T.rem * 1.75); } }
+            for i in max(0, min(root.fits, Pc.pieces.length - Pc.pieces-from)): PieceLine {
+                x: 0;
+                y: root.rows-at + i * T.rem * 1.8;
+                width: 100%;
+                most: Pc.pieces-from + i == 0 && Pc.head != "Process";
+                one: Pc.pieces[Pc.pieces-from + i];
+                changed focused => { if (self.focused) { root.reach(self.y, self.height); } }
+                clicked => { Pc.open-piece(Pc.pieces-from + i); }
+            }
+            words := Text {
+                visible: Pc.words != "";
+                y: T.rem * 2.8;
+                width: 100%;
+                height: root.tall - self.y;
+                color: T.ink;
+                font-size: T.rem;
+                wrap: word-wrap;
+                overflow: elide;
+                text: Pc.words;
+            }
+        }
     }
-    if root.big > 0px: Rectangle {
-        property <length> above: root.below + Pc.pieces.length * T.rem * 1.95 + T.rem * 0.5;
-        y: self.above;
-        height: min(T.rem * 11, root.height - self.above);
-        Image { width: 100%; height: 100%; source: Pc.big-line(self.width, self.height, Pc.version); }
-        Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
-        Txt { x: T.rem * 0.4; y: parent.height - self.height - T.rem * 0.2; text: Pc.then; }
-        Txt { x: parent.width - self.width - T.rem * 0.4; y: parent.height - self.height - T.rem * 0.2; text: Pc.now; }
+    scroll-focus := FocusScope {
+        enabled: root.room > 0px;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow || e.text == Key.PageUp) { root.scroll(e.text == Key.PageUp ? -root.height : T.rem * -2); return accept; }
+            if (e.text == Key.DownArrow || e.text == Key.PageDown) { root.scroll(e.text == Key.PageDown ? root.height : T.rem * 2); return accept; }
+            reject
+        }
+    }
+    if root.room > 0px: Rectangle {
+        x: root.width + T.rem * 0.4;
+        y: (root.height - self.height) * root.at / max(1px, root.room);
+        width: 4px;
+        height: max(T.rem, root.height * (root.height / max(1px, root.tall)));
+        border-radius: 2px;
+        background: scroll-focus.has-focus ? T.ink : T.soft;
     }
 }
 
@@ -802,42 +1277,77 @@ component JobColumns inherits Rectangle {
     in property <[string]> cells;
     in property <bool> heading;
     in property <bool> waiting;
+    in property <bool> request;
+    property <[float]> edges: [0, 0.235, 0.435, 0.56, 0.665, 0.8, 0.9, 1];
     for word[i] in root.cells: Txt {
-        x: T.rem * 0.6 + (i == 0 ? 0px : root.width * (0.36 + (i - 1) * 0.16));
+        x: T.rem * 0.55 + root.width * root.edges[i];
         y: 0;
-        width: root.width * (i == 0 ? 0.36 : 0.16) - T.rem * 1.2;
+        width: root.width * (root.edges[i+1] - root.edges[i]) - T.rem * 1.1;
+        horizontal-alignment: i >= 3 ? right : left;
         height: root.height;
         text: word;
-        color: root.heading ? T.soft : i == 1 ? (root.waiting ? T.hot-text : T.good) : T.ink;
+        color: root.heading || (i == 4 && root.request) ? T.soft : i == 2 ? (root.waiting ? T.hot-text : T.good) : T.ink;
     }
 }
 
 component JobLine inherits Press {
     in property <JobRow> job;
+    in property <int> row-index;
+    property <bool> wanted: Pc.jobs-focus == root.row-index;
+    function take-focus() {
+        if (root.wanted) {
+            Pc.jobs-focus = -1;
+            root.focus-tab();
+        }
+    }
+    changed wanted => { root.take-focus(); }
+    init => { root.take-focus(); }
+    upright: true;
+    tab-arrow(delta) => {
+        Pc.jobs-index = root.row-index;
+        Pc.jobs-step(delta);
+        return true;
+    }
     accessible-role: list-item;
     accessible-checkable: false;
     accessible-item-selectable: true;
     accessible-item-selected: root.on;
     height: T.rem * 2.25;
     corner: T.rem * 0.4;
-    label: root.job.name + ", " + root.job.state;
+    label: root.job.label + ", " + root.job.state + ", " + root.job.owner + ", " + root.job.elapsed;
+    tip: root.job.name + ", " + root.job.owner + (root.job.reason == "" ? "" : "\n" + root.job.reason)
+        + (root.job.shared ? "\nThese rows are part of one job and share its memory reservation." : "");
     on: root.job.id == Pc.jobs-chosen;
     background: self.on ? T.ctl : self.hover ? T.row-hover : transparent;
     border-width: self.on ? 2px : 0px;
     border-color: T.ink;
-    clicked => { Pc.jobs-chosen = root.job.id; }
+    clicked => { Pc.jobs-index = root.row-index; Pc.jobs-departed = false; }
     JobColumns {
         x: 0;
         y: 0;
         width: 100%;
         height: 100%;
-        cells: [root.job.name, root.job.state, root.job.ram, root.job.booked, root.job.elapsed];
+        cells: [root.job.label, root.job.source, root.job.state, root.job.ram, root.job.booking-cell, root.job.elapsed, root.job.usual];
         waiting: root.job.waiting || root.job.paused;
+        request: root.job.waiting || root.job.unbooked;
     }
+}
+
+component JobFact inherits HorizontalLayout {
+    in property <string> field;
+    in property <string> value;
+    spacing: T.rem * 0.65;
+    Soft { text: root.field; width: T.rem * 4.6; vertical-alignment: top; }
+    Txt { text: root.value; wrap: word-wrap; horizontal-alignment: right; horizontal-stretch: 1; }
 }
 
 component JobInfo inherits Rectangle {
     in property <JobRow> job;
+    property <string> identity: root.job.id;
+    property <string> confirm-id;
+    property <bool> confirming: root.job.verified && root.confirm-id != "" && root.confirm-id == root.identity;
+    property <bool> more;
+    changed identity => { pane.content-y = 0px; root.confirm-id = ""; root.more = false; }
     property <length> scroll-room: max(0px, pane.content-height - pane.height);
     background: T.mat;
     pane := Flickable {
@@ -850,23 +1360,54 @@ component JobInfo inherits Rectangle {
             height: self.preferred-height;
             padding: T.rem * 1.15;
             spacing: T.rem * 0.6;
-            if root.job.name != "": Head { text: root.job.name; }
-            if root.job.state != "": Bold { text: root.job.state + root.job.position; color: root.job.waiting || root.job.paused ? T.hot-text : T.good; }
+            if root.job.name != "": Head { text: root.job.label; wrap: word-wrap; }
+            if root.job.why != "": JobFact { field: "Why"; value: root.job.why; }
+            if root.job.state != "": Bold { text: root.job.position; wrap: word-wrap; color: root.job.waiting || root.job.paused ? T.hot-text : T.good; }
             if root.job.reason != "": Txt {
                 text: root.job.reason;
                 wrap: word-wrap;
                 vertical-alignment: top;
             }
-            if root.job.owner != "": Soft { text: root.job.owner; wrap: word-wrap; }
-            if root.job.memory != "": Soft { text: root.job.memory; wrap: word-wrap; }
-            if root.job.booked != "" && root.job.booked != "—": HorizontalLayout {
-                Soft { text: root.job.waiting ? "Requested" : "Booked"; }
-                Txt { text: root.job.booked; horizontal-alignment: right; }
+            if root.job.chat != "": JobFact { field: "For"; value: root.job.chat; }
+            if root.job.lead != "": JobFact { field: "Lead"; value: root.job.lead; }
+            if root.job.project != "": JobFact { field: "Project"; value: root.job.project; }
+            if root.job.ram != "" && root.job.ram != "–": JobFact { field: "In use"; value: root.job.ram; }
+            if root.job.booking-field != "": JobFact {
+                field: root.job.booking-field;
+                value: root.job.booked + (root.job.shared ? " for one job across these rows" : "");
             }
-            if root.job.cpu != "": Soft { text: root.job.cpu; }
+            if root.job.unbooked: Soft { text: "Didn't ask the queue for memory."; wrap: word-wrap; }
+            if root.job.since != "": JobFact { field: "Since"; value: root.job.since; }
+            if root.job.forecast != "": Txt { text: root.job.forecast; wrap: word-wrap; }
             if root.job.vram != "": Soft { text: root.job.vram; wrap: word-wrap; }
-            if Pc.jobs-guidance.length > 0 && root.job.name != "": Rectangle { height: 1px; background: T.line; }
-            for line in Pc.jobs-guidance: Soft {
+            if root.job.name != "" && !root.job.waiting && !root.job.verified: Soft {
+                text: "Rocker can't verify which job to stop.";
+                wrap: word-wrap;
+            }
+            if root.job.verified && !root.confirming: HorizontalLayout {
+                alignment: start;
+                Btn { text: "Stop"; icon: I.power; enabled: !Pc.jobs-bad && !Pc.jobs-stopping; clicked => { root.confirm-id = root.identity; } }
+            }
+            if root.confirming: Txt { text: "Stop this job and everything it started?"; wrap: word-wrap; }
+            if root.confirming: HorizontalLayout {
+                alignment: start;
+                spacing: T.rem * 0.5;
+                Btn { text: "Stop job"; go: true; enabled: root.confirming && !Pc.jobs-bad && !Pc.jobs-stopping;
+                    clicked => { if (root.confirming) { Pc.jobs-stop(root.confirm-id); } root.confirm-id = ""; } }
+                Btn { text: "Cancel"; clicked => { root.confirm-id = ""; } }
+            }
+            if Pc.jobs-guidance.length > 0 || root.job.name != root.job.label || root.job.exact-reason != root.job.reason || root.job.memory != "" || root.job.cpu != "": HorizontalLayout {
+                alignment: start;
+                Btn { text: root.more ? "Hide queue details" : "Queue details"; on: root.more; clicked => { root.more = !root.more; } }
+            }
+            if root.more && root.job.name != root.job.label: JobFact { field: "Name"; value: root.job.name; }
+            if root.more && root.job.memory != "": Soft { text: root.job.memory; wrap: word-wrap; }
+            if root.more && root.job.cpu != "": Soft { text: root.job.cpu; wrap: word-wrap; }
+            if root.more && root.job.exact-reason != "" && root.job.exact-reason != root.job.reason: Soft {
+                text: root.job.exact-reason;
+                wrap: word-wrap;
+            }
+            for line in (root.more ? Pc.jobs-guidance : []): Soft {
                 text: line;
                 wrap: word-wrap;
                 vertical-alignment: top;
@@ -876,6 +1417,7 @@ component JobInfo inherits Rectangle {
     }
     scroll-focus := FocusScope {
         enabled: root.scroll-room > 0px;
+        focus-on-click: false;
         key-pressed(e) => {
             if (e.text == Key.UpArrow || e.text == Key.PageUp) {
                 pane.content-y = min(0px, pane.content-y + (e.text == Key.PageUp ? pane.height : T.rem * 2));
@@ -904,89 +1446,77 @@ component JobInfo inherits Rectangle {
     }
 }
 
-component JobsTab inherits Btn {
-    accessible-role: tab;
-    accessible-checkable: false;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.on;
-}
-
 component JobReading inherits Bold {
     in property <string> metric;
+    in property <string> tip;
     accessible-role: AccessibleRole.text;
-    accessible-label: root.metric + " " + (root.text == "—" ? "unavailable" : root.text);
+    accessible-label: root.metric + " " + (root.text == "–" ? "unavailable" : root.text) + (root.tip == "" ? "" : ", " + root.tip);
+    touch := TouchArea { changed has-hover => { if (!self.has-hover) { Tip.text = ""; } } }
+    Timer {
+        interval: 350ms;
+        running: touch.has-hover && root.tip != "" && Tip.text == "";
+        triggered => {
+            Tip.at = root.absolute-position;
+            Tip.wide = root.width;
+            Tip.tall = root.height;
+            Tip.beside = false;
+            Tip.text = root.tip;
+        }
+    }
 }
 
 component JobsPage inherits Rectangle {
-    property <length> strip: T.rem * 3;
-    property <length> top: root.strip + T.rem * 6.3;
-    property <length> left: root.width * 0.70;
+    property <length> strip: T.rem * 3.1;
+    property <length> metrics: root.strip + (Pc.jobs-quiet == "" ? 0px : T.rem * 1.85);
+    property <length> top: root.metrics + T.rem * 2.15;
+    property <length> left: root.width * 0.72;
     property <int> fits: max(1, floor((root.height - root.top - T.rem * 4.8) / (T.rem * 2.25)));
+    init => { Pc.jobs-fit = root.fits; }
     changed fits => { Pc.jobs-fit = root.fits; }
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: root.strip;
-        background: T.strip;
-        HorizontalLayout {
-            x: T.rem;
-            y: 0;
-            height: 100%;
-            width: self.preferred-width;
-            alignment: center;
-            spacing: T.rem * 0.55;
-            JobsTab { text: "Performance"; clicked => { Pc.page-picked("apps"); } }
-            JobsTab { text: "Jobs"; on: true; }
-        }
+    function turn(first: int) {
+        Pc.jobs-first = first;
+        Pc.jobs-index = first;
+        Pc.jobs-departed = false;
     }
     HorizontalLayout {
         x: T.rem;
-        y: root.strip + T.rem * 0.2;
+        y: (root.strip - self.height) / 2;
         width: root.width - T.rem * 2;
-        height: T.rem * 2.55;
+        height: T.rem * 2.15;
         spacing: T.rem * 0.8;
+        Head {
+            text: Pc.jobs-summary;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if Pc.jobs-feedback != "": Soft { text: Pc.jobs-feedback; }
+        if Pc.jobs-departed && Pc.jobs-feedback == "": Soft { text: "The selected job left the list."; }
+        Soft { text: Pc.jobs-note; color: Pc.jobs-bad ? T.bad : T.soft; }
+        Btn { text: "Refresh"; enabled: !Pc.jobs-busy; clicked => { Pc.jobs-refresh(); } }
+    }
+    if Pc.jobs-quiet != "": Soft {
+        x: T.rem;
+        y: root.strip;
+        width: root.width - T.rem * 2;
+        height: T.rem * 1.85;
+        text: Pc.jobs-quiet;
+    }
+    HorizontalLayout {
+        x: T.rem;
+        y: root.metrics;
+        width: root.width - T.rem * 2;
+        height: T.rem * 1.95;
+        alignment: start;
+        spacing: T.rem * 0.65;
         Soft { text: "Memory"; accessible-role: none; }
         JobReading { metric: "Memory"; text: Pc.jobs-memory; }
-        Soft { text: "Running"; accessible-role: none; }
-        JobReading { metric: "Running"; text: Pc.jobs-known ? "" + Pc.jobs-running : "—"; }
-        if Pc.jobs-paused > 0: Soft { text: "Paused"; }
-        if Pc.jobs-paused > 0: Bold { text: "" + Pc.jobs-paused; color: T.hot-text; }
-        Soft { text: "Waiting"; accessible-role: none; }
-        JobReading { metric: "Waiting"; text: Pc.jobs-known ? "" + Pc.jobs-waiting : "—"; }
-        Rectangle { horizontal-stretch: 1; }
-        Soft { text: Pc.jobs-note; color: Pc.jobs-bad ? T.bad : T.soft; }
-        Btn {
-            text: "Refresh";
-            enabled: !Pc.jobs-busy;
-            clicked => { Pc.jobs-refresh(); }
-        }
-    }
-    HorizontalLayout {
-        x: T.rem;
-        y: root.strip + T.rem * 2.65;
-        width: root.width - T.rem * 2;
-        height: T.rem * 1.8;
-        spacing: T.rem * 0.8;
-        HorizontalLayout {
-            width: (root.width - T.rem * 2.8) / 2;
-            spacing: T.rem * 0.6;
-            Soft { text: "CPU"; accessible-role: none; }
-            JobReading { metric: "CPU"; text: Pc.jobs-cpu; horizontal-stretch: 1; }
-        }
-        HorizontalLayout {
-            horizontal-stretch: 1;
-            spacing: T.rem * 0.6;
-            Soft { text: "GPU"; accessible-role: none; }
-            JobReading { metric: "GPU"; text: Pc.jobs-gpu; horizontal-stretch: 1; }
-        }
-    }
-    Soft {
-        x: T.rem;
-        y: root.strip + T.rem * 4.45;
-        height: T.rem * 1.6;
-        width: root.width - T.rem * 2;
-        text: Pc.jobs-summary;
+        Rectangle { width: T.rem * 0.45; }
+        Soft { text: "Processor"; accessible-role: none; }
+        JobReading { metric: "Processor"; text: Pc.jobs-cpu; tip: Pc.jobs-cores; }
+        Rectangle { width: T.rem * 0.45; }
+        Soft { text: "Graphics"; accessible-role: none; }
+        JobReading { metric: "Graphics"; text: Pc.jobs-gpu; tip: Pc.jobs-graphics; }
     }
     Rectangle { y: root.top; width: 100%; height: 1px; background: T.line; }
     Rectangle {
@@ -994,20 +1524,20 @@ component JobsPage inherits Rectangle {
         y: root.top + T.rem * 0.35;
         width: root.left - T.rem * 2;
         height: root.height - self.y;
-        JobColumns {
+        if Pc.jobs-rows.length > 0: JobColumns {
             x: 0;
             y: 0;
             width: 100%;
             height: T.rem * 2;
-            cells: ["Job", "State", "Resident", "Booked", "Elapsed"];
+            cells: ["Job", "From", "Status", "In use", Pc.jobs-booking-heading, "Time", "Usually"];
             heading: true;
         }
-        Rectangle { y: T.rem * 2; width: 100%; height: 1px; background: T.line; }
-        if Pc.jobs-empty: Soft { x: T.rem * 0.6; y: T.rem * 2.5; text: "No jobs running or waiting"; }
+        if Pc.jobs-rows.length > 0: Rectangle { y: T.rem * 2; width: 100%; height: 1px; background: T.line; }
         for i in max(0, min(root.fits, Pc.jobs-rows.length - Pc.jobs-first)): JobLine {
             y: T.rem * (2.2 + i * 2.25);
             width: 100%;
             job: Pc.jobs-rows[Pc.jobs-first + i];
+            row-index: Pc.jobs-first + i;
         }
         if Pc.jobs-rows.length > root.fits: HorizontalLayout {
             y: parent.height - T.rem * 2.4;
@@ -1018,27 +1548,21 @@ component JobsPage inherits Rectangle {
             Btn {
                 text: "Previous";
                 enabled: Pc.jobs-first > 0;
-                clicked => { Pc.jobs-first = max(0, Pc.jobs-first - root.fits); }
+                clicked => { root.turn(max(0, Pc.jobs-first - root.fits)); }
             }
             Btn {
                 text: "Next";
                 enabled: Pc.jobs-first + root.fits < Pc.jobs-rows.length;
-                clicked => { Pc.jobs-first = min(Pc.jobs-first + root.fits, Pc.jobs-rows.length - 1); }
+                clicked => { root.turn(min(Pc.jobs-first + root.fits, Pc.jobs-rows.length - 1)); }
             }
         }
     }
-    for row in Pc.jobs-rows: Rectangle {
+    if Pc.jobs-rows.length > 0 || Pc.jobs-guidance.length > 0: JobInfo {
         x: root.left;
         y: root.top + 1px;
         width: root.width - self.x;
         height: root.height - self.y;
-        if row.id == Pc.jobs-chosen: JobInfo { width: 100%; height: 100%; job: row; }
-    }
-    if Pc.jobs-rows.length == 0 && Pc.jobs-guidance.length > 0: JobInfo {
-        x: root.left;
-        y: root.top + 1px;
-        width: root.width - self.x;
-        height: root.height - self.y;
+        job: Pc.jobs-current;
     }
 }
 
@@ -1046,11 +1570,16 @@ export component ThisPc inherits Rectangle {
     callback setup();
     // What starts with Windows, which is on the Apps tab.
     callback startup();
+    // Goes up by one when Settings closes, so the keyboard is back on the gear that opened it.
+    in property <int> focus-gear;
+    // Where the message starts, clear of the settings, and how far up, clear of the window's own message.
+    in property <length> clear: T.rem;
+    in property <length> lift;
     property <bool> apps: Pc.page == "apps";
     property <length> dock: root.apps ? clamp(root.height * Pc.share, T.rem * 12, root.height - T.rem * 11) : root.height - T.rem * 3;
     background: T.panel;
     if root.apps: Stack { x: 0; y: 0; width: 100%; height: root.height - root.dock - T.rem * 3; }
-    strip := PcStrip { visible: Pc.page != "jobs"; x: 0; y: root.height - root.dock - T.rem * 3; width: 100%; height: T.rem * 3; whole: root.height; setup => { root.setup(); } startup => { root.startup(); } }
+    strip := PcStrip { visible: Pc.page != "jobs"; x: 0; y: root.height - root.dock - T.rem * 3; width: 100%; height: T.rem * 3; whole: root.height; focus-gear: root.focus-gear; setup => { root.setup(); } startup => { root.startup(); } }
     if Pc.page != "jobs": Rectangle {
         x: T.rem;
         y: root.height - root.dock + T.rem * 0.55;
@@ -1060,7 +1589,13 @@ export component ThisPc inherits Rectangle {
         property <length> left: (self.width - self.gap) * (root.apps ? 0.565 : 0.6);
         if root.apps: Apps { x: 0; y: 0; width: parent.left; height: 100%; }
         if !root.apps: Long { x: 0; y: 0; width: parent.left; height: 100%; }
-        if !root.apps || Pc.rows.length > 0: Chosen { x: parent.left + parent.gap; y: 0; width: parent.width - self.x; height: 100%; }
+        if root.apps && Pc.then-on: Moment { x: parent.left + parent.gap; y: 0; width: parent.width - self.x; height: 100%; }
+        if (!root.apps || Pc.rows.length > 0) && !Pc.then-on: Chosen { x: parent.left + parent.gap; y: 0; width: parent.width - self.x; height: 100%; }
+    }
+    if Pc.said != "" && Pc.page != "jobs": Said {
+        x: root.clear;
+        y: root.height - self.height - T.rem * 0.8 - root.lift;
+        room: root.width - root.clear - T.rem;
     }
     if Pc.running && Pc.page != "jobs": Run {
         x: parent.width - self.width - T.rem;

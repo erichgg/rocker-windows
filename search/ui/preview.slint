@@ -207,9 +207,9 @@ export component Preview inherits Rectangle {
         width: parent.width;
         visible: root.room-for-keys;
         first: "Show in folder";
-        first-keys: "Ctrl Enter";
+        first-keys: "Ctrl+Enter";
         second: "Copy path";
-        second-keys: "Ctrl C";
+        second-keys: "Ctrl+C";
         first-clicked => { root.do("show"); }
         second-clicked => { root.do("path"); }
     }

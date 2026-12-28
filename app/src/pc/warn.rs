@@ -1,7 +1,7 @@
 //! The one sentence at the top of the page. It only warns about something that has gone on for a while and is still going.
 
 use super::history::{History, Point};
-use super::{Snapshot, apps::Kind, size};
+use super::{App, Snapshot, apps::Kind, size};
 
 /// A minute's peak isn't a problem, so memory has to stay this full for this many minutes.
 const FULL: f32 = 0.92;
@@ -21,7 +21,8 @@ pub enum Verdict {
     /// The app using the most, its memory, and all there is, in bytes.
     Full { app: String, memory: u64, all: u64 },
     Leak { app: String, growth: Growth },
-    Fine { app: String, memory: u64 },
+    /// `most` is false when Windows or what's shared has more, so the sentence doesn't say otherwise.
+    Fine { app: String, memory: u64, most: bool },
 }
 
 /// MB, and how long it took.
@@ -58,21 +59,33 @@ impl std::fmt::Display for Verdict {
                 let from = if to.ends_with("GB") { format!("{:.1}", g.from as f64 / 1024.0) } else { from.trim_end_matches(" MB").into() };
                 write!(f, "{app} keeps growing: {from} to {to} in {hours} hours, and it never drops.")
             }
-            Verdict::Fine { app, memory } => write!(f, "Running fine. {app} is using the most, {} of memory.", size(*memory)),
+            Verdict::Fine { app, memory, most: true } => write!(f, "{app} is using the most memory, {}.", size(*memory)),
+            Verdict::Fine { app, memory, .. } => write!(f, "{app} is using {} of memory.", size(*memory)),
         }
     }
 }
 
+/// The app with the most memory that he can do something about, so not Windows or what's shared.
+pub fn biggest(now: &Snapshot) -> Option<&App> {
+    now.apps.iter().filter(|a| !matches!(a.kind, Kind::Shared | Kind::Windows)).max_by_key(|a| a.using.memory)
+}
+
+/// The sentence when nothing's wrong. None when no app is open.
+pub fn fine(now: &Snapshot) -> Option<Verdict> {
+    let app = biggest(now)?;
+    let most = now.apps.iter().all(|a| a.using.memory <= app.using.memory);
+    Some(Verdict::Fine { app: app.name.clone(), memory: app.using.memory, most })
+}
+
 pub fn verdict(now: &Snapshot, history: &History) -> Verdict {
-    let biggest = now.apps.iter().filter(|a| a.kind != Kind::Shared).max_by_key(|a| a.using.memory);
-    let (app, memory) = biggest.map_or_else(|| ("Windows".into(), 0), |a| (a.name.clone(), a.using.memory));
+    let (app, memory) = biggest(now).map_or_else(|| ("Windows".into(), 0), |a| (a.name.clone(), a.using.memory));
     if nearly_full(now, history) {
         return Verdict::Full { app, memory, all: now.totals.memory };
     }
     let leaks = now.apps.iter().filter_map(|a| Some((a, leak(&history.of(&a.name))?)));
     match leaks.max_by_key(|(_, g)| g.to - g.from) {
         Some((a, growth)) => Verdict::Leak { app: a.name.clone(), growth },
-        None => Verdict::Fine { app, memory },
+        None => fine(now).unwrap_or(Verdict::Fine { app, memory, most: true }),
     }
 }
 
@@ -197,6 +210,7 @@ mod tests {
 
     fn pc(used: u32, app: u32) -> Snapshot {
         let app = App {
+            id: "Build workspace".into(),
             name: "Build workspace".into(),
             kind: Kind::Agents,
             using: Use { memory: (app as u64) << 20, ..Use::default() },
@@ -227,7 +241,7 @@ mod tests {
         ] {
             assert!(!verdict(&pc(now, 7680), &past(&before)).is_bad(), "{what}");
         }
-        assert_eq!(verdict(&pc(low, 3584), &past(&[low])).to_string(), "Running fine. Build workspace is using the most, 3.5 GB of memory.");
+        assert_eq!(verdict(&pc(low, 3584), &past(&[low])).to_string(), "Build workspace is using the most memory, 3.5 GB.");
     }
 
     #[test]

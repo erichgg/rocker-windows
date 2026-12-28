@@ -4,7 +4,7 @@ use std::ptr::null;
 use std::thread::sleep;
 use std::time::Duration;
 
-pub use desk_control::takeover::{name, open_window as marked, show_tab};
+pub use desk_control::takeover::{name, open_window as marked, show_tab, NO_LONGER};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId, WaitForSingleObject};
@@ -21,15 +21,27 @@ pub fn claim(what: &str) -> Option<Only> {
     if lock.is_null() {
         return Some(Only(lock)); // two windows are better than none
     }
-    // The other one may still be opening, or closing, so give it a moment either way. A panel gives up soon, or it
-    // would turn up long after he asked for it.
-    for _ in 0..if what == "window" { 200 } else { 20 } {
+    // The other one may still be opening, or closing. A closing one is waited for, because it writes down its last changes
+    // first, and that has taken almost 3 seconds on a busy PC. One panel is enough, so a second one gives up: at once when the
+    // first comes up while this waits, and soon when it was up already, because it may be about to close.
+    let mut up = 0;
+    for turn in 0..200 {
         if matches!(unsafe { WaitForSingleObject(lock, 0) }, WAIT_OBJECT_0 | WAIT_ABANDONED) {
+            // He may have quit Rocker while this waited.
+            if what == "panel" && turn > 0 && crate::tray::running().is_none() {
+                return None;
+            }
             return Some(Only(lock));
         }
         if what == "window" && bring_up() {
             unsafe { CloseHandle(lock) };
             return None;
+        }
+        if what == "panel" && crate::tray::panel_shows() {
+            up += 1;
+            if up == 20 || up == 1 && turn > 0 {
+                break;
+            }
         }
         sleep(Duration::from_millis(50));
     }

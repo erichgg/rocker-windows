@@ -10,8 +10,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::Snapshot;
 use super::apps::Kind;
+use super::{SHARED, Snapshot};
 use crate::error::{Error, Result};
 
 const FILE: &str = "history.bin";
@@ -55,6 +55,9 @@ pub struct History {
     /// Oldest first. A minute is missing when the PC was off or asleep.
     pub moments: Vec<Moment>,
 }
+
+/// The file keeps the first name this had, so an older Rocker still reads what a newer one wrote.
+const SHARED_IN_THE_FILE: &str = "Shared and drivers";
 
 /// Minutes since 1970.
 pub fn now() -> u32 {
@@ -100,7 +103,8 @@ impl History {
             if id as usize == self.apps.len() {
                 let kind = kind_of(r.take(1)?[0])?;
                 let length = r.number()? as usize;
-                self.apps.push((String::from_utf8(r.take(length)?.to_vec()).ok()?, kind));
+                let name = String::from_utf8(r.take(length)?.to_vec()).ok()?;
+                self.apps.push((if name == SHARED_IN_THE_FILE { SHARED.into() } else { name }, kind));
             }
             self.apps.get(id as usize)?;
             m.apps.push((id, Point { memory: r.number()?, largest: r.number()?, processor: r.tenths()?, graphics: r.number()?, files: r.tenths()? }));
@@ -110,6 +114,26 @@ impl History {
             self.moments.push(m);
         }
         Some(())
+    }
+
+    /// Count one app's past as another's, for one that has a row of its own no longer.
+    pub fn join(&mut self, old: &str, new: &str) {
+        let place = |apps: &[(String, Kind)], name: &str| apps.iter().position(|a| a.0 == name).map(|i| i as u32);
+        let (Some(old), Some(new)) = (place(&self.apps, old), place(&self.apps, new)) else { return };
+        for m in &mut self.moments {
+            let Some(at) = m.apps.iter().position(|a| a.0 == old) else { continue };
+            let (_, was) = m.apps.remove(at);
+            match m.apps.iter_mut().find(|a| a.0 == new) {
+                Some((_, p)) => {
+                    p.memory += was.memory;
+                    p.largest = p.largest.max(was.largest);
+                    p.processor += was.processor;
+                    p.graphics += was.graphics;
+                    p.files += was.files;
+                }
+                None => m.apps.push((new, was)),
+            }
+        }
     }
 
     /// What one app was using, minute by minute.
@@ -166,6 +190,7 @@ impl History {
                     known.insert(name.clone(), next);
                     number(&mut body, next);
                     body.push(KINDS.iter().position(|k| k == kind).unwrap_or(0) as u8);
+                    let name = if name == SHARED { SHARED_IN_THE_FILE } else { name };
                     number(&mut body, name.len() as u32);
                     body.extend(name.as_bytes());
                 }
@@ -302,6 +327,7 @@ mod tests {
     /// Thirty apps with names and sizes like the real ones.
     fn snapshot(n: u64) -> Snapshot {
         let app = |i: u64| super::super::App {
+            id: i.to_string(),
             name: format!("Some app number {i}"),
             kind: Kind::App,
             using: super::super::Use { processes: 3, memory: (i * 137 + n) << 20, processor: 0.5, graphics: i << 24, files: n << 18 },
@@ -329,6 +355,41 @@ mod tests {
         let last = h.of("Some app number 7").pop().unwrap().1;
         assert_eq!((last.memory, last.largest, last.processor, last.graphics), (7 * 137 + DAY + 300, 630, 0.5, 112));
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_file_keeps_the_first_name_of_what_is_shared() {
+        let home = folder("shared");
+        let mut s = snapshot(1);
+        s.apps[0].name = SHARED.into();
+        let mut keeper = Keeper::open(&home).unwrap();
+        (0..3).for_each(|i| keeper.add(now() - 9 + i, &s).unwrap());
+        // Opened again, as it is after an update. It's still one app and not a second one.
+        let mut keeper = Keeper::open(&home).unwrap();
+        keeper.add(now(), &s).unwrap();
+        let text = String::from_utf8_lossy(&fs::read(home.join(FILE)).unwrap()).into_owned();
+        assert!(text.contains(SHARED_IN_THE_FILE) && !text.contains(SHARED));
+        let h = History::load(&home);
+        assert_eq!((h.of(SHARED).len(), h.of(SHARED_IN_THE_FILE).len(), h.apps.len()), (4, 0, 30));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_app_that_moved_in_with_another_brings_its_past() {
+        let mut h = History::default();
+        let mut s = snapshot(0);
+        h.push(1, &s);
+        s.apps.remove(1);
+        h.push(2, &s);
+        h.join("Some app number 2", "Some app number 1");
+        let (one, two) = (h.of("Some app number 1"), h.of("Some app number 2"));
+        assert!(two.is_empty() && one.len() == 2);
+        assert_eq!((one[0].1.memory, one[0].1.largest, one[0].1.processor), (3 * 137, 180, 1.0));
+        assert_eq!(one[1].1.memory, 137);
+        let before = h.clone();
+        h.join("Some app number 2", "Some app number 1");
+        h.join("Never there", "Some app number 1");
+        assert_eq!(h, before);
     }
 
     #[test]

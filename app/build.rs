@@ -71,29 +71,39 @@ fn main() {
     // Without this, a new logo wouldn't reach the program until something else changed too.
     // Keep the first two IDs stable for pinned shortcuts. install.ps1 uses zero-based
     // indexes into this list for each tool in the Rocker Start menu.
-    let mut resources = winresource::WindowsResource::new();
-    if public {
-        // Checked by the installer for both binaries, including -NoBuild and rollback.
-        resources.set("Comments", "Rocker public build");
-    }
-    for (i, icon) in [
+    let icons = [
         "brand/icon.ico", "brand/icon-on-light.ico", "brand/taskmanager.ico", "brand/disk.ico",
         "brand/search.ico", "brand/clipboard.ico", "brand/volume.ico", "brand/mic.ico",
-    ].iter().enumerate() {
+    ];
+    for icon in icons {
         println!("cargo:rerun-if-changed={icon}");
-        resources.set_icon_with_id(icon, &(i + 1).to_string());
     }
     // The DLLs each program is linked to come from Windows' own folder only, never from beside the program. From wisp
     // (MIT, see THIRD-PARTY.md in the source package). place.rs does the same for the ones asked for by name while it runs.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
-    resources
-        .set("ProductName", "Rocker")
-        .set("FileDescription", "Rocker")
-        .set("InternalName", "Rocker")
-        .set("OriginalFilename", "Rocker.exe")
-        .set("LegalCopyright", "")
-        .compile()
-        .expect("adding the icon failed");
+    // Only the main program supplies the six tool icons to Start menu shortcuts.
+    for binary in ["rocker", "rocker-cli", "rocker-starter"] {
+        if public && binary == "rocker-starter" {
+            continue;
+        }
+        let mut resources = winresource::WindowsResource::new();
+        if public {
+            // Checked by the installer for both binaries, including -NoBuild and rollback.
+            resources.set("Comments", "Rocker public build");
+        }
+        let count = if binary == "rocker" { icons.len() } else { 2 };
+        for (i, icon) in icons[..count].iter().enumerate() {
+            resources.set_icon_with_id(icon, &(i + 1).to_string());
+        }
+        resources
+            .set("ProductName", "Rocker")
+            .set("FileDescription", "Rocker")
+            .set("InternalName", "Rocker")
+            .set("OriginalFilename", "Rocker.exe")
+            .set("LegalCopyright", "")
+            .compile_for(binary)
+            .expect("adding the icon failed");
+    }
 }

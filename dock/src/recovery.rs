@@ -1,7 +1,8 @@
 //! Shell handover policy. The watcher owns the saved shell state and applies these orders.
 //! Both message-loop readiness and an independently reachable recovery path are required.
 
-pub const PING_SECONDS: u64 = 30;
+pub const PING_SECONDS: u64 = 3;
+pub const FULLSCREEN_PING_SECONDS: u64 = 30;
 pub const CRASH_WINDOW_SECONDS: u64 = 10 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum Event {
     StartReady,
     SavedShellState,
     Tick,
+    Timeout(u64),
     Pong(u64),
     DockExited,
     WatcherLost,
@@ -118,13 +120,18 @@ impl Recovery {
                 if self.ping.is_some() {
                     self.missed += 1;
                 }
-                if self.missed >= 2 {
+                if self.missed >= 3 {
                     self.crashed(now, true, &mut orders);
                 } else {
                     self.sequence = self.sequence.wrapping_add(1);
                     let sequence = *self.ping.get_or_insert(self.sequence);
                     orders.push(Order::Ping(sequence));
                 }
+            }
+            Timeout(sequence) if self.ping == Some(sequence) => {
+                self.ping = None;
+                self.missed += 1;
+                if self.missed >= 3 { self.crashed(now, true, &mut orders); }
             }
             Pong(sequence) if self.ping == Some(sequence) => {
                 self.missed = 0;
@@ -179,11 +186,12 @@ mod tests {
     }
 
     #[test]
-    fn two_misses_restore_then_replace_and_second_crash_stays_with_windows() {
+    fn three_misses_restore_then_replace_and_second_crash_stays_with_windows() {
         let mut w = healthy();
         assert_eq!(w.on(Tick, 34), [Ping(1)]);
         assert_eq!(w.on(Tick, 64), [Ping(1)]);
         assert!(w.on(Pong(0), 70).is_empty());
+        assert_eq!(w.on(Tick, 91), [Ping(1)]);
         assert_eq!(w.on(Tick, 94), [RestoreTaskbar, ReplaceFrozenDock]);
         assert!(w.on(DockFrame, 95).is_empty());
         assert_eq!(w.on(StartReady, 95), [SaveShellState]);
@@ -191,6 +199,23 @@ mod tests {
         assert_eq!(w.on(DockExited, 101), [RestoreTaskbar]);
         assert!(w.on(ExplorerStarted, 102).is_empty());
         assert_eq!(w.on(UseDock, 103), [StartDock]);
+    }
+
+    #[test]
+    fn only_three_consecutive_timeouts_replace_the_dock() {
+        let mut w = healthy();
+        assert_eq!(w.on(Tick, 34), [Ping(1)]);
+        assert!(w.on(Timeout(1), 34).is_empty());
+        assert_eq!(w.on(Tick, 64), [Ping(2)]);
+        assert!(w.on(Timeout(2), 67).is_empty());
+        assert_eq!(w.on(Tick, 67), [Ping(3)]);
+        assert!(w.on(Pong(3), 68).is_empty());
+        for seq in 4..=6 {
+            assert_eq!(w.on(Tick, 70 + seq * 3), [Ping(seq)]);
+            let orders = w.on(Timeout(seq), 73 + seq * 3);
+            if seq < 6 { assert!(orders.is_empty()); }
+            else { assert_eq!(orders, [RestoreTaskbar, ReplaceFrozenDock]); }
+        }
     }
 
     #[test]

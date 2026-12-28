@@ -33,6 +33,7 @@ struct Up {
 
 pub struct Shown {
     class: String,
+    pub(crate) prepared: bool,
     pub words: Words,
     up: [Option<Up>; 2],
     laid: Option<Laid>,
@@ -93,7 +94,7 @@ fn key_of(id: CellId, view: &View) -> String {
 impl Shown {
     /// `class` is the window class the caller registered with `draw::register`.
     pub fn new(class: &str) -> Shown {
-        Shown { class: class.into(), words: Words::new(), up: [None, None], laid: None, down: 0, press: None, app_ids: HashMap::new() }
+        Shown { class: class.into(), prepared: false, words: Words::new(), up: [None, None], laid: None, down: 0, press: None, app_ids: HashMap::new() }
     }
 
     /// What runs when a screen reader presses a cell.
@@ -103,6 +104,20 @@ impl Shown {
 
     pub fn is_up(&self) -> bool {
         self.up.iter().any(Option::is_some)
+    }
+
+    pub(crate) fn reveal(&mut self) {
+        self.prepared = false;
+        for up in self.up.iter().flatten() {
+            up.shadow.show();
+            up.glass.show();
+        }
+    }
+
+    pub(crate) fn visible(&self) -> bool {
+        self.ready() && self.up.iter().flatten().all(|up| unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(up.glass.hwnd()).as_bool()
+        })
     }
 
     pub fn ready(&self) -> bool {
@@ -139,7 +154,8 @@ impl Shown {
             if self.up[i].is_none() {
                 let title = if which == Which::Apps { "Rocker dock: apps" } else { "Rocker dock: status" };
                 let (Some(shadow), Some(glass)) = (Glass::make(&self.class, "Rocker dock: shadow", true), Glass::make(&self.class, title, false)) else { continue };
-                let sheet: Shared = Rc::new(RefCell::new(Sheet { window: glass.0, title: title.into(), ..Default::default() }));
+                let name = if which == Which::Apps { "Rocker’s taskbar, apps" } else { "Rocker’s taskbar, status" };
+                let sheet: Shared = Rc::new(RefCell::new(Sheet { window: glass.0, title: name.into(), ..Default::default() }));
                 SHEETS.with(|s| s.borrow_mut().push((glass.0, sheet.clone())));
                 self.up[i] = Some(Up { glass, shadow, piece: None, shadow_for: (0, 0, 0), reach: 0, sheet });
             }
@@ -179,7 +195,7 @@ impl Shown {
                 }).collect();
             }
             up.piece = Some(piece.clone());
-            if fresh {
+            if fresh && !self.prepared {
                 up.shadow.show();
                 up.glass.show();
             }

@@ -99,10 +99,10 @@ pub fn device(v: &LightView, held: bool) -> Device {
         LightId::Keyboard => "BlackWidow V4 X",
         LightId::Mousemat => "Goliathus",
         LightId::Board => "PRIME Z790-P",
-        LightId::Ram => "Memory lighting",
+        LightId::Ram => "Memory lights",
     };
     let (state, wrong) = match &v.state {
-        Some(Err(Error::NotFound(_))) if v.id == LightId::Ram => ("Add-on unavailable".into(), "add-on unavailable"),
+        Some(Err(Error::NotFound(_))) if v.id == LightId::Ram => ("Memory lights unavailable".into(), "unavailable"),
         Some(Err(Error::NotFound(_))) => ("Not plugged in".into(), "not plugged in"),
         _ if held => ("Lit by Windows".into(), "lit by Windows"),
         None => ("Looking for it".into(), ""),
@@ -202,7 +202,7 @@ pub fn job(name: &str) -> String {
     match name {
         n if n.eq_ignore_ascii_case("unknown (900b0000)") => "G-Shift".into(),
         n if n.starts_with("unknown") => "Something else".into(),
-        keys if keys.contains('+') => key_words(keys).join(" + "),
+        keys if keys.contains('+') => key_words(keys).join("+"),
         other => capital(&other.replace('-', " ")),
     }
 }
@@ -243,7 +243,7 @@ mod tests {
             let action = Action::parse(&job_name(words)).unwrap();
             assert_eq!(job(&action.name()), words);
         }
-        assert_eq!(job("ctrl+shift+s"), "Ctrl + Shift + S");
-        assert_eq!(job("ctrl+page-up"), "Ctrl + Page up");
+        assert_eq!(job("ctrl+shift+s"), "Ctrl+Shift+S");
+        assert_eq!(job("ctrl+page-up"), "Ctrl+Page up");
     }
 }

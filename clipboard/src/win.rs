@@ -126,6 +126,10 @@ impl Board for Real<'_> {
     }
 
     fn source(&self) -> Source {
+        #[cfg(test)]
+        if self.has("Rocker test Firefox") && away().is_ok() {
+            return Source { owner: None, front: Some("firefox.exe".into()), title: String::new() };
+        }
         unsafe {
             let front = GetForegroundWindow();
             let mut title = [0; 512];
@@ -307,7 +311,7 @@ fn put(window: HWND, request: &Restore) -> Result<(), String> {
     // Resolve both before clearing any existing content.
     let privacy = board::ZERO.map(number_of);
     if privacy.contains(&0) {
-        return Err("Windows couldn't register the clipboard privacy formats.".into());
+        return Err("Windows couldn’t set up privacy protection for this copy.".into());
     }
     let _open = Open::new(window).ok_or("Another program is using the clipboard. Try again in a moment.")?;
     // Opening can block. Claim the copy only once Windows is ready to write.
@@ -343,6 +347,9 @@ fn put(window: HWND, request: &Restore) -> Result<(), String> {
 const TURN: u32 = WM_APP + 1;
 const PUT: u32 = WM_APP + 2;
 const END: u32 = WM_APP + 3;
+const KEEP_FIREFOX: u32 = WM_APP + 4;
+const GONE: &str = "That copy is gone.";
+type KeepRequest = (u32, Sender<Result<(), String>>);
 
 const RESTORE_TIMEOUT: &str = "Windows didn't answer. Try again.";
 struct Restore {
@@ -376,7 +383,7 @@ fn restore(wanted: &Mutex<Vec<Wanted>>, back: Back, timeout: Duration, post: imp
     }
     match hear.recv_timeout(request.deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok(())) if Instant::now() >= request.deadline =>
-            Err("The copy took too long. It's on the clipboard. Press Ctrl V to paste it.".into()),
+            Err("The copy took too long. It’s on the clipboard. Press Ctrl+V to paste it.".into()),
         Ok(result) => result,
         Err(_) => cancel_restore(wanted, &request),
     }
@@ -449,6 +456,8 @@ mod restore_tests {
 }
 
 pub trait Hears: Send + Sync {
+    /// True only after Windows has accepted the subscription.
+    fn listening(&self, _ready: bool) {}
     /// Production history needs both source names and the permission from before the read.
     fn keeper(&self) -> Option<&Keeper> {
         None
@@ -467,6 +476,7 @@ pub struct Listener {
     window: isize,
     consent: Arc<Consent>,
     wanted: Arc<Mutex<Vec<Wanted>>>,
+    keep: Arc<Mutex<Option<KeepRequest>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -476,6 +486,8 @@ impl Listener {
         let (say, hear) = channel();
         let wanted: Arc<Mutex<Vec<Wanted>>> = Arc::default();
         let mine = wanted.clone();
+        let keep = Arc::new(Mutex::new(None));
+        let request = keep.clone();
         let consent = Arc::new(Consent::default());
         let permission = consent.clone();
         let work = move || {
@@ -483,7 +495,7 @@ impl Listener {
             match made {
                 Ok(window) => {
                     let _ = say.send(Ok(window.0 as isize));
-                    run(window, &*to, &mine, &permission);
+                    run(window, &*to, &mine, &permission, &request);
                 }
                 Err(e) => {
                     let _ = say.send(Err(e));
@@ -492,7 +504,7 @@ impl Listener {
         };
         let thread = std::thread::Builder::new().name("clipboard-listen".into()).spawn(work).map_err(|e| e.to_string())?;
         let window = hear.recv().map_err(|_| "its thread ended".to_owned())??;
-        Ok(Listener { window, consent, wanted, thread: Some(thread) })
+        Ok(Listener { window, consent, wanted, keep, thread: Some(thread) })
     }
 
     fn post(&self, what: u32, with: usize) -> bool {
@@ -504,6 +516,22 @@ impl Listener {
     pub fn turn(&self, on: bool) {
         let ticket = self.consent.turn(on);
         self.post(TURN, ticket);
+    }
+
+    pub fn keep_firefox(&self, sequence: u32) -> Result<(), String> {
+        let (say, hear) = channel();
+        {
+            let mut pending = lock(&self.keep);
+            if pending.is_some() { return Err("A copy is already being checked.".into()) }
+            *pending = Some((sequence, say));
+            if !self.post(KEEP_FIREFOX, 0) {
+                pending.take();
+                return Err("Windows couldn't check that copy.".into());
+            }
+        }
+        let done = hear.recv_timeout(Duration::from_secs(3));
+        if done.is_err() { lock(&self.keep).take(); }
+        done.map_err(|_| "Windows didn't confirm that copy.".to_string())?
     }
 
     pub fn put(&self, back: Back) -> Result<(), String> {
@@ -526,7 +554,30 @@ fn make() -> windows::core::Result<HWND> {
     unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Desk Control clipboard"), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(GetModuleHandleW(None)?.into()), None) }
 }
 
-fn run(window: HWND, to: &dyn Hears, wanted: &Mutex<Vec<Wanted>>, consent: &Consent) {
+// A click carries only the sequence shown by that window. Recheck inside OpenClipboard and keep
+// every privacy rule except the Firefox guess. A newer copy never inherits an earlier click.
+fn recover(window: HWND, to: &dyn Hears, consent: &Consent, ticket: usize, sequence: u32) -> Result<(), String> {
+    let k = to.keeper().ok_or(GONE)?;
+    let stamp = k.begin().ok_or(GONE)?;
+    if sequence == 0 || k.firefox() != sequence || !consent.allows(ticket) { return Err(GONE.into()) }
+    let open = Open::new(window).ok_or("The clipboard is busy. Try again.")?;
+    // SAFETY: the listener owns the open clipboard and only checks its sequence.
+    let same = || unsafe { GetClipboardSequenceNumber() == sequence };
+    if !same() { return Err(GONE.into()) }
+    let apps = std::cell::OnceCell::new();
+    let allowed = || same() && consent.allows(ticket) && k.firefox() == sequence && apps.get().is_some_and(|a| k.allows(stamp, a));
+    let board = Real(open, &allowed);
+    let Taken::Keep(copy) = board::read_copy(&board, now(), &to.ignore(), &apps, &allowed, true) else {
+        return Err("That copy is gone or marked private.".into());
+    };
+    if !allowed() { return Err(GONE.into()) }
+    drop(board);
+    k.offer(stamp, 0);
+    k.enqueue(copy, stamp, apps.into_inner().unwrap_or_default());
+    Ok(())
+}
+
+fn run(window: HWND, to: &dyn Hears, wanted: &Mutex<Vec<Wanted>>, consent: &Consent, keep: &Mutex<Option<KeepRequest>>) {
     let (mut registered, mut ticket, mut last) = (false, 0, 0);
     let mut m = MSG::default();
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
@@ -540,24 +591,40 @@ fn run(window: HWND, to: &dyn Hears, wanted: &Mutex<Vec<Wanted>>, consent: &Cons
                 // Clear also cancels a read waiting for another program to let go.
                 let keeper = to.keeper();
                 let Some(stamp) = keeper.map_or(Some(Default::default()), |k| k.begin_update(Some(m.time))) else { continue };
+                if let Some(k) = keeper { k.offer(stamp, 0); }
                 let Some(open) = Open::new(window) else {
                     to.log("clipboard: FAILED to open it for half a second, so one copy was missed");
                     continue;
                 };
-                last = unsafe { GetClipboardSequenceNumber() };
                 let apps = std::cell::OnceCell::new();
                 let allowed = || consent.allows(ticket) && keeper.is_none_or(|k| apps.get().is_some_and(|a| k.allows(stamp, a)));
-                let Some(copy) = consent.read(ticket, || board::take_checked(&Real(open, &allowed), now(), &to.ignore(), &apps, &allowed)) else {
+                let board = Real(open, &allowed);
+                let Some(copy) = consent.read(ticket, || board::take_checked(&board, now(), &to.ignore(), &apps, &allowed)) else {
                     continue;
                 };
+                // Delayed rendering can advance the sequence while reading. Sample before releasing the clipboard.
+                // SAFETY: a parameterless query on this listener's own station.
+                last = unsafe { GetClipboardSequenceNumber() };
+                drop(board);
                 match copy {
                     Taken::Keep(c) => match (keeper, apps.into_inner()) {
                         (Some(k), Some(apps)) => k.enqueue(c, stamp, apps),
                         (None, _) => to.copied(c),
                         _ => {}
                     },
+                    Taken::Skip(Why::Firefox) => {
+                        if let Some(k) = keeper { k.offer(stamp, last); }
+                        else { to.skipped(Why::Firefox); }
+                    }
                     Taken::Skip(why) => to.skipped(why),
                     Taken::Nothing => {}
+                }
+            }
+            KEEP_FIREFOX => {
+                let pending = lock(keep).take();
+                if let Some((sequence, reply)) = pending {
+                    let result = recover(window, to, consent, ticket, sequence);
+                    let _ = reply.send(result);
                 }
             }
             TURN => {
@@ -570,6 +637,7 @@ fn run(window: HWND, to: &dyn Hears, wanted: &Mutex<Vec<Wanted>>, consent: &Cons
                         Err(e) => to.log(&format!("clipboard: FAILED to turn {}: {}", if want { "on" } else { "off" }, e.message())),
                     }
                 }
+                to.listening(registered && want);
             }
             PUT => {
                 let requests = std::mem::take(&mut *lock(wanted));
@@ -600,16 +668,16 @@ pub fn paste_into(window: isize) -> Result<(), String> {
     let window = HWND(window as *mut c_void);
     unsafe {
         if window.is_invalid() || !IsWindow(Some(window)).as_bool() {
-            return Err("The window you came from has closed. It's on the clipboard, so Ctrl V puts it anywhere.".into());
+            return Err("The original window closed. Your copy is on the clipboard. Press Ctrl+V where you want to paste it.".into());
         }
         if above_us(window) {
-            return Err("Windows won't let Rocker type into a program running as administrator. It's on the clipboard, so press Ctrl V there.".into());
+            return Err("Windows won’t let Rocker paste into an app running as administrator. Your copy is on the clipboard. Press Ctrl+V there.".into());
         }
         let _ = SetForegroundWindow(window);
         let end = Instant::now() + Duration::from_millis(500);
         while GetForegroundWindow() != window {
             if Instant::now() > end {
-                return Err("Windows didn't go back to the window you came from. It's on the clipboard, so press Ctrl V there.".into());
+                return Err("Windows couldn’t return to the original window. Your copy is on the clipboard. Switch back and press Ctrl+V.".into());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -617,7 +685,7 @@ pub fn paste_into(window: isize) -> Result<(), String> {
         let held = [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().filter(|k| GetAsyncKeyState(k.0 as i32) < 0).map(|k| key(k, true));
         let keys: Vec<INPUT> = held.chain([key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]).collect();
         if SendInput(&keys, size_of::<INPUT>() as i32) as usize != keys.len() {
-            return Err("Windows didn't take the keys. It's on the clipboard, so press Ctrl V.".into());
+            return Err("Rocker couldn’t paste. Your copy is on the clipboard. Press Ctrl+V to paste it.".into());
         }
     }
     Ok(())
@@ -716,4 +784,84 @@ fn away() -> Result<(), String> {
     }
     let name = String::from_utf16_lossy(&name[..(n as usize / 2).saturating_sub(1)]);
     if name.is_empty() || name.eq_ignore_ascii_case("WinSta0") { Err(format!("this is still his own clipboard ({name})")) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod firefox_tests {
+    use super::*;
+    use crate::{Clipboard, Host};
+
+    #[derive(Default)]
+    struct Quiet(Mutex<Vec<String>>);
+    impl Host for Quiet {
+        fn log(&self, line: &str) { lock(&self.0).push(line.into()); }
+    }
+
+    #[test]
+    fn private_station() {
+        // Changing the window station is process-wide. Never do that in the test runner.
+        if std::env::var_os("ROCKER_TEST_FIREFOX_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "win::firefox_tests::private_station", "--nocapture"])
+                .env("ROCKER_TEST_FIREFOX_CHILD", "1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let station = Station::new().unwrap();
+        let home = std::env::temp_dir().join(format!("rocker-firefox-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let host = Arc::new(Quiet::default());
+        let clips = Clipboard::start_in(&home, host.clone(), Some(station));
+        clips.turn(true);
+        let core = clips.core();
+        let k = &core.keeper;
+        let until = |test: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(3);
+            while !test() {
+                assert!(Instant::now() < end, "listener timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until(&|| clips.ready());
+        let write = |text: &str, html: bool| {
+            let bytes = as_text(text);
+            let mut all = vec![("text", bytes.as_slice()), ("Rocker test Firefox", &[1][..])];
+            if html { all.push(("HTML Format", b"<p>three ordinary words</p>")); }
+            station.copy(&all).unwrap();
+            core.doer.keep_firefox(0).unwrap_err(); // let earlier messages finish
+            k.finish();
+        };
+        // The six original misses, then six additional synthetic examples.
+        let passwords = ["Summer2026!", "hunter2", "MyDog2019", "fluffybunny", "correct horse battery staple",
+            "correct-horse-battery-staple", "SunsetOak", "orchid19", "river9 boat2 pine6", "Harbour72", "bigBlueSky", "maple-soup"];
+        for word in passwords { write(word, false); }
+        assert!(k.read().unwrap().is_empty());
+        assert!(lock(&host.0).is_empty());
+        write("three ordinary words", false);
+        until(&|| k.firefox() != 0);
+        let stale = k.firefox();
+        write("second", false);
+        until(&|| k.firefox() != 0 && k.firefox() != stale);
+        assert_eq!(core.doer.keep_firefox(stale).unwrap_err(), GONE);
+        assert!(k.read().unwrap().is_empty());
+        let current = k.firefox();
+        core.doer.keep_firefox(current).unwrap();
+        k.finish();
+        assert_eq!(k.read().unwrap()[0].2.text, "second");
+        assert!(core.doer.keep_firefox(current).is_err());
+        write("three ordinary words", true);
+        for text in ["https://example.org", "person@example.org", r"C:\Apps\Notes.exe", "first\nsecond", "cargo build --release"] {
+            write(text, false);
+        }
+        until(&|| k.read().unwrap().len() == 7);
+        write("oneword", false);
+        until(&|| k.firefox() != 0);
+        let before_clear = k.firefox();
+        k.wipe().unwrap();
+        assert!(core.doer.keep_firefox(before_clear).is_err());
+        core.doer.stop();
+        k.stop();
+        std::fs::remove_dir_all(&home).unwrap();
+        println!("12 fabricated passwords skipped, 7 ordinary copies kept, stale and repeated clicks rejected");
+    }
 }

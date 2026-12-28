@@ -115,6 +115,18 @@ fn on_time_and_not_before() {
 }
 
 #[test]
+fn one_row_uses_the_other_list_if_damaged() {
+    let f = Folder::new("single-row");
+    let mut s = f.open();
+    let id = some(&mut s, 0..40)[27];
+    let at = s.all[&id].at;
+    for which in 0..2 {
+        put(&mut s.lists[which], at[which] + BODY as u64, &[0; 16]).unwrap();
+        assert_eq!(s.one(id), (which == 0).then(|| head(27)));
+    }
+}
+
+#[test]
 fn damage_to_one_list_loses_nothing() {
     let f = Folder::new("damage");
     let mut s = f.open();

@@ -352,8 +352,8 @@ export component DiskPage inherits Rectangle {
             width: self.preferred-width;
             height: T.rem * 2.55;
             spacing: T.rem * 0.25;
-            StripTab { name: "Grew"; value: Disk.grew-by; on: !Disk.shrank; clicked => { Disk.way-picked(false); } }
-            StripTab { name: "Shrank"; value: Disk.shrank-by; on: Disk.shrank; clicked => { Disk.way-picked(true); } }
+            StripTab { name: "Grew"; value: Disk.grew-by; on: !Disk.shrank && Disk.find == ""; clicked => { Disk.way-picked(false); } }
+            StripTab { name: "Shrank"; value: Disk.shrank-by; on: Disk.shrank && Disk.find == ""; clicked => { Disk.way-picked(true); } }
         }
         HorizontalLayout {
             x: parent.width - self.preferred-width - T.rem * 1.2;

@@ -40,8 +40,8 @@ mod dock_corner;
 #[cfg(feature = "jobs")]
 #[path = "private-tray-t3.rs"]
 mod waiting;
-use dock_session::{Dock, DOCK_EXITED, DOCK_KEY, DOCK_STATUS, START_VISIBILITY, TOGGLE_DOCK, wire as dock_wire};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey};
+use dock_session::{switch, Dock, DOCK_EXITED, DOCK_KEY, DOCK_STATUS, LISTENING, START_VISIBILITY, TOGGLE_DOCK, wire as dock_wire};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 
 /// What the icon sends us, and what a second start sends the first.
 const ICON: u32 = WM_APP + 1;
@@ -53,7 +53,11 @@ const SETTINGS: u32 = WM_APP + 4;
 /// Forget what he's opened from the search.
 const FORGET: u32 = WM_APP + 5;
 /// Open clipboard history.
-const CLIPS: u32 = WM_APP + 6;
+pub const CLIPS: u32 = WM_APP + 6;
+pub const WIN_V_CHECK: u32 = WM_APP + 13;
+pub const WIN_V_TIMER: usize = 4;
+pub const WIN_START: u32 = WM_APP + 16;
+pub const WIN_START_READY: u32 = WM_APP + 17;
 /// Open the microphone panel.
 const MIC: u32 = WM_APP + 7;
 /// Open one tool, from its own shortcut in the Start menu. Which one comes with it.
@@ -61,6 +65,14 @@ const TOOL: u32 = WM_APP + 8;
 const PRIORITY: u32 = WM_APP + 9;
 /// The panel closed because something else was clicked.
 const LEFT: u32 = WM_APP + 11;
+/// A click on the icon, looked at again once everything that was already waiting has been heard.
+const CLICKED: u32 = WM_APP + 19;
+/// The window has closed and nothing else is open, so the tray may go too. Looked at once more when it's heard.
+const LEAVE: u32 = WM_APP + 20;
+/// The window is on the screen, so it can be brought up and asked for a page.
+const SHOWN: u32 = WM_APP + 21;
+/// Take the next keys he presses as the ones that switch the sound output.
+const OUTPUT_KEYS: u32 = WM_APP + 40;
 /// Which shortcut opens the search now. The answer is a place in helpers::SEARCH_WORDS, and one more than that.
 const SEARCH_KEYS: u32 = WM_APP + 12;
 /// How many are waiting for him, or NOT_KNOWN. The icon gets a dot when there are any.
@@ -73,6 +85,8 @@ const KEY_SELECT: u32 = NIN_SELECT + 1;
 const ICON_ID: u32 = 1;
 const TRY_AGAIN: usize = 1;
 const LOOK_AGAIN: usize = 2;
+const START_AGAIN: usize = 11;
+const READY_AGAIN: usize = 12;
 /// Another program has one of our shortcuts, so ask for it again.
 pub const KEYS_AGAIN: usize = 3;
 
@@ -99,6 +113,8 @@ pub enum Tool {
 
 /// Internal route to the Jobs page within This PC.
 pub const JOBS_TAB: i32 = 5;
+/// Search is off, so the window shows its switch.
+pub const SEARCH_TAB: i32 = 7;
 
 impl Tool {
     pub fn named(word: &str) -> Option<Tool> {
@@ -134,6 +150,8 @@ enum Job {
     Devices,
     Locked,
     Unlocked,
+    /// An app hears him, or none does. Or the switch for that was pressed.
+    Listening,
     Stop,
 }
 
@@ -143,12 +161,21 @@ struct Tray {
     jobs: Sender<Job>,
     /// Counts what's been asked for, so putting back gives way to anything newer.
     asked: Arc<AtomicU64>,
-    /// The window's process, and when it was started.
-    open: RefCell<Option<(Child, Instant)>>,
+    /// The window's process, once there's been one. There's never a second: one asked for meanwhile waits in `wanted`.
+    open: RefCell<Option<Child>>,
+    panel_child: RefCell<Option<Child>>,
+    /// That process has had its window on the screen.
+    shown: Cell<bool>,
+    /// The last thing asked for while the window was opening or closing, with its page if it was asked for one.
+    wanted: Cell<Option<Option<i32>>>,
     /// When a button last went down on the icon, until it comes up.
     down: Cell<Option<Instant>>,
-    /// When the panel last closed because something else was clicked.
+    /// The panel closed because something else was clicked, and a button that went down before this did it.
     left: Cell<Option<Instant>>,
+    /// When a click last found the panel still up. If the panel closes now, that was the click that did it.
+    heard: Cell<Option<Instant>>,
+    /// A click that found no panel: when the button went down, and where the icon is.
+    click: Cell<Option<(Option<Instant>, i32, i32)>>,
     /// Explorer says this to every program when it starts again, because it has lost all the icons.
     taskbar_created: u32,
     tries: Cell<u32>,
@@ -166,8 +193,19 @@ struct Tray {
     dock: RefCell<Option<Dock>>,
     dock_message: u32,
     last_dock_failure: Cell<Option<Instant>>,
+    manual_dock: Cell<bool>,
+    resume_dock: Cell<bool>,
+    delayed_return: Cell<bool>,
+    deferred_dock: Cell<bool>,
+    recovering_dock: RefCell<Option<thread::Thread>>,
+    returning_dock: Cell<Option<usize>>,
+    retry_dock: Cell<u8>,
+    stable_dock: Cell<Option<Instant>>,
+    dock_notice: Cell<usize>,
+    retry_armed: Cell<bool>,
     dock_presence: Cell<usize>,
     dock_key: Cell<bool>,
+    switch: switch::Switch,
     fullscreen_mic: RefCell<Option<(String, usize)>>,
 }
 
@@ -175,7 +213,7 @@ thread_local! {
     static TRAY: OnceCell<Tray> = const { OnceCell::new() };
 }
 
-fn running() -> Option<HWND> {
+pub fn running() -> Option<HWND> {
     // SAFETY: the name ends in zero and outlives the call. Windows gives back a window or nothing.
     let w = unsafe { FindWindowW(name("tray").as_ptr(), null()) };
     (!w.is_null()).then_some(w)
@@ -230,6 +268,12 @@ pub fn search_words() -> Option<&'static str> {
     if heard == 0 { None } else { helpers::SEARCH_WORDS.get(answer.checked_sub(1)?).copied() }
 }
 
+/// A setting changed from inside this program, on whichever thread.
+pub fn settings_changed(window: isize) {
+    // SAFETY: plain numbers go in. A window that has gone only makes the message fail.
+    unsafe { PostMessageW(window as HWND, SETTINGS, 0, 0) };
+}
+
 /// What a button on the panel or in Settings asks for.
 pub fn ask(what: &str) {
     let Some(tray) = running() else { return };
@@ -237,12 +281,18 @@ pub fn ask(what: &str) {
         "open" => return open(tray, OPEN, 0),
         "clips" => return open(tray, CLIPS, 0),
         "mic" => return open(tray, MIC, 0),
+        "output-keys" => return open(tray, OUTPUT_KEYS, 0),
         "dock" if PRIVATE_BUILD => return open(tray, TOGGLE_DOCK, 0),
+        "dock-on" | "dock-off" if PRIVATE_BUILD => {
+            unsafe { PostMessageW(tray, switch::SET, (what == "dock-on") as usize, 0); }
+            return;
+        }
         "search" | "pc" | "disk" | "apps" | "jobs" | "volume" => match Tool::named(what) {
             Some(tool) => return open(tray, TOOL, tool as usize),
             None => return,
         },
         "left" => LEFT,
+        "shown" => SHOWN,
         "settings" => SETTINGS,
         "priority" => PRIORITY,
         "forget" => FORGET,
@@ -260,8 +310,29 @@ pub fn start_visibility(shown: bool) {
     }
 }
 
-pub fn dock_available() -> bool { dock_session::executable().is_some() }
-pub fn dock_enabled(home: &std::path::Path) -> bool { PRIVATE_BUILD && dock_session::enabled(home) }
+pub fn dock_available() -> bool {
+    dock_session::offered() && (dock_session::executable().is_some() || dock_row(false) == Some(switch::MISSING))
+}
+
+pub fn taskbar_upgrade_shown() {
+    if let Some(tray) = running() {
+        unsafe { PostMessageW(tray, switch::QUERY, 4, 0); }
+    }
+}
+
+// Read the choice and its explanation together. A timeout means neither is known.
+pub fn dock_row(quick: bool) -> Option<usize> {
+    running().filter(|_| PRIVATE_BUILD).and_then(|tray| switch::current(tray, quick))
+}
+
+/// Run on a worker so Quick controls stays open and responsive.
+pub fn set_dock(wanted: bool) -> Result<bool, &'static str> {
+    let tray = running().filter(|_| PRIVATE_BUILD).ok_or("The Rocker tray isn’t running.")?;
+    if wanted && dock_session::multiple(Engine::new(None).home()) {
+        return Err(switch::notice(switch::MULTIPLE));
+    }
+    switch::request(tray, wanted)
+}
 
 /// Ask the running one to end, and wait for it. True when none is left.
 pub fn quit() -> bool {
@@ -337,15 +408,18 @@ pub fn run(start: Start) {
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let helpers = RefCell::new(Helpers::start(window, engine.clone(), memory));
         let tray = Tray {
-            window, helpers, engine, jobs, asked, open: RefCell::new(None), down: Cell::new(None), left: Cell::new(None), taskbar_created, tries: Cell::new(0),
+            window, helpers, engine, jobs, asked, open: RefCell::new(None), panel_child: RefCell::new(None), shown: Cell::new(false), wanted: Cell::new(None), down: Cell::new(None), left: Cell::new(None), heard: Cell::new(None), click: Cell::new(None), taskbar_created, tries: Cell::new(0),
             light: Cell::new(false), dot: Cell::new(false), says: RefCell::new("Rocker".into()), wheel: Cell::new(None), turned: Cell::new(0),
-            dock: RefCell::new(None), dock_message: dock_session::message(), last_dock_failure: Cell::new(None),
-            dock_presence: Cell::new(dock_wire::DOCK_VISIBLE), dock_key: Cell::new(false), fullscreen_mic: RefCell::new(None),
+            dock: RefCell::new(None), dock_message: dock_session::message(), last_dock_failure: Cell::new(None), manual_dock: Cell::new(false), resume_dock: Cell::new(false), delayed_return: Cell::new(false), deferred_dock: Cell::new(false), recovering_dock: RefCell::new(None), returning_dock: Cell::new(None), retry_dock: Cell::new(0), stable_dock: Cell::new(None), dock_notice: Cell::new(0), retry_armed: Cell::new(false),
+            dock_presence: Cell::new(dock_wire::DOCK_VISIBLE), dock_key: Cell::new(false), switch: switch::Switch::default(), fullscreen_mic: RefCell::new(None),
         };
         TRAY.with(|t| drop(t.set(tray)));
         with(|t| {
             t.add();
-            if dock_enabled(t.engine.home()) { t.open_dock(); }
+            if PRIVATE_BUILD && (desk_control::fake::folder().is_none() || dock_session::fixture()) {
+                t.resume_dock.set(true);
+                t.restore_then_resume(true);
+            }
             match start {
                 Start::Open => t.show(None),
                 Start::Tool(tool) => t.tool(tool as usize),
@@ -385,8 +459,16 @@ fn work(engine: &Engine, inbox: Receiver<Job>, asked: &AtomicU64, start: Start) 
     // Windows has just started, so nothing is locked any more.
     let mut starting = start == Start::SignIn;
     let mut here = engine.lights_here();
+    // Rocker ended while they were red.
+    let red = |heard| if let Err(e) = engine.listening(heard) { engine.log().line(&format!("FAILED red while an app is listening: {e}")) };
+    if !starting {
+        red(dock_session::heard());
+    }
     for job in inbox {
-        done += 1;
+        // It isn't counted, because nothing gives way to it: a colour still on its way comes first, and red goes over it.
+        if !matches!(job, Job::Listening) {
+            done += 1;
+        }
         let result = match job {
             Job::PutBack => {
                 if std::mem::take(&mut starting)
@@ -396,7 +478,7 @@ fn work(engine: &Engine, inbox: Receiver<Job>, asked: &AtomicU64, start: Start) 
                 }
                 engine.put_back(&LightId::ALL, PATIENCE, &|| asked.load(Ordering::Relaxed) > done);
                 here = engine.lights_here();
-                Ok(())
+                engine.listening(dock_session::heard())
             }
             // A light that's plugged back in starts in its own colours. An open window sees to that itself.
             Job::Devices => {
@@ -406,11 +488,12 @@ fn work(engine: &Engine, inbox: Receiver<Job>, asked: &AtomicU64, start: Start) 
                 if !back.is_empty() && !single::window_open() {
                     engine.put_back(&back, PATIENCE, &|| asked.load(Ordering::Relaxed) > done);
                 }
-                Ok(())
+                if back.is_empty() { Ok(()) } else { engine.listening(dock_session::heard()) }
             }
             Job::Locked => engine.locked(),
-            Job::Unlocked => engine.unlocked(),
-            Job::Stop => return,
+            Job::Unlocked => engine.unlocked().and_then(|_| engine.listening(dock_session::heard())),
+            Job::Listening => engine.listening(dock_session::heard()),
+            Job::Stop => return red(false),
         };
         if let Err(e) = result {
             engine.log().line(&format!("FAILED from the tray: {e}"));
@@ -475,6 +558,36 @@ fn keep_history(engine: &Engine, memory: &LastMemory, stopped: &Receiver<()>) {
     }
 }
 
+/// Only once both taskbar windows have confirmed the handover. Beside Explorer's, the Windows key stays Windows'.
+pub fn dock_in_charge() -> bool {
+    if let Some(folder) = desk_control::fake::folder() && !dock_session::fixture() {
+        return folder.join("taskbar.hidden").is_file();
+    }
+    with_value(|t| t.switch.active.get()).unwrap_or(false)
+}
+
+pub fn front_process() -> u32 {
+    // SAFETY: ask for the owner of the foreground window, if it still exists.
+    unsafe { owner(GetForegroundWindow()) }
+}
+
+/// Also catch borderless games that aren't in the list. A maximised window still has a taskbar or a frame.
+pub fn full_screen() -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    // SAFETY: the foreground handle can go away. Each call that uses it is checked.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_null() || front == GetShellWindow() || front == GetDesktopWindow() { return false }
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetClientRect(front, &mut client) == 0 || ClientToScreen(front, &mut origin) == 0
+            || GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0 { return false }
+        let screen = monitor.rcMonitor;
+        origin.x <= screen.left && origin.y <= screen.top && origin.x + client.right >= screen.right && origin.y + client.bottom >= screen.bottom
+    }
+}
+
 unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         ICON => with(|t| match l as u32 & 0xFFFF {
@@ -492,17 +605,141 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             return unsafe { DefWindowProcW(window, message, w, l) };
         }
         OPEN => with(|t| t.show(None)),
-        WM_HOTKEY if w == DOCK_KEY => with(Tray::toggle_dock),
+        WM_HOTKEY if w == DOCK_KEY && PRIVATE_BUILD => with(Tray::use_windows),
+        switch::QUERY if PRIVATE_BUILD && w == 4 => with(|t| {
+            if t.dock_notice.get() == switch::UPGRADE && dock_session::upgrade_shown(t.engine.home()).is_ok() {
+                t.dock_notice.set(0);
+            }
+        }),
+        switch::QUERY if PRIVATE_BUILD && matches!(w, 2 | 3) => return with_value(|t| t.taskbar_row(w == 3) as isize).unwrap_or(0),
+        switch::QUERY if PRIVATE_BUILD && w == 1 => return with_value(|t| t.dock_notice.get() as isize).unwrap_or(0),
+        switch::QUERY if PRIVATE_BUILD => return with_value(|t| t.switch.active.get() as isize).unwrap_or(0),
+        switch::SET if PRIVATE_BUILD && w <= 1 => with(|t| t.request_dock(w == 1, l as u32)),
+        WM_TIMER if w == switch::TIMEOUT && PRIVATE_BUILD => with(|t| {
+            if !t.switch.active.get() && t.dock.borrow().is_some() { t.failed_dock(switch::TIME); }
+        }),
+        dock_wire::TAKEN => with(|t| {
+            if t.returning_dock.get().is_some() { return; }
+            let trial = t.dock.borrow().as_ref().filter(|d| d.confirmed(w as u32, l as HWND)).map(|d| d.trial);
+            if let Some(seconds) = trial {
+                if seconds == 0 && dock_session::taken(t.engine.home(), t.manual_dock.replace(false)).is_err() {
+                    return t.failed_dock(switch::SAVE);
+                }
+                t.stable_dock.set(Some(Instant::now()));
+                t.dock_notice.set(0);
+                t.switch.finish(t.window, switch::ROCKER);
+                if let Ok(mut h) = t.helpers.try_borrow_mut() { h.check_win_v(); }
+            }
+        }),
+        #[cfg(not(feature = "released"))]
+        0x806f if dock_session::fixture() => sleep(Duration::from_secs(if w == 48 { 48 } else { 3 })),
+        dock_wire::RESTORED if PRIVATE_BUILD => with(|t| {
+            if t.recovering_dock.take().is_none() { return; }
+            if t.engine.home().join(dock_wire::MARKER).exists() || dock_session::orphaned(t.engine.home()) {
+                if t.dock.borrow().as_ref().is_none_or(|d| d.watcher_lost()) { t.recover_taskbar(); }
+                return;
+            }
+            if t.dock.borrow().as_ref().is_some_and(|d| d.watcher_lost()) {
+                t.failed_dock(t.returning_dock.get().unwrap_or(switch::WATCHER));
+            } else if t.switch.take_on() {
+                t.request_dock(true, 0);
+            } else { t.restore_then_resume(false); }
+        }),
+        dock_wire::RETURN_FAILED => with(|t| {
+            if t.dock.borrow().as_ref().is_some_and(|d| d.confirmed(w as u32, l as HWND)) {
+                if t.dock.borrow().as_ref().is_some_and(|d| d.stopped()) {
+                    return t.failed_dock(t.returning_dock.get().unwrap_or(switch::WATCHER));
+                }
+                t.return_delayed();
+            }
+        }),
+        WM_TIMER if w == dock_wire::RETRY_TIMER && PRIVATE_BUILD => with(|t| {
+            unsafe { KillTimer(t.window, dock_wire::RETRY_TIMER); }
+            if t.retry_armed.replace(false) && t.dock.borrow().is_none() && dock_session::wanted(t.engine.home()) {
+                t.resume_dock.set(true);
+                t.restore_then_resume(false);
+            }
+        }),
+        dock_wire::TRAY_PING if PRIVATE_BUILD => with(|t| {
+            if t.dock.borrow().as_ref().is_some_and(|d| d.confirmed(w as u32, l as HWND)) {
+                unsafe { PostMessageW(l as HWND, dock_wire::TRAY_PONG, w, t.window as isize); }
+            }
+        }),
+        dock_wire::WATCH_READY => {
+            let mut ok = false;
+            with(|t| ok = t.dock.try_borrow_mut().ok().and_then(|mut d| d.as_mut().map(|d| d.accept(w as u32, l as HWND))).unwrap_or(false));
+            return ok as isize;
+        }
+        dock_wire::WATCH_END => with(|t| t.dock_exited(w as u32, Some(l as u32))),
+        dock_wire::TRIAL if PRIVATE_BUILD && (1..=300).contains(&w) => {
+            let mut ok = false;
+            with(|t| {
+                if t.dock.borrow().is_none() && !t.retry_armed.get() && t.recovering_dock.borrow().is_none()
+                    && !t.engine.home().join(dock_wire::MARKER).exists() {
+                    t.manual_dock.set(false);
+                    t.open_dock();
+                    if let Some(dock) = t.dock.borrow_mut().as_mut() { dock.trial = w as u64; ok = true; }
+                }
+            });
+            return ok as isize;
+        }
         WM_HOTKEY => with(|t| t.helpers.borrow().pressed(w)),
         TOGGLE_DOCK => with(Tray::toggle_dock),
-        DOCK_EXITED => with(|t| t.dock_exited(w as u32)),
+        DOCK_EXITED => with(|t| t.dock_exited(w as u32, None)),
         DOCK_STATUS => with(|t| t.dock_status(w)),
+        LISTENING => with(Tray::listening),
+        OUTPUT_KEYS => with(|t| t.helpers.borrow_mut().pick_output_keys()),
         START_VISIBILITY => with(|t| t.notify_dock(if w == 0 { dock_wire::START_CLOSED } else { dock_wire::START_OPENED })),
+        WIN_START => with(|t| {
+            if let Ok(helpers) = t.helpers.try_borrow() { helpers.start_menu(); }
+            else {
+                // Windows' own Start never saw this press, so it's tried again soon. Posting it straight back would go round
+                // without a pause while something else holds the helpers, and nothing else would get a turn.
+                // SAFETY: this tray's own window and timer.
+                unsafe { SetTimer(window, START_AGAIN, 50, None); }
+            }
+        }),
+        WIN_START_READY => with(|t| {
+            if let Ok(mut helpers) = t.helpers.try_borrow_mut() { helpers.start_ready(); }
+            else {
+                // SAFETY: this tray's own window and timer.
+                unsafe { SetTimer(window, READY_AGAIN, 50, None); }
+            }
+        }),
+        #[cfg(not(feature = "released"))]
+        m if m == WM_APP + 18 && desk_control::fake::on() => with(|t| {
+            if let Ok(mut h) = t.helpers.try_borrow_mut() {
+                h.set_dock(w != 0);
+                if w == 2 { h.dock_drawn(); }
+            }
+        }),
+        WIN_V_CHECK | WM_TIMER if message == WIN_V_CHECK || w == WIN_V_TIMER => with(|t| {
+            if let Ok(mut helpers) = t.helpers.try_borrow_mut() {
+                helpers.check_win_v();
+            } else if message == WIN_V_CHECK {
+                // A first opt-in can arrive before there's a timer to try again.
+                // SAFETY: this is the tray's own window and timer.
+                unsafe { SetTimer(window, WIN_V_TIMER, 1000, None); }
+            }
+        }),
+        #[cfg(not(feature = "released"))]
+        m if m == WM_APP + 14 && desk_control::fake::on() => {
+            return with_value(|t| t.helpers.borrow().try_chord(w, l)).unwrap_or(false) as LRESULT;
+        }
+        #[cfg(not(feature = "released"))]
+        m if m == WM_APP + 15 && desk_control::fake::on() => {
+            with(|t| t.helpers.borrow().try_history(w != 0));
+        }
         CLIPS => with(|t| t.helpers.borrow().pressed(helpers::CLIPS)),
         MIC => with(|t| t.helpers.borrow().open_mic()),
         PRIORITY => PRIORITY_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed),
         TOOL => with(|t| t.tool(w)),
-        LEFT => with(|t| t.left.set(Some(Instant::now()))),
+        LEFT => with(|t| {
+            let heard = t.heard.take().is_some_and(|at| at.elapsed() < SLOW_CLICK);
+            t.left.set(Some(Instant::now() + if !heard && t.pointer_on_icon() { SLOW_CLICK } else { SAME_CLICK }));
+        }),
+        SHOWN => with(Tray::window_shown),
+        CLICKED => with(Tray::open_if_shut),
         // The window waits for this one, so it's never kept waiting for something that's busy.
         SEARCH_KEYS => {
             let words = with_value(|t| t.helpers.try_borrow().ok().map(|h| h.search_words())).flatten();
@@ -527,17 +764,26 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         SETTINGS => with(|t| {
             t.wear_theme();
             t.helpers.borrow_mut().settings_changed();
+            t.listening();
             t.notify_dock(dock_wire::THEME);
             t.dock_status(1);
         }),
         FORGET => with(|t| t.helpers.borrow().forget()),
         // He can have it leave the clock when the window closes.
         CLOSED => with(|t| {
-            if t.engine.settings().is_ok_and(|s| !s.stay) && !single::bring_up() {
+            if t.reopened() {
+                return;
+            }
+            if t.may_leave() {
+                // He may have asked for the window again already, and that's waiting behind this. So LEAVE is heard after it.
                 // SAFETY: `window` is the one Windows called this function for.
-                unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+                unsafe { PostMessageW(window, LEAVE, 0, 0) };
             }
         }),
+        LEAVE if with_value(Tray::may_leave).unwrap_or(false) => {
+            // SAFETY: the same window, and nothing of the tray is borrowed here.
+            unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+        }
         WM_WTSSESSION_CHANGE if w as u32 == WTS_SESSION_LOCK => with(|t| t.send(Job::Locked)),
         WM_WTSSESSION_CHANGE if w as u32 == WTS_SESSION_UNLOCK => with(|t| t.send(Job::Unlocked)),
         WM_POWERBROADCAST if w as u32 == PBT_APMRESUMEAUTOMATIC => with(|t| t.send(Job::PutBack)),
@@ -564,6 +810,13 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 t.wear_theme();
             }
         }),
+        WM_TIMER if w == START_AGAIN || w == READY_AGAIN => {
+            // SAFETY: this tray's own timer, and a message with no pointers to this same tray.
+            unsafe {
+                KillTimer(window, w);
+                PostMessageW(window, if w == START_AGAIN { WIN_START } else { WIN_START_READY }, 0, 0);
+            }
+        }
         WM_TIMER if w == TRY_AGAIN => with(Tray::add),
         WM_TIMER if w == KEYS_AGAIN => with(|t| t.helpers.borrow_mut().ask_for_shortcuts()),
         // Windows is shutting down, or he's signing out. It can end us as soon as this returns, so what's only in memory is
@@ -571,6 +824,12 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         WM_ENDSESSION => {
             if w != 0 {
                 with(|t| {
+                    let ending = t.dock.borrow_mut().take();
+                    if let Some(dock) = ending {
+                        if dock.trial == 0 { t.save_stop(false); }
+                        dock.sign_out();
+                        t.stop_dock();
+                    }
                     t.helpers.borrow_mut().stop();
                     t.engine.log().line("ok saved, because Windows is closing");
                 });
@@ -581,7 +840,14 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         // SAFETY: `window` is the one Windows called this function for, and it's ended here, on the thread that made it.
         WM_CLOSE => unsafe {
             with(|t| {
-                t.stop_dock();
+                t.cancel_retry();
+                if let Some(dock) = t.dock.borrow().as_ref() {
+                    if dock.trial == 0 { t.save_stop(false); }
+                    // Both processes watch the tray's handle. Leave them
+                    // alive to finish the return even if Explorer is busy.
+                    dock.return_now(t.window);
+                }
+                if let Ok(mut helpers) = t.helpers.try_borrow_mut() { helpers.release_win_v(); }
                 t.wheel_off();
                 t.tell(NIM_DELETE);
             });
@@ -595,9 +861,18 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         _ => {
             with(|t| {
                 if message == single::show_tab() {
-                    t.show(Some(w as i32)); // from the starter
+                    match w as i32 {
+                        // Only what the starter asked for. He may have asked for another page since.
+                        single::NO_LONGER if t.wanted.get() == Some(Some(1)) => t.wanted.set(None),
+                        single::NO_LONGER => {}
+                        tab => t.show(Some(tab)),
+                    }
                 }
                 if message != 0 && message == t.taskbar_created {
+                    if PRIVATE_BUILD && t.dock.borrow().is_none() { t.restore_then_resume(true); }
+                    else if PRIVATE_BUILD && t.switch.active.get() && t.dock.borrow().as_ref().is_some_and(|d| d.watcher_lost()) {
+                        t.recover_taskbar();
+                    }
                     t.wheel_off();
                     t.tries.set(0);
                     t.add();
@@ -610,8 +885,14 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
     0
 }
 
+/// How long after the panel has gone the click that closed it can still be heard.
+const SAME_CLICK: Duration = Duration::from_millis(150);
+/// The same with the pointer on the icon, where it was most likely the icon that was clicked. Explorer passes a click on late
+/// when the PC is busy.
+const SLOW_CLICK: Duration = Duration::from_secs(1);
+
 /// Whether the panel is on the screen now. One that's opening or closing isn't.
-fn panel_shows() -> bool {
+pub fn panel_shows() -> bool {
     // SAFETY: the name ends in zero, and Windows gives back a window or nothing. Nothing is asked of a window that isn't there.
     unsafe {
         let panel = FindWindowW(null(), wide("Rocker panel").as_ptr());
@@ -620,9 +901,9 @@ fn panel_shows() -> bool {
 }
 
 /// Whether this click on the icon is the one that closed the panel, by being a click on something else. `down` is when the
-/// button went down, and `left` is when the panel last closed that way. One can be told a moment before the other.
+/// button went down, and `left` is how late that can be for one that closed the panel.
 fn closed_it(down: Option<Instant>, left: Option<Instant>) -> bool {
-    down.is_some_and(|down| left.is_some_and(|left| left + Duration::from_millis(150) >= down))
+    down.is_some_and(|down| left.is_some_and(|left| left >= down))
 }
 
 // A partial notch belongs to the icon at the old position.
@@ -648,14 +929,119 @@ fn icon_size() -> i32 {
 }
 
 impl Tray {
+    fn taskbar_row(&self, quick: bool) -> usize {
+        let active = self.switch.active.get();
+        let dock = self.dock.try_borrow().ok();
+        let child = dock.as_deref().and_then(Option::as_ref);
+        if self.returning_dock.get().is_some() || self.recovering_dock.borrow().is_some()
+            || child.is_some_and(Dock::returning)
+            || (child.is_none() && !active && self.engine.home().join(dock_wire::MARKER).exists())
+        {
+            if self.switch.queued() || self.retry_armed.get()
+                || (self.resume_dock.get() && dock_session::wanted(self.engine.home())) {
+                return switch::RESUMING;
+            }
+            return if self.delayed_return.get() && active && child.is_some_and(|d| !d.stopped()) {
+                switch::DELAYED
+            } else { switch::RESTORE };
+        }
+        if active { return switch::ROCKER; }
+        if self.deferred_dock.get() { return switch::WAITING; }
+        if self.retry_armed.get() { return switch::RETRYING; }
+        if child.is_some() { return switch::STARTING; }
+        let notice = self.dock_notice.get();
+        if notice == switch::UPGRADE && !quick { return switch::WINDOWS; }
+        if notice == switch::MULTIPLE && dock_session::wanted(self.engine.home()) { return switch::PAUSED; }
+        notice
+    }
+
+    fn restore_then_resume(&self, retry_setting: bool) {
+        if self.dock.borrow().is_some() { return; }
+        let home = self.engine.home();
+        if home.join(dock_wire::MARKER).exists()
+            || (retry_setting && (home.join(dock_session::OWED).exists() || dock_session::orphaned(home))) {
+            return self.recover_taskbar();
+        }
+        if self.recovering_dock.borrow().is_some() || !self.resume_dock.replace(false) { return; }
+        if !dock_session::offered() { return; }
+        use dock_session::Resume;
+        match dock_session::resume(home) {
+            Ok(Resume::On) => {
+                self.manual_dock.set(false);
+                self.open_dock();
+            }
+            Ok(Resume::Off) => (),
+            Ok(Resume::Upgraded) => self.dock_notice.set(switch::UPGRADE),
+            Ok(Resume::Crashed) => self.dock_notice.set(switch::CRASHED),
+            Err(e) => self.engine.log().line(&format!("Couldn’t read Rocker’s taskbar choice: {e}")),
+        }
+    }
+
+    fn recover_taskbar(&self) {
+        let home = self.engine.home().to_owned();
+        if !home.join(dock_wire::MARKER).exists() && !home.join(dock_session::OWED).exists() && !dock_session::orphaned(&home) { return; }
+        if let Some(worker) = self.recovering_dock.borrow().as_ref() {
+            worker.unpark();
+            return;
+        }
+        let tray = self.window as isize;
+        let worker = thread::spawn(move || {
+            // A setting alone gets one attempt. Keep trying while the
+            // marker or the hidden, clipped shell still needs attention.
+            while !dock_session::restore(&home) && (home.join(dock_wire::MARKER).exists() || dock_session::orphaned(&home)) {
+                thread::park_timeout(Duration::from_secs(5));
+            }
+            unsafe { PostMessageW(tray as HWND, dock_wire::RESTORED, 0, 0); }
+        });
+        *self.recovering_dock.borrow_mut() = Some(worker.thread().clone());
+    }
+
+    fn cancel_retry(&self) {
+        self.resume_dock.set(false);
+        self.retry_armed.set(false);
+        unsafe { KillTimer(self.window, dock_wire::RETRY_TIMER); }
+    }
+
+    fn retry_later(&self, code: usize) {
+        let reason = match code {
+            switch::START => "Start didn’t answer",
+            switch::TIME => "Rocker’s taskbar took too long",
+            switch::WATCHER => "Explorer or the recovery watcher wasn’t ready",
+            _ => return,
+        };
+        if !dock_session::wanted(self.engine.home()) || self.retry_armed.get() { return; }
+        let n = self.retry_dock.get();
+        if n >= 3 {
+            self.dock_notice.set(code);
+            self.save_stop(true);
+            self.engine.log().line(&format!("{reason}. Windows keeps its taskbar after three retries."));
+            return;
+        }
+        if unsafe { SetTimer(self.window, dock_wire::RETRY_TIMER, 15000, None) } == 0 {
+            self.dock_notice.set(code);
+            self.save_stop(true);
+            self.engine.log().line("Couldn’t schedule a taskbar retry.");
+            return;
+        }
+        self.retry_dock.set(n + 1);
+        self.retry_armed.set(true);
+        self.engine.log().line(&format!("{reason}. Retrying in 15 seconds, attempt {} of 3.", n + 1));
+    }
+
     fn open_dock(&self) {
         if self.dock.borrow().is_some() { return; }
         let fake = desk_control::fake::folder().is_some();
         if fake && !dock_session::fixture() {
-            return;
+            return self.failed_dock(switch::FAILED);
+        }
+        if dock_session::multiple(self.engine.home()) {
+            self.dock_notice.set(switch::MULTIPLE);
+            self.engine.log().line(switch::notice(switch::MULTIPLE));
+            return self.failed_dock(switch::FAILED);
         }
         match Dock::start(self.window, self.engine.home(), fake) {
             Ok(dock) => {
+                unsafe { SetTimer(self.window, switch::TIMEOUT, 10000, None); }
                 *self.dock.borrow_mut() = Some(dock);
                 self.helpers.borrow_mut().set_dock(true);
                 if !fake && !self.dock_key.get() {
@@ -663,13 +1049,14 @@ impl Tray {
                     let registered = unsafe { RegisterHotKey(self.window, DOCK_KEY as i32, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'D' as u32) } != 0;
                     self.dock_key.set(registered);
                     if !registered {
-                        self.engine.log().line("Dock: Ctrl+Alt+D unavailable. Use the Rocker tray menu.");
+                        self.engine.log().line("Ctrl+Alt+D unavailable. Keeping Windows’ taskbar.");
+                        self.failed_dock(switch::SHORTCUT);
                     }
                 }
             }
             Err(error) => {
-                self.helpers.borrow_mut().set_dock(false);
-                self.engine.log().line(&format!("Couldn’t start the dock: {error}"));
+                self.failed_dock(if error.kind() == std::io::ErrorKind::NotFound { switch::MISSING } else { switch::FAILED });
+                self.engine.log().line(&format!("Couldn’t start Rocker’s taskbar: {error}"));
             }
         }
     }
@@ -681,47 +1068,157 @@ impl Tray {
     }
 
     fn stop_dock(&self) {
+        // First, because the rest waits for other programs, and until then the Windows key would open nothing.
+        self.helpers.borrow_mut().set_dock(false);
+        // Evaluate only when a session ends. No timer while stable.
+        if self.stable_dock.take().is_some_and(|at| at.elapsed() >= Duration::from_secs(600)) {
+            self.retry_dock.set(0);
+        }
+        self.deferred_dock.set(false);
+        self.returning_dock.set(None);
+        self.delayed_return.set(false);
         self.dock_presence.set(dock_wire::DOCK_VISIBLE);
         self.update_corner();
         let dock = self.dock.borrow_mut().take();
+        let independent = dock.as_ref().is_some_and(|d| d.returning() && !d.watcher_lost());
         if let Some(mut dock) = dock {
             dock.stop(self.dock_message, self.window);
         }
-        self.helpers.borrow_mut().set_dock(false);
+        let home = self.engine.home();
+        if !independent && (home.join(dock_wire::MARKER).exists() || dock_session::orphaned(home)) { self.recover_taskbar(); }
+        if self.dock_key.replace(false) { unsafe { UnregisterHotKey(self.window, DOCK_KEY as i32); } }
     }
 
     fn use_windows(&self) {
-        if let Err(error) = dock_session::set_enabled(self.engine.home(), false) {
-            self.engine.log().line(&format!("Couldn’t save the dock preference: {error}"));
+        self.request_dock(false, 0);
+    }
+
+    fn save_stop(&self, forget: bool) {
+        if let Err(error) = dock_session::ended(self.engine.home(), forget) {
+            if forget { self.dock_notice.set(switch::UNSAVED); }
+            self.engine.log().line(&format!("Couldn’t save Rocker’s taskbar setting: {error}"));
+        } else if forget && self.dock_notice.get() == switch::UNSAVED {
+            self.dock_notice.set(0);
+        }
+    }
+
+    fn return_delayed(&self) {
+        self.delayed_return.set(true);
+        let usable = self.switch.active.get() && self.dock.borrow().as_ref().is_some_and(|d| !d.stopped());
+        self.switch.finish(self.window, switch::RESTORE);
+        self.switch.active.set(usable);
+        if usable { self.notify_dock(dock_wire::SHOW_RETURN_ERROR); }
+        else if let Ok(mut h) = self.helpers.try_borrow_mut() { h.check_win_v(); }
+    }
+
+    fn failed_dock(&self, code: usize) {
+        let marker = self.engine.home().join(dock_wire::MARKER);
+        let trial = self.dock.borrow().as_ref().is_some_and(|d| d.trial != 0);
+        if code == switch::WINDOWS && !trial { self.save_stop(true); }
+
+        // Remember the requested outcome, not a latch. Every press can
+        // wake recovery again. Keep a usable dock until Windows is back.
+        if marker.exists() && self.dock.borrow().as_ref().is_some_and(|d| !d.stopped()) {
+            unsafe { KillTimer(self.window, switch::TIMEOUT); }
+            self.returning_dock.set(Some(code));
+            if self.dock.borrow().as_ref().is_some_and(|d| d.return_now(self.window)) { return; }
+            self.recover_taskbar();
+            self.return_delayed();
+            return;
+        }
+        if !trial && code != switch::WINDOWS {
+            let terminal = matches!(code, switch::MISSING | switch::SHORTCUT | switch::FAILED)
+                && self.dock_notice.get() != switch::MULTIPLE;
+            if !self.switch.waiting() && self.dock_notice.get() == 0 { self.dock_notice.set(code); }
+            self.save_stop(terminal);
         }
         self.stop_dock();
+        self.switch.finish(self.window, if marker.exists() { switch::RESTORE } else { code });
+        if self.switch.queued() {
+            if self.recovering_dock.borrow().is_none() && self.switch.take_on() { self.request_dock(true, 0); }
+        } else if !trial { self.retry_later(code); }
     }
 
     fn toggle_dock(&self) {
-        if !PRIVATE_BUILD { return; }
-        if self.dock.borrow().is_some() {
-            return self.use_windows();
-        }
-        match dock_session::set_enabled(self.engine.home(), true) {
-            Ok(()) => {
-                self.last_dock_failure.set(None);
-                self.open_dock();
-            }
-            Err(error) => self.engine.log().line(&format!("Couldn’t save the dock preference: {error}")),
-        }
+        let wanted = self.dock.borrow().is_none();
+        self.request_dock(wanted, 0);
     }
 
-    fn dock_exited(&self, pid: u32) {
-        let mut slot = self.dock.borrow_mut();
-        if slot.as_ref().is_none_or(|dock| dock.pid() != pid) { return; }
-        *slot = None;
+    fn request_dock(&self, wanted: bool, tid: u32) {
+        if !PRIVATE_BUILD { return; }
+        if wanted && !dock_session::offered() { return switch::reply(tid, switch::WINDOWS); }
+        self.cancel_retry();
+        self.dock_notice.set(0);
+        if !wanted {
+            // A newer Off cancels a queued On. Its callers also get the
+            // final Windows reply, regardless of which request came first.
+            self.switch.take_on();
+            self.switch.wait(tid);
+            return self.failed_dock(switch::WINDOWS);
+        }
+        self.retry_dock.set(0);
+        if self.returning_dock.get().is_some() || self.recovering_dock.borrow().is_some() {
+            // Finish the current return before starting another handover.
+            self.switch.queue_on(tid);
+            return;
+        }
+        if self.switch.active.get() { return switch::reply(tid, switch::ROCKER); }
+        if self.deferred_dock.get() { return switch::reply(tid, switch::WINDOWS); }
+        self.switch.wait(tid);
+        if self.dock.borrow().is_some() { return; }
+        self.last_dock_failure.set(None);
+        self.manual_dock.set(true);
+        self.open_dock();
+    }
+
+    fn dock_exited(&self, pid: u32, watcher: Option<u32>) {
+        let slot = self.dock.borrow();
+        let Some(dock) = slot.as_ref().filter(|d| d.pid() == pid) else { return };
+        if watcher.is_some() && !dock.watching() { return; }
+        // The two process waits can deliver their notices in either
+        // order. Preserve the watcher's crash decision in both cases.
+        let watcher = watcher.or_else(|| dock.watcher_status());
+        if watcher.is_none() && dock.watching() {
+            if !dock.returning() { return; }
+            drop(slot);
+            return self.failed_dock(self.returning_dock.get().unwrap_or(switch::WATCHER));
+        }
+        let stop = dock.trial != 0 || watcher.is_some_and(|code| code != dock_wire::RETRY);
         drop(slot);
-        self.dock_presence.set(dock_wire::DOCK_VISIBLE);
-        self.update_corner();
+        if watcher == Some(dock_wire::TRAY_HUNG) {
+            self.engine.log().line("The Rocker tray stopped answering. The watcher returned Windows’ taskbar.");
+        }
+        if watcher == Some(dock_wire::MULTIPLE) {
+            self.dock_notice.set(switch::MULTIPLE);
+            self.engine.log().line(switch::notice(switch::MULTIPLE));
+            return self.failed_dock(switch::FAILED);
+        }
+        if watcher == Some(dock_wire::RESHOW_LIMIT) {
+            self.dock_notice.set(switch::RESHOWN);
+            self.engine.log().line("Explorer kept showing its taskbar. Rocker gave it back.");
+            return self.failed_dock(switch::FAILED);
+        }
+        if let Some(code) = self.returning_dock.get() {
+            return self.failed_dock(code);
+        }
+        if watcher.is_some() && self.engine.home().join(dock_wire::MARKER).exists() {
+            return self.failed_dock(switch::WATCHER);
+        }
+        if watcher == Some(dock_wire::FULL_SCREEN) {
+            self.switch.active.set(false);
+            self.stop_dock();
+            return self.open_dock();
+        }
+        if stop { return self.failed_dock(switch::WATCHER); }
+        self.switch.active.set(false);
+        self.stop_dock();
         let now = Instant::now();
         let repeated = self.last_dock_failure.replace(Some(now)).is_some_and(|at| now.duration_since(at) <= Duration::from_secs(600));
-        if repeated {
-            return self.use_windows();
+        let loss = if repeated { Ok(true) } else { dock_session::lost(self.engine.home()) };
+        if !matches!(loss, Ok(false)) {
+            self.dock_notice.set(if loss.is_ok() { switch::CRASHED } else { switch::SAVE });
+            self.save_stop(true);
+            return self.failed_dock(switch::FAILED);
         }
         self.open_dock();
     }
@@ -729,20 +1226,65 @@ impl Tray {
     fn dock_action(&self, operation: usize, source: HWND) {
         if !self.dock.borrow_mut().as_mut().is_some_and(|dock| dock.heard(operation, source)) { return; }
         match operation {
-            dock_wire::START => self.helpers.borrow().start_menu(),
+            dock_wire::START => {
+                if !dock_session::start_ready() { return self.failed_dock(switch::START); }
+                self.helpers.borrow().start_menu();
+            }
+            dock_wire::RUNNING_NOW => self.tool(Tool::Pc as usize),
             dock_wire::MIC => self.tool(Tool::Mic as usize),
-            dock_wire::VOLUME => self.tool(Tool::Volume as usize),
-            dock_wire::USE_WINDOWS => self.use_windows(),
+            dock_wire::VOLUME => {
+                let (x, y) = desk_mic::screens::Handle::DOCK;
+                self.clicked(x, y);
+            }
+            dock_wire::SOUND_DOWN => self.down.set(Some(Instant::now())),
+            dock_wire::LOUDER => self.volume(UP),
+            dock_wire::QUIETER => self.volume(DOWN),
+            dock_wire::USE_WINDOWS => {
+                // A menu press can report a write failure in place.
+                // The emergency hotkey must work even on a full disk.
+                if self.dock.borrow().as_ref().is_some_and(|d| d.trial == 0)
+                    && dock_session::ended(self.engine.home(), true).is_err()
+                {
+                    self.notify_dock(dock_wire::SHOW_SAVE_ERROR);
+                    return;
+                }
+                self.use_windows();
+            }
             dock_wire::ALWAYS_ON | dock_wire::ALWAYS_OFF => {
                 let always = operation == dock_wire::ALWAYS_ON;
                 match dock_session::set_always(self.engine.home(), always) {
                     Ok(()) => self.notify_dock(if always { dock_wire::APPLY_ALWAYS_ON } else { dock_wire::APPLY_ALWAYS_OFF }),
-                    Err(error) => self.engine.log().line(&format!("Couldn’t save Always show the dock: {error}")),
+                    Err(error) => {
+                        self.engine.log().line(&format!("Couldn’t save taskbar visibility: {error}"));
+                        self.notify_dock(dock_wire::SHOW_VISIBILITY_ERROR);
+                    }
                 }
             }
+            dock_wire::DEFER => {
+                // Wait for a foreground or app-bar change. A trial must
+                // never take over later, after its operator has left.
+                if self.dock.borrow().as_ref().is_some_and(|d| d.trial != 0) {
+                    return self.failed_dock(switch::FAILED);
+                }
+                self.deferred_dock.set(true);
+                self.switch.finish(self.window, switch::WINDOWS);
+            }
             dock_wire::FRAME => {
+                if self.deferred_dock.replace(false) {
+                    unsafe { SetTimer(self.window, switch::TIMEOUT, 10000, None); }
+                }
+                if let Ok(mut h) = self.helpers.try_borrow_mut() { h.dock_drawn(); }
                 self.notify_dock(dock_wire::THEME);
                 for which in [1, 2] { self.dock_status(which); }
+                if !self.helpers.borrow().can_search() || !dock_session::start_ready() {
+                    self.engine.log().line("Start didn’t respond. Keeping Windows’ taskbar.");
+                    return self.failed_dock(switch::START);
+                }
+                let result = self.dock.borrow_mut().as_mut().map(|d| d.guard(self.window, self.engine.home()));
+                if let Some(Err(error)) = result {
+                    self.engine.log().line(&format!("Taskbar watcher unavailable: {error}"));
+                    self.failed_dock(switch::WATCHER);
+                }
             }
             dock_wire::DOCK_VISIBLE | dock_wire::DOCK_HIDDEN | dock_wire::DOCK_FULLSCREEN => {
                 if self.dock_presence.replace(operation) != operation { self.update_corner(); }
@@ -782,6 +1324,12 @@ impl Tray {
         if !PRIVATE_BUILD { return; }
         self.asked.fetch_add(1, Ordering::Relaxed);
         let _ = self.jobs.send(job);
+    }
+
+    fn listening(&self) {
+        if PRIVATE_BUILD {
+            let _ = self.jobs.send(Job::Listening);
+        }
     }
 
     /// Every window in this program, and the icon.
@@ -833,6 +1381,12 @@ impl Tray {
         if unsafe { Shell_NotifyIconGetRect(&which, &mut place) } == 0 && listen(self.window, true) {
             self.wheel.set(Some(place));
         }
+    }
+
+    fn pointer_on_icon(&self) -> bool {
+        let mut at = POINT::default();
+        // SAFETY: Windows writes one POINT, and only reads the RECT.
+        self.wheel.get().is_some_and(|place| unsafe { GetCursorPos(&mut at) != 0 && PtInRect(&place, at) != 0 })
     }
 
     fn wheel_off(&self) {
@@ -910,6 +1464,8 @@ impl Tray {
             self.show(Some(2));
         } else if is(Tool::Search) && helpers.can_search() {
             helpers.start_menu();
+        } else if is(Tool::Search) {
+            self.show(Some(SEARCH_TAB));
         } else if is(Tool::Clipboard) && helpers.has(helpers::CLIPS) {
             helpers.pressed(helpers::CLIPS);
         } else if is(Tool::Mic) && helpers.has_mic() {
@@ -925,38 +1481,54 @@ impl Tray {
         }
     }
 
-    /// Have the window show this tab as soon as there is one.
-    fn show_tab_when_open(tab: i32) {
-        thread::spawn(move || {
-            for _ in 0..100 {
-                if single::window_open() {
-                    return single::ask_for_tab(tab);
-                }
-                sleep(Duration::from_millis(50));
-            }
-        });
+    /// Whether the last window has closed and he doesn't want the icon to stay without one.
+    fn may_leave(&self) -> bool {
+        !self.window_runs() && self.engine.settings().is_ok_and(|s| !s.stay) && !single::window_open()
+            && !(PRIVATE_BUILD && (self.dock.borrow().is_some() || self.switch.active.get()
+                || self.resume_dock.get() || self.retry_armed.get() || self.recovering_dock.borrow().is_some()
+                || dock_session::wanted(self.engine.home())))
+    }
+
+    /// The window's process is running, whether it's opening, open, or closing.
+    fn window_runs(&self) -> bool {
+        self.open.borrow_mut().as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    /// The window is up. What was asked for while it was opening is done now, and only the last of it.
+    fn window_shown(&self) {
+        self.shown.set(true);
+        if let Some(tab) = self.wanted.take() {
+            single::bring_up();
+            tab.into_iter().for_each(single::ask_for_tab);
+        }
+    }
+
+    /// The window has closed. True when it was asked for again while it was closing, and it's opening now. What was asked for
+    /// before it was ever on the screen went with that opening, or a window that can't open would be started forever.
+    fn reopened(&self) -> bool {
+        if self.window_runs() {
+            return true; // that was the one before it
+        }
+        let wanted = self.wanted.take().filter(|_| self.shown.get());
+        wanted.into_iter().for_each(|tab| self.show(tab));
+        wanted.is_some()
     }
 
     fn show(&self, tab: Option<i32>) {
         if single::bring_up() {
+            self.wanted.set(None);
             tab.into_iter().for_each(single::ask_for_tab);
             return;
         }
-        let mut open = self.open.borrow_mut();
-        // A double click asks twice, before the first has had time to open anything.
-        if let Some((child, since)) = &mut *open
-            && since.elapsed() < Duration::from_secs(3)
-            && matches!(child.try_wait(), Ok(None))
-        {
-            // Ctrl+Shift+Esc in that moment still means This PC, so tell the window as soon as there is one.
-            tab.into_iter().for_each(Self::show_tab_when_open);
+        // It's opening or closing. SHOWN or CLOSED comes next, and the last thing he asked for is what he gets.
+        if self.window_runs() {
+            self.wanted.set(Some(tab));
             return;
         }
-        // This PC and Jobs can be picked before the first picture.
+        // This PC and Jobs can be picked before the first picture. Another page is asked for once the window is up.
         let page = match tab { Some(1) => Some("pc"), Some(JOBS_TAB) => Some("jobs"), _ => None };
-        if page.is_none() {
-            tab.into_iter().for_each(Self::show_tab_when_open);
-        }
+        self.shown.set(false);
+        self.wanted.set(tab.filter(|_| page.is_none()).map(Some));
         match std::env::current_exe().and_then(|exe| Command::new(exe).arg("--window").args(page).spawn()) {
             Ok(child) => {
                 // SAFETY: a plain number goes in.
@@ -970,7 +1542,7 @@ impl Tray {
                     CloseHandle(process as HANDLE);
                     PostMessageW(tray as HWND, CLOSED, 0, 0);
                 });
-                *open = Some((child, Instant::now()));
+                self.open.replace(Some(child));
             }
             Err(e) => self.engine.log().line(&format!("FAILED to open the window: {e}")),
         }
@@ -979,7 +1551,30 @@ impl Tray {
     /// Either button came up on the icon, or it was chosen from the keyboard. Clicking the icon while the panel is open closes
     /// it, as clicking anything else does, and that click mustn't open it again, however long the button was held.
     fn clicked(&self, x: i32, y: i32) {
-        if !closed_it(self.down.take(), self.left.take()) && !panel_shows() {
+        let down = self.down.take();
+        if panel_shows() {
+            // Dock buttons don't activate their window, so the panel
+            // won't necessarily lose focus as it does on a tray click.
+            if (x, y) == desk_mic::screens::Handle::DOCK {
+                let panel = unsafe { FindWindowW(null(), wide("Rocker panel").as_ptr()) };
+                if !panel.is_null() && self.panel_child.borrow().as_ref().is_some_and(|p| p.id() == owner(panel)) {
+                    unsafe { PostMessageW(panel, WM_CLOSE, 0, 0); }
+                }
+            }
+            self.heard.set(down.map(|_| Instant::now()));
+            return;
+        }
+        // The panel says LEFT and then hides, so once it's hidden, LEFT is heard or waiting. On a busy PC it can be waiting
+        // behind this click, and a message sent now comes after it.
+        self.click.set(Some((down, x, y)));
+        // SAFETY: the window is this tray's own, and only a number is sent.
+        unsafe { PostMessageW(self.window, CLICKED, 0, 0) };
+    }
+
+    fn open_if_shut(&self) {
+        // Two quick clicks are one.
+        let Some((down, x, y)) = self.click.take() else { return };
+        if !closed_it(down, self.left.take()) && !panel_shows() {
             self.panel(x, y);
         }
     }
@@ -992,6 +1587,7 @@ impl Tray {
             Ok(child) => {
                 // SAFETY: a plain number goes in.
                 unsafe { AllowSetForegroundWindow(child.id()) };
+                self.panel_child.replace(Some(child));
             }
             Err(e) => self.engine.log().line(&format!("FAILED to open the panel: {e}")),
         }
@@ -999,17 +1595,16 @@ impl Tray {
 
     /// The icon is gone. Close the window too, and let what was asked for finish.
     fn finish(&self) {
-        if let Some((child, _)) = &mut *self.open.borrow_mut() {
+        single::ask_to_close();
+        if let Some(child) = &*self.open.borrow() {
             // It may only just be opening, so ask until it has ended.
             for _ in 0..100 {
-                single::ask_to_close();
                 // SAFETY: the handle is the child's own, and the child is still held here.
                 if unsafe { WaitForSingleObject(child.as_raw_handle(), 100) } != WAIT_TIMEOUT {
                     break;
                 }
+                single::ask_to_close();
             }
-        } else {
-            single::ask_to_close();
         }
         self.send(Job::Stop);
         self.engine.log().line("ok quit");
@@ -1034,11 +1629,14 @@ mod wheel_tests {
     #[test]
     fn only_the_click_that_closed_the_panel_leaves_it_closed() {
         let (then, after) = (Instant::now(), |t: Instant, ms| t + Duration::from_millis(ms));
-        assert!(closed_it(Some(then), Some(after(then, 5))), "the click closed it");
-        assert!(closed_it(Some(after(then, 5)), Some(then)), "and it was told first");
-        assert!(!closed_it(Some(after(then, 400)), Some(then)), "something else closed it, before");
+        let (elsewhere, on_icon) = (Some(then + SAME_CLICK), Some(then + SLOW_CLICK));
+        assert!(closed_it(Some(then), Some(after(then, 5) + SAME_CLICK)), "the click closed it");
+        assert!(closed_it(Some(after(then, 5)), elsewhere), "and it was told first");
+        assert!(!closed_it(Some(after(then, 400)), elsewhere), "something else closed it, before");
+        assert!(closed_it(Some(after(then, 400)), on_icon), "Explorer was slow to pass it on");
+        assert!(!closed_it(Some(after(then, 1100)), on_icon), "a new click opens it");
         assert!(!closed_it(Some(then), None), "Esc closed it, or nothing did");
-        assert!(!closed_it(None, Some(then)), "the keyboard always opens it");
+        assert!(!closed_it(None, on_icon), "the keyboard always opens it");
     }
 
     #[test]

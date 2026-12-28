@@ -56,19 +56,43 @@ fn place(screen: Screen, size: [u32; 2]) -> [i32; 2] {
 /// Show it over whatever is in front, in place of the one that's up. Comes straight back.
 pub fn show(sign: Sign, log: impl Fn(&str) + Send + 'static) {
     let long = if sign.alarm { LONG } else { SHORT };
+    put_up(long, move |screen| make(&sign, screen), log);
+}
+
+/// Where the sound goes now, or why it didn't switch, in the same place.
+pub fn show_output(done: Result<String, String>, log: impl Fn(&str) + Send + 'static) {
+    put_up(SHORT, move |screen| make_output(&done, screen), log);
+}
+
+pub fn make_output(done: &Result<String, String>, screen: Screen) -> Result<(SignWindow, [i32; 2], [u32; 2]), slint::PlatformError> {
+    let win = SignWindow::new()?;
+    rocker_theme::wear!(win, T);
+    desk_search::stage::follow_theme(&win);
+    win.global::<T>().set_rem(Shape::new(screen, 40.0, 10.0).rem);
+    win.set_output(true);
+    let (Ok(says) | Err(says)) = done;
+    win.set_head(says.as_str().into());
+    win.set_sub(if done.is_ok() { "Sound plays here now" } else { "" }.into());
+    let size = [win.get_wide(), win.get_tall()].map(|v| (v * screen.scale).ceil() as u32);
+    Ok((win, place(screen, size), size))
+}
+
+type Made = Result<(SignWindow, [i32; 2], [u32; 2]), slint::PlatformError>;
+
+fn put_up(long: Duration, make: impl FnOnce(Screen) -> Made + Send + 'static, log: impl Fn(&str) + Send + 'static) {
     let job = move || {
         let screen = Screen::of(unsafe { GetForegroundWindow() });
         // Before it's made, because that's when it's settled that it leaves the keyboard alone. How wide it is depends on its
         // words, which are only measured after, so the real place comes then.
         stage::place_next_quietly(place(screen, [1, 1]), [1, 1]);
-        let shown = make(&sign, screen).and_then(|(win, [x, y], [w, h])| {
+        let shown = make(screen).and_then(|(win, [x, y], [w, h])| {
             win.window().set_position(slint::PhysicalPosition::new(x, y));
             win.window().set_size(slint::PhysicalSize::new(w, h));
             win.show().map(|_| win)
         });
         let win = match shown {
             Ok(win) => win,
-            Err(e) => return log(&format!("FAILED the microphone's sign: {e}")),
+            Err(e) => return log(&format!("FAILED the sign: {e}")),
         };
         stage::never_in_front(&win);
         out_of_the_way(&win);

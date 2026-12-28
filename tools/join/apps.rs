@@ -54,7 +54,8 @@ struct State {
     switched: Option<(String, bool)>,
     going: Vec<String>,
     /// The one he's being asked about.
-    sure: Option<String>,
+    /// Its ID, name, and uninstaller, as they were when he was asked.
+    sure: Option<(String, String, Remove)>,
 }
 
 struct Sort {
@@ -205,8 +206,9 @@ impl AppList {
         self.fresh();
     }
 
-    /// From the top.
+    /// From the top, with nothing chosen: the old choice may not be on the first page.
     fn fresh(&self) {
+        self.s.borrow_mut().chosen.clear();
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Apps>().set_first(0);
         }
@@ -300,11 +302,13 @@ impl AppList {
     fn details(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let (apps, mut s) = (ui.global::<Apps>(), self.s.borrow_mut());
-        if s.sure.as_ref().is_some_and(|id| *id != s.chosen) {
-            s.sure = None;
-        }
         apps.set_chosen(s.chosen.as_str().into());
         let rows = apps.get_rows();
+        let same = s.sure.as_ref().is_some_and(|(id, name, remove)| *id == s.chosen && s.page.as_ref()
+            .and_then(|p| p.apps.iter().find(|a| a.id == *id)).is_some_and(|a| a.name == *name && a.remove.as_ref() == Some(remove)));
+        if !same {
+            s.sure = None;
+        }
         let one = (0..rows.row_count()).filter_map(|i| rows.row_data(i)).find(|r| r.id == s.chosen.as_str());
         let app = s.page.as_ref().and_then(|p| p.apps.iter().chain(&p.others).find(|a| a.id == s.chosen));
         let (Some(one), Some(app)) = (one, app) else {
@@ -330,18 +334,19 @@ impl AppList {
     fn uninstall(&self) {
         let Some(app) = self.app() else { return };
         self.say("", false);
-        if app.remove.as_ref().is_some_and(Remove::asks) {
-            (self.ask)(Ask::Uninstall(app.id));
+        let Some(remove) = app.remove else { return };
+        if remove.asks() {
+            (self.ask)(Ask::Uninstall { id: app.id, name: app.name, remove });
         } else {
-            self.s.borrow_mut().sure = Some(app.id);
+            self.s.borrow_mut().sure = Some((app.id, app.name, remove));
             self.details();
         }
     }
 
     fn go_ahead(&self) {
         let sure = self.s.borrow_mut().sure.take();
-        if let Some(id) = sure {
-            (self.ask)(Ask::Uninstall(id));
+        if let Some((id, name, remove)) = sure {
+            (self.ask)(Ask::Uninstall { id, name, remove });
         }
         self.details();
     }
@@ -459,8 +464,8 @@ fn facts(a: &App, row: &InstalledRow, noting: bool) -> Vec<AppFact> {
         Opened::Now => "It's running now.",
         Opened::Noted(_) => "From Windows, which only notes apps opened from the Start menu, the taskbar, or a folder.",
         Opened::Seen(_) => "From Rocker, which notes what's running.",
-        Opened::Unknown if noting => "Windows only notes apps opened from the Start menu, the taskbar, or a folder. Rocker keeps its own note too, and hasn't seen this one running.",
-        Opened::Unknown => "Windows only notes apps opened from the Start menu, the taskbar, or a folder. Rocker starts its own note once you turn this page on.",
+        Opened::Unknown if noting => "Windows hasn’t recorded a launch from Start, the taskbar, or a folder. Rocker hasn’t seen this app running either.",
+        Opened::Unknown => "Windows hasn’t recorded a launch from Start, the taskbar, or a folder. Rocker starts checking when you turn on Installed apps.",
     };
     let size = match (a.bytes, a.counted) {
         (Some(_), false) => format!("{}, as the app reported it", row.size).into(),

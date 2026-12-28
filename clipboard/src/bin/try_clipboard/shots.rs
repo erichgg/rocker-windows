@@ -80,7 +80,7 @@ fn set(state: &str, s: &Shown) {
         "tall" => pick("300 by 4000"),
         "tiny" => pick("16 by 16"),
         "many" => s.ui(|ui| ui.step(3, true)),
-        "trouble" => s.ui(|ui| ui.say("Windows won't let Rocker type into a program running as administrator. It's on the clipboard, so press Ctrl V there.".into())),
+        "trouble" => s.ui(|ui| ui.say("Windows won’t let Rocker paste into an app running as administrator. Your copy is on the clipboard. Press Ctrl+V there.".into())),
         "full" => s.ui(|ui| ui.win.set_foot("The disk is full, so 3 copies are only in memory until there's room.".into())),
         _ => {}
     }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::guard::{Guard, NAME, Place, Result, Transfer, What, Wires};
-use crate::job::Pc;
+use crate::job::{OpenError, Pc};
 
 pub struct Chip {
     pub address: u8,
@@ -15,6 +15,7 @@ pub struct Chip {
     pub registers: BTreeMap<u16, u8>,
     point: u16,
     picked: bool,
+    pub ready: Option<Instant>,
 }
 
 pub struct World {
@@ -32,6 +33,11 @@ pub struct World {
     pub open: u32,
     /// Break the wires after this many messages.
     pub fails_after: Option<usize>,
+    /// The chip moves, but the controller reports a timeout.
+    pub lose_move_reply: Option<u8>,
+    pub now: Instant,
+    pub settle: Duration,
+    pub busy: u32,
     pub slow: bool,
 }
 
@@ -44,11 +50,14 @@ impl Fake {
         let chip = |(i, address): (usize, u8)| {
             let mut registers: BTreeMap<u16, u8> = NAME.iter().enumerate().map(|(i, b)| (0x1000 + i as u16, *b)).collect();
             registers.extend([(0x8020, 0), (0x8021, 5)]);
-            Chip { address, slot: [1, 3][i], registers, point: 0, picked: false }
+            Chip { address, slot: [1, 3][i], registers, point: 0, picked: false, ready: None }
         };
         let chips = addresses.into_iter().enumerate().map(chip).collect();
         let (controller, protected) = (0x7A23_8086, true);
-        Fake(Rc::new(RefCell::new(World { chips, controller, protected, game: None, stranger: None, sent: vec![], raw: vec![], opened: 0, open: 0, fails_after: None, slow: false })))
+        Fake(Rc::new(RefCell::new(World {
+            chips, controller, protected, game: None, stranger: None, sent: vec![], raw: vec![], opened: 0, open: 0,
+            fails_after: None, lose_move_reply: None, slow: false, now: Instant::now(), settle: Duration::ZERO, busy: 0,
+        })))
     }
 
     pub fn guard(&self) -> Guard<Fake> {
@@ -76,6 +85,9 @@ impl Fake {
 }
 
 impl Wires for Fake {
+    fn now(&self) -> Instant { self.0.borrow().now }
+    fn wait(&mut self, time: Duration) { self.0.borrow_mut().now += time; }
+
     fn controller(&mut self) -> Result<u32> {
         Ok(self.0.borrow().controller)
     }
@@ -107,8 +119,9 @@ impl Wires for Fake {
         }
         let stranger = w.stranger == Some(at);
         let mut answer = stranger.then_some(0x55);
-        for chip in w.chips.iter_mut().filter(|c| c.address == at) {
-            answer = Some(match what {
+        let (now, settle) = (w.now, w.settle);
+        for chip in w.chips.iter_mut().filter(|c| c.address == at && c.ready.is_none_or(|t| t <= now)) {
+            let byte = match what {
                 What::Listen => 0,
                 What::Read(0x81) => chip.registers.get(&chip.point).copied().unwrap_or(0),
                 What::Read(c) => c.wrapping_sub(0xA0),
@@ -119,7 +132,10 @@ impl Wires for Fake {
                 What::Write(b) => {
                     match chip.point {
                         0x80F8 => chip.picked = b == chip.slot,
-                        0x80F9 if chip.picked => chip.address = b >> 1,
+                        0x80F9 if chip.picked => {
+                            chip.address = b >> 1;
+                            chip.ready = Some(now + settle);
+                        }
                         r => drop(chip.registers.insert(r, b)),
                     }
                     0
@@ -128,7 +144,15 @@ impl Wires for Fake {
                     chip.registers.extend((chip.point..).zip(three));
                     0
                 }
-            });
+            };
+            // A low bit wins when two chips answer at the shared address.
+            answer = Some(answer.unwrap_or(0xff) & byte);
+        }
+        if let Some(to) = w.lose_move_reply
+            && at == 0x77 && what == What::Write(to << 1)
+        {
+            w.lose_move_reply = None;
+            return Err("lost the reply to the move".into());
         }
         Ok(answer)
     }
@@ -138,6 +162,9 @@ impl Wires for Fake {
 pub struct Opened(Fake);
 
 impl Wires for Opened {
+    fn now(&self) -> Instant { self.0.now() }
+    fn wait(&mut self, time: Duration) { self.0.wait(time); }
+
     fn controller(&mut self) -> Result<u32> {
         self.0.controller()
     }
@@ -162,8 +189,12 @@ impl Pc for Fake {
         self.0.borrow().game.clone()
     }
 
-    fn open(&mut self) -> Result<Opened> {
+    fn open(&mut self) -> std::result::Result<Opened, OpenError> {
         let mut w = self.0.borrow_mut();
+        if w.busy > 0 {
+            w.busy -= 1;
+            return Err(OpenError::Busy("another hardware tool is busy".into()));
+        }
         (w.opened, w.open) = (w.opened + 1, w.open + 1);
         Ok(Opened(self.clone()))
     }

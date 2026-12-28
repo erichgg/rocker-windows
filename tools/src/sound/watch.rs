@@ -7,7 +7,7 @@ use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolumeCallback, IAud
 use windows::Win32::Media::Audio::*;
 use windows::core::{BOOL, GUID, PCWSTR, Ref, Result, implement};
 
-use super::{Msg, OURS};
+use super::Msg;
 
 fn tell(to: &Sender<Msg>, what: Msg) -> Result<()> {
     let _ = to.send(what);
@@ -38,11 +38,11 @@ impl IMMNotificationClient_Impl for Outputs_Impl {
 
 /// The volume of a whole output.
 #[implement(IAudioEndpointVolumeCallback)]
-pub(crate) struct Level(pub(crate) Sender<Msg>);
+pub(crate) struct Level(pub(crate) Sender<Msg>, pub(crate) GUID);
 
 impl IAudioEndpointVolumeCallback_Impl for Level_Impl {
     fn OnNotify(&self, about: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        if unsafe { about.as_ref() }.is_some_and(|a| a.guidEventContext == OURS) { Ok(()) } else { tell(&self.0, Msg::Levels) }
+        if unsafe { about.as_ref() }.is_some_and(|a| a.guidEventContext == self.1) { Ok(()) } else { tell(&self.0, Msg::Levels) }
     }
 }
 
@@ -58,7 +58,7 @@ impl IAudioSessionNotification_Impl for Sessions_Impl {
 
 /// One stream of an app's sound.
 #[implement(IAudioSessionEvents)]
-pub(crate) struct Stream(pub(crate) Sender<Msg>);
+pub(crate) struct Stream(pub(crate) Sender<Msg>, pub(crate) GUID);
 
 impl IAudioSessionEvents_Impl for Stream_Impl {
     fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
@@ -68,7 +68,7 @@ impl IAudioSessionEvents_Impl for Stream_Impl {
         Ok(())
     }
     fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, from: *const GUID) -> Result<()> {
-        if unsafe { from.as_ref() } == Some(&OURS) { Ok(()) } else { tell(&self.0, Msg::Levels) }
+        if unsafe { from.as_ref() } == Some(&self.1) { Ok(()) } else { tell(&self.0, Msg::Levels) }
     }
     fn OnChannelVolumeChanged(&self, _: u32, _: *const f32, _: u32, _: *const GUID) -> Result<()> {
         Ok(())

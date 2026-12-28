@@ -21,6 +21,9 @@ use windows::Win32::System::Memory::{HEAP_INFORMATION_CLASS, HeapSetInformation}
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Leave time to see a new action before a second press can take it.
+pub const SECOND_PRESS: Duration = Duration::from_millis(700);
+
 /// Started or not, and why not.
 static STAGE: OnceLock<Mutex<Option<Result<(), String>>>> = OnceLock::new();
 

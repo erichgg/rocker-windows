@@ -78,6 +78,7 @@ pub struct Stand {
     pub did: Mutex<Vec<Deed>>,
     pub apps: Mutex<Vec<App>>,
     pub open: Mutex<HashMap<String, isize>>,
+    pub titles: Mutex<Vec<(isize, String)>>,
     /// What Windows says instead of doing it.
     pub refuse: Mutex<Option<String>>,
 }
@@ -98,7 +99,7 @@ impl Doer for Stand {
     }
 
     fn still_open(&self, window: isize) -> bool {
-        self.open.lock().unwrap().values().any(|w| *w == window)
+        self.open.lock().unwrap().values().any(|w| *w == window) || self.titles.lock().unwrap().iter().any(|(id, _)| *id == window)
     }
 
     fn apps(&self) -> Result<Vec<App>, String> {
@@ -107,6 +108,11 @@ impl Doer for Stand {
 
     fn open_now(&self, _: &[App]) -> HashMap<String, isize> {
         self.open.lock().unwrap().clone()
+    }
+
+    fn open_windows(&self, apps: &[App]) -> desk_search::act::Windows {
+        let apps = self.open_now(apps).into_iter().map(|(id, hwnd)| (id, (hwnd, 1))).collect();
+        desk_search::act::Windows { apps, titles: self.titles.lock().unwrap().clone() }
     }
 
     fn icon(&self, app: &str, px: u32) -> Option<Picture> {
@@ -193,7 +199,7 @@ impl World {
         let home = std::env::temp_dir().join(format!("desk-search-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
         fs::create_dir_all(home.join("data")).unwrap();
         let open = APPS.iter().enumerate().filter(|(_, a)| a.1).map(|(i, a)| (id(a.0), 100 + i as isize)).collect();
-        let doer = Stand { did: Mutex::default(), apps: Mutex::new(apps()), open: Mutex::new(open), refuse: Mutex::default() };
+        let doer = Stand { did: Mutex::default(), apps: Mutex::new(apps()), open: Mutex::new(open), titles: Mutex::default(), refuse: Mutex::default() };
         let world = World { home, host: Arc::default(), doer: Arc::new(doer) };
         for empty in ["Reading Room", "Videos", "Music"] {
             fs::create_dir_all(world.home.join(empty)).unwrap();

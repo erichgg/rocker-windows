@@ -60,7 +60,7 @@ fn made(muted: bool, apps: &[(&str, State)]) -> Now {
 fn signs() -> Vec<(&'static str, Sign)> {
     let brain = || {
         let mut b = Brain::default();
-        (b.keys, b.talk_key) = ("Ctrl Alt M".into(), "Mouse back".into());
+        (b.keys, b.talk_key) = ("Ctrl+Alt+M".into(), "Mouse back".into());
         b
     };
     let first = |all: Vec<Do>| all.into_iter().find_map(|d| if let Do::Sign(s) = d { Some(s) } else { None }).expect("a sign");
@@ -156,7 +156,7 @@ fn shots(folder: &Path) {
             let (size_is, px) = draw(at);
             save(folder, &format!("{name}-{}-{}", size[0], (scale * 100.0) as u32), size_is, px);
         }
-        for (name, what, now, trouble) in [("pick-shortcut", What::Shortcut, "Ctrl Alt M", ""), ("pick-talk", What::TalkKey, "Mouse back", ""), ("pick-no", What::Shortcut, "Ctrl Alt M", "Ctrl+C would stop working in every other program. Add Ctrl and Alt")] {
+        for (name, what, now, trouble) in [("pick-shortcut", What::Shortcut, "Ctrl+Alt+M", ""), ("pick-talk", What::TalkKey, "Mouse back", ""), ("pick-no", What::Shortcut, "Ctrl+Alt+M", "Ctrl+C would stop working in every other program. Add Ctrl and Alt")] {
             let win = pick::make(what, now, screen, |_, s| at = s).expect("the window");
             win.set_trouble(trouble.into());
             win.show().expect("shown");
@@ -285,7 +285,7 @@ fn walk(said: &Path, only_first: bool) -> u8 {
     let extras = Extras::start(Arc::new(move |l: &str| *to.lock().unwrap() += &format!("{l}\n")), &home, move |on| tell.send(on).unwrap_or(())).expect("started");
     extras.changed(&made(false, &[("Discord", State::Listening)]));
     let ready = until(Duration::from_secs(2), || !extras.keys().is_empty());
-    check("the shortcut is ours", ready.is_some() && extras.keys() == "Ctrl Alt Shift F24", extras.keys());
+    check("the shortcut is ours", ready.is_some() && extras.keys() == "Ctrl+Alt+Shift+F24", extras.keys());
     check("nothing opens a window before it's pressed", find(SIGN).is_none(), format!("{:.1} MB for the thread", memory() - empty));
 
     let mut times = vec![];

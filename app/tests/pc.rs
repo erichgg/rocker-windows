@@ -283,12 +283,12 @@ fn closing_is_the_same_as_its_own_x() {
     let hidden = Hidden::new(&practice);
     // On a desktop of its own Windows adds one of its windows to the program's, so there can be two.
     let k = hidden.start(&practice, "window");
-    assert!(until(|| act::close(&[k]).ok().filter(|n| *n > 0)).is_some());
+    assert!(until(|| act::close(&[k]).ok().flatten().filter(|n| *n > 0)).is_some());
     assert!(until(|| act::still_running(&[k]).unwrap().is_empty().then_some(())).is_some(), "it should have closed");
 
     // One that asks to save stays, and can be ended after.
     let k = hidden.start(&practice, "asks");
-    assert!(until(|| act::close(&[k]).ok().filter(|n| *n > 0)).is_some());
+    assert!(until(|| act::close(&[k]).ok().flatten().filter(|n| *n > 0)).is_some());
     sleep(Duration::from_millis(500));
     assert_eq!(act::still_running(&[k]).unwrap(), [k]);
     let own = itself(k);
@@ -297,7 +297,7 @@ fn closing_is_the_same_as_its_own_x() {
 
     // One with no window says so.
     let mut no_window = practice.start("sleeper");
-    assert_eq!(act::close(&[key(no_window.id())]).unwrap(), 0);
+    assert_eq!(act::close(&[key(no_window.id())]).unwrap(), Some(0));
     no_window.kill().unwrap();
     no_window.wait().unwrap();
 }

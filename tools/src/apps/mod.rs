@@ -81,7 +81,7 @@ pub enum News {
 
 pub enum Ask {
     Starts { id: String, on: bool },
-    Uninstall(String),
+    Uninstall { id: String, name: String, remove: list::Remove },
     /// Look again. For when he comes back to the window, because the Store doesn't say when an app went.
     Again,
 }
@@ -220,7 +220,7 @@ impl Work {
                 }
                 *again = true;
             }
-            Msg::Do(Ask::Uninstall(id)) => self.uninstall(id),
+            Msg::Do(Ask::Uninstall { id, name, remove }) => self.uninstall(id, name, remove),
             Msg::Ended(id) => {
                 // It's looked for again first: if the app went, that's what he hears.
                 self.look(false);
@@ -344,8 +344,12 @@ impl Work {
         Ok(())
     }
 
-    fn uninstall(&mut self, id: String) {
-        let Some((name, remove)) = self.app(&id).and_then(|a| Some((a.name.clone(), a.remove.clone()?))) else { return };
+    fn uninstall(&mut self, id: String, name: String, remove: list::Remove) {
+        // An installer can put another app under the same ID while he's being asked.
+        if !self.app(&id).is_some_and(|a| a.name == name && a.remove.as_ref() == Some(&remove)) {
+            (self.news)(News::Wrong(format!("{name} changed first, so nothing was uninstalled.")));
+            return;
+        }
         if self.going.iter().any(|(i, _)| *i == id) {
             return;
         }

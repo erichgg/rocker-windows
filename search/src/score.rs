@@ -3,6 +3,20 @@
 
 /// What he typed, ready to compare with a lot of names.
 use crate::names::letters;
+use windows::Win32::Globalization::{NormalizationD, NormalizeString};
+
+/// The filter, match, and highlight must see the same letters.
+pub(crate) fn folded(text: &str) -> String {
+    if text.is_ascii() { return text.to_ascii_lowercase(); }
+    let input: Vec<_> = text.encode_utf16().collect();
+    let mut out = vec![0; input.len() * 4];
+    // SAFETY: Both buffers live through the call and Windows receives their lengths.
+    let n = unsafe { NormalizeString(NormalizationD, &input, Some(&mut out)) };
+    if n <= 0 { return text.to_lowercase(); }
+    char::decode_utf16(out[..n as usize].iter().copied())
+        .flatten().flat_map(char::to_lowercase)
+        .filter(|c| !matches!(c, '\u{0300}'..='\u{036f}')).collect()
+}
 
 pub struct Query {
     pub words: Vec<Word>,
@@ -77,7 +91,7 @@ pub enum Care {
 impl Query {
     /// None when there's nothing to look for.
     pub fn new(typed: &str) -> Option<Query> {
-        let lower = typed.trim().to_lowercase();
+        let lower = folded(typed.trim());
         let words: Vec<Word> = lower.split(|c: char| c.is_whitespace() || c == '\\' || c == '/').filter(|w| !w.is_empty()).map(Word::new).collect();
         if words.is_empty() {
             return None;
@@ -181,7 +195,7 @@ pub fn word(name: &[u8], wide: bool, w: &Word, care: Care) -> f32 {
     }
     if wide {
         // É and é are only one letter to people, and that takes the slower way round.
-        let lower = String::from_utf8_lossy(name).to_lowercase();
+        let lower = folded(&String::from_utf8_lossy(name));
         return plain(lower.as_bytes(), w, care).max(plain(name, w, care));
     }
     plain(name, w, care)
@@ -323,7 +337,8 @@ fn distance(q: &[u8], n: &[u8], limit: usize) -> usize {
 
 /// Where the first word he typed is in a name, to mark it. In bytes of `name`.
 pub fn mark(name: &str, typed: &str) -> Option<std::ops::Range<usize>> {
-    let first = typed.split_whitespace().next()?.to_lowercase();
+    let first = folded(typed.split_whitespace().next()?);
+    if first.is_empty() { return None; }
     if name.is_ascii() {
         let at = name.to_ascii_lowercase().find(&first)?;
         return Some(at..at + first.len());
@@ -333,10 +348,11 @@ pub fn mark(name: &str, typed: &str) -> Option<std::ops::Range<usize>> {
     starts.find_map(|i| {
         let mut left = first.as_str();
         for (j, c) in name[i..].char_indices() {
+            let small = folded(c.encode_utf8(&mut [0; 4]));
+            if small.is_empty() { continue; }
             if left.is_empty() {
                 return Some(i..i + j);
             }
-            let small: String = c.to_lowercase().collect();
             left = left.strip_prefix(small.as_str())?;
         }
         left.is_empty().then_some(i..name.len())
@@ -412,6 +428,18 @@ mod tests {
         assert!(fit("visual studio", "Visual Studio Code") > fit("studio visual", "Visual Studio Code"));
         assert!(Query::new("sound").unwrap().fit("Volume mixer", "sound audio", Care::Short) > 0.0);
         assert!(Query::new("   ").is_none());
+    }
+
+    #[test]
+    fn accents_match_in_the_filter_and_the_original_highlight() {
+        for name in ["café", "CAFE\u{301}", "Cafè"] {
+            let query = Query::new("cafe").unwrap();
+            assert!(query.words[0].could_fit(letters(name.as_bytes()), Care::Strict));
+            assert_eq!(query.fit(name, "", Care::Strict), EXACT);
+            assert_eq!(mark(name, "cafe"), Some(0..name.len()));
+        }
+        assert_eq!(fit("résumé", "resume"), EXACT);
+        assert_eq!(mark("le café bleu", "cafe"), Some(3..8));
     }
 
     #[test]

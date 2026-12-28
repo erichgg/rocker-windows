@@ -65,21 +65,24 @@ pub fn words(now: &Now, at: SystemTime, clock: &dyn Fn(SystemTime) -> String) ->
     let undone = now.mics.iter().filter_map(|m| m.undone).max();
     let (tone, head, sub) = if let Some(wrong) = &now.wrong {
         (Tone::Bad, "Not sure right now".to_string(), wrong.clone())
-    } else if now.unread > 0 {
-        (Tone::Bad, "Not sure right now".into(), "Windows can't read one of the mics".into())
+    } else if now.unread > 0 || now.mics.iter().any(|m| m.muted.is_none()) {
+        (Tone::Bad, "Not sure right now".into(), "Windows can’t check every mic".into())
     } else if now.mics.is_empty() {
-        (if muted { Tone::Muted } else { Tone::Good }, "No mic plugged in".into(), if muted { "One you plug in starts muted" } else { "There's nothing to hear you with" }.into())
+        (if muted { Tone::Muted } else { Tone::Good }, "No mic plugged in".into(), if muted { "One you plug in starts muted" } else { "" }.into())
     } else if muted {
         let sub = match undone {
             Some(when) => format!("Something unmuted it for a moment at {}", clock(when)),
             None if sure(now) => "Apps get silence until you unmute".into(),
             None => "Apps should get silence until you unmute".into(),
         };
-        (Tone::Muted, "Muted everywhere".into(), sub)
+        (Tone::Muted, muted_head(now).into(), sub)
     } else if now.mute_all && undone.is_some() {
         (Tone::Bad, "Something unmuted your mic".into(), "Windows doesn't say what did it".into())
     } else {
         match hear.len() {
+            0 if now.apps.iter().any(|a| now.hears(a) == Hears::DiscordUnknown) => {
+                (Tone::Good, "Discord has the mic open".into(), "Can’t tell if you’re muted in Discord".into())
+            }
             0 => (Tone::Good, "Nobody's listening".into(), on(now)),
             1 => (Tone::Bad, "1 app is listening".into(), on(now)),
             n => (Tone::Bad, format!("{n} apps are listening"), on(now)),
@@ -90,14 +93,19 @@ pub fn words(now: &Now, at: SystemTime, clock: &dyn Fn(SystemTime) -> String) ->
         Tone::Bad => Face::Live,
         _ => Face::On,
     };
-    Words { face, tone, muted, head, sub, lines: now.apps.iter().map(|a| line(now, a, at)).collect(), button: if muted { "Unmute" } else { "Mute everywhere" }, covers: covers(now) }
+    Words { face, tone, muted, head, sub, lines: now.apps.iter().map(|a| line(now, a, at)).collect(), button: if muted { "Unmute" } else { "Mute all mics" }, covers: covers(now) }
+}
+
+/// Use this after the mute has been read back. The sign and panel promise the same thing.
+pub(crate) fn muted_head(now: &Now) -> &'static str {
+    if now.mics.is_empty() { "No mic plugged in" } else if sure(now) { "Muted everywhere" } else { "Muted in Windows" }
 }
 
 fn covers(now: &Now) -> &'static str {
     if sure(now) {
         "Muted covers every app that gets the mic from Windows. Only unplugging it covers everything."
     } else {
-        "Windows does the muting for one of your mics, so an app that takes that mic for itself could still hear you. Only unplugging it covers everything."
+        "If Windows mutes a mic in software, an app with exclusive access could still hear you. Only unplugging it covers everything."
     }
 }
 
@@ -110,6 +118,7 @@ fn line(now: &Now, app: &App, at: SystemTime) -> Line {
     let (says, dot) = match (app.state, now.hears(app)) {
         (State::Closed, _) => ("Mic closed".into(), Dot::Closed),
         (State::Open, _) => ("Open, not listening".into(), Dot::Open),
+        (State::Listening, Hears::DiscordUnknown) => ("Open, mute unknown".into(), Dot::Open),
         (State::Listening, Hears::Silence) => ("Gets silence".into(), Dot::Open),
         (State::Listening, Hears::ProbablySilence) => ("Should get silence".into(), Dot::Open),
         (State::Listening, _) => (app.since.and_then(|s| at.duration_since(s).ok()).and_then(long).map_or("Listening".into(), |l| format!("Listening, {l}")), Dot::Listening),
@@ -172,9 +181,26 @@ mod tests {
     }
 
     #[test]
+    fn an_open_discord_stream_alone_doesnt_turn_the_icon_or_lights_red() {
+        let mut n = now(false, &[("Discord", State::Listening)]);
+        n.apps[0].program = Some(r"D:\Apps\DISCORD.exe".into());
+        assert_eq!(n.hears(&n.apps[0]), Hears::DiscordUnknown);
+        let w = say(&n);
+        assert_eq!((w.face, w.tone, w.lines[0].dot), (Face::On, Tone::Good, Dot::Open));
+        assert_eq!(w.head, "Discord has the mic open");
+        assert!(w.sub.contains("Can’t tell"));
+        n.apps.push(app("Recorder", State::Listening));
+        let w = say(&n);
+        assert_eq!((w.face, w.head.as_str()), (Face::Live, "1 app is listening"));
+        assert_eq!(n.hears(&n.apps[1]), Hears::Yes);
+        n.apps[0].program = Some(r"D:\Apps\NotDiscord.exe".into());
+        assert_eq!(n.hears(&n.apps[0]), Hears::Yes);
+    }
+
+    #[test]
     fn the_mockups_three_panels() {
         let w = say(&now(false, &[("T3 Code", State::Open), ("Discord", State::Closed)]));
-        assert_eq!((w.face, w.tone, w.head.as_str(), w.sub.as_str(), w.button), (Face::On, Tone::Good, "Nobody's listening", "Realtek mic is on", "Mute everywhere"));
+        assert_eq!((w.face, w.tone, w.head.as_str(), w.sub.as_str(), w.button), (Face::On, Tone::Good, "Nobody's listening", "Realtek mic is on", "Mute all mics"));
         assert_eq!(w.lines.iter().map(|l| l.says.as_str()).collect::<Vec<_>>(), ["Open, not listening", "Mic closed"]);
         let mut two = now(false, &[("EA SPORTS FC", State::Listening), ("Discord", State::Listening)]);
         two.apps[0].since = Some(SystemTime::now() - Duration::from_secs(12 * 60 + 5));
@@ -192,7 +218,15 @@ mod tests {
         let w = say(&n);
         assert_eq!((w.sub.as_str(), w.lines[0].says.as_str()), ("Apps should get silence until you unmute", "Should get silence"));
         assert!(w.covers.contains("could still hear you") && say(&now(true, &[])).covers.starts_with("Muted covers every app"));
-        for broken in [Now { unread: 1, ..now(true, &[]) }, Now { wrong: Some("x".into()), ..now(true, &[]) }, Now { mics: vec![mic(None, true)], unread: 1, ..now(true, &[]) }] {
+        for hardware in [Some(false), None] {
+            n.mics[0].mutes_itself = hardware;
+            assert_eq!(say(&n).head, "Muted in Windows");
+            assert!(say(&n).covers.contains("exclusive access"));
+            n.mics.push(mic(Some(true), true));
+            assert_eq!(say(&n).head, "Muted in Windows");
+            n.mics.pop();
+        }
+        for broken in [Now { mics: vec![mic(None, true)], ..now(true, &[]) }, Now { unread: 1, ..now(true, &[]) }, Now { wrong: Some("x".into()), ..now(true, &[]) }, Now { mics: vec![mic(None, true)], unread: 1, ..now(true, &[]) }] {
             let w = say(&broken);
             assert_eq!((w.face, w.muted, w.head.as_str()), (Face::Live, false, "Not sure right now"));
         }
@@ -202,7 +236,7 @@ mod tests {
     fn an_unmute_by_something_else_is_red_at_once() {
         let mut n = now(true, &[]);
         n.mics[0] = Mic { muted: Some(false), undone: Some(SystemTime::now()), ..n.mics[0].clone() };
-        assert_eq!((say(&n).face, say(&n).head.as_str(), say(&n).button), (Face::Live, "Something unmuted your mic", "Mute everywhere"));
+        assert_eq!((say(&n).face, say(&n).head.as_str(), say(&n).button), (Face::Live, "Something unmuted your mic", "Mute all mics"));
         n.mics[0].muted = Some(true);
         assert_eq!(say(&n).sub, "Something unmuted it for a moment at 14:02");
     }

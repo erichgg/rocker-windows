@@ -63,7 +63,7 @@ fn begin() -> (MutexGuard<'static, ()>, &'static PathBuf) {
         desk_control::fake::start(&dir);
         dir
     });
-    for left in ["gone.txt", "ghub-running.txt"] {
+    for left in ["gone.txt", "ghub-running.txt", "ram-fault.txt", "game.txt"] {
         let _ = fs::remove_file(folder.join(left));
     }
     let _ = fs::remove_dir_all(folder.join("backup")); // another test's copies
@@ -278,6 +278,116 @@ fn a_colour_for_the_memory_waits_for_a_game_and_then_goes_out() {
     assert_eq!(sent(), before + 1);
     engine.send_waiting();
     assert_eq!(sent(), before + 1, "nothing is waiting any more");
+}
+
+#[test]
+fn a_failed_memory_command_stops_before_the_first_retry_and_is_logged() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let mut settings = Settings::default();
+    settings.last.ram = Some(Light::solid(Colour(1, 2, 3)));
+    let sent = || fs::read_to_string(folder.join("sent.log")).unwrap_or_default().lines().filter(|l| l.contains(" ram ")).count();
+    for fault in ["send", "read", "lost", "mismatch"] {
+        settings.ram_waits = true;
+        settings::save(folder, &settings).unwrap();
+        fs::write(folder.join("ram-fault.txt"), fault).unwrap();
+        let before = sent();
+        let log = || fs::read_to_string(engine.log().path()).unwrap_or_default();
+        let from = log().len();
+        assert!(!engine.put_back(&[LightId::Ram], Duration::from_secs(60), &|| panic!("retried {fault}")));
+        let lines = &log()[from..];
+        assert_eq!(lines.matches("FAILED ram:").count(), 1, "{fault}: {lines}");
+        assert!(lines.contains("FAILED put back"), "{fault}: {lines}");
+        engine.send_waiting();
+        assert_eq!(sent(), before + 1, "a game that ended mustn't replay a failed {fault}");
+    }
+}
+
+#[test]
+fn memory_failure_stays_failed_while_a_late_keyboard_recovers() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let mut s = Settings::default();
+    s.last = Look::all(Light::solid(Colour(1, 2, 3)));
+    settings::save(folder, &s).unwrap();
+    fs::write(folder.join("gone.txt"), "keyboard").unwrap();
+    fs::write(folder.join("ram-fault.txt"), "send").unwrap();
+    let log = || fs::read_to_string(engine.log().path()).unwrap_or_default();
+    let from = log().len();
+    let returned = std::cell::Cell::new(false);
+    let ok = engine.put_back(&[LightId::Ram, LightId::Keyboard], Duration::from_secs(10), &|| {
+        if !returned.replace(true) {
+            assert!(log()[from..].contains("FAILED ram: the wires failed on send"), "log before waiting");
+            fs::remove_file(folder.join("gone.txt")).unwrap();
+            fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+        }
+        false
+    });
+    let lines = &log()[from..];
+    assert!(!ok && returned.get() && lines.contains("ok keyboard:") && lines.contains("FAILED put back"), "{lines}");
+    assert!(!lines.contains("ok ram:"), "{lines}");
+}
+
+#[test]
+fn a_slow_helper_can_start_on_the_next_try() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let mut s = Settings::default();
+    s.last.ram = Some(Light::solid(Colour(1, 2, 3)));
+    settings::save(folder, &s).unwrap();
+    let path = folder.join("ram-fault.txt");
+    fs::write(&path, "starting").unwrap();
+    let ok = engine.put_back(&[LightId::Ram], Duration::from_secs(10), &|| {
+        if path.exists() { fs::remove_file(&path).unwrap(); }
+        false
+    });
+    assert!(ok && !path.exists());
+}
+
+#[test]
+fn a_controller_busy_three_times_at_sign_in_gets_one_colour_when_ready() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let mut s = Settings::default();
+    s.last.ram = Some(Light::solid(Colour(1, 2, 3)));
+    settings::save(folder, &s).unwrap();
+    let path = folder.join("ram-fault.txt");
+    fs::write(&path, "busy").unwrap();
+    let sent = || fs::read_to_string(folder.join("sent.log")).unwrap_or_default();
+    let from = sent().len();
+    let log = || fs::read_to_string(engine.log().path()).unwrap_or_default();
+    let start = log().len();
+    assert!(engine.put_back(&[LightId::Ram], Duration::from_secs(20), &|| {
+        if path.exists() && sent()[from..].matches("ram-busy").count() == 3 {
+            fs::remove_file(&path).unwrap();
+        }
+        false
+    }));
+    assert_eq!(sent()[from..].matches(" ram ").count(), 1);
+    assert!(!engine.settings().unwrap().ram_waits);
+    assert!(log()[start..].contains("ok put back") && !log()[start..].contains("FAILED"));
+}
+
+#[test]
+fn a_controller_still_busy_at_the_deadline_waits_for_the_tray() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let mut s = Settings::default();
+    s.last.ram = Some(Light::solid(Colour(1, 2, 3)));
+    settings::save(folder, &s).unwrap();
+    let sent = || fs::read_to_string(folder.join("sent.log")).unwrap_or_default().matches(" ram ").count();
+    let before = sent();
+    for fault in ["starting", "busy"] {
+        fs::write(folder.join("ram-fault.txt"), fault).unwrap();
+        assert!(!engine.put_back(&[LightId::Ram], Duration::ZERO, &|| false));
+        assert!(engine.settings().unwrap().ram_waits);
+        assert_eq!(sent(), before);
+    }
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+    engine.send_waiting();
+    assert!(!engine.settings().unwrap().ram_waits);
+    engine.send_waiting();
+    assert_eq!(sent(), before + 1);
 }
 
 #[test]

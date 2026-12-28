@@ -302,7 +302,7 @@ impl Worker<'_> {
                 });
                 return (self.tell)(Event::Settled { id: self.id, light, result });
             }
-            Ok(_) => "its colour isn't known yet, so there's nothing to dim. Set a colour first".to_string(),
+            Ok(_) => "Set a colour before dimming the lights".to_string(),
             Err(e) => e.to_string(),
         };
         (self.tell)(Event::Skipped { id: self.id, why });

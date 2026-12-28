@@ -4,13 +4,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use desk_tools::Log;
 use desk_tools::program::{self, Picture};
-use desk_tools::sound::{Ask, Now, Output, Sound, WINDOWS};
+use desk_tools::sound::{Ask, Now, Sound, WINDOWS};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
-use crate::{DeskWindow, Volume, VolumeRow};
+use crate::{DeskWindow, Volume, VolumeOutput, VolumeRow};
 
 thread_local! {
     static STATE: RefCell<Option<Rc<Volumes>>> = const { RefCell::new(None) };
@@ -20,6 +21,7 @@ pub struct Volumes {
     ui: slint::Weak<DeskWindow>,
     ask: Box<dyn Fn(Ask)>,
     rows: Rc<VecModel<VolumeRow>>,
+    outputs: Rc<VecModel<VolumeOutput>>,
     now: RefCell<Now>,
     /// Each app's own picture. It keeps its colours when the app is muted: the row says so, and the picture is dimmed.
     icons: RefCell<HashMap<String, Image>>,
@@ -31,13 +33,28 @@ pub struct Volumes {
 
 struct Held {
     key: String,
+    /// The output he took hold of. A new default mustn't take over the drag.
+    output: Option<String>,
     at: f32,
     /// What Windows said meanwhile.
     next: Option<Now>,
 }
 
+/// A change outside the mixer, such as folding the mic list, uses the very same
+/// measurement and placement history as the next audio update.
+pub fn remeasure() {
+    if let Some(v) = STATE.with(|s| s.borrow().clone()) {
+        let fit = v.after.borrow().clone();
+        if let Some(fit) = fit { fit(); }
+    }
+}
+
 /// Show what's playing for as long as the answer is kept. Dropping it stops everything.
 pub fn start(ui: &DeskWindow, log: Log) -> (Sound, Rc<Volumes>) {
+    start_while(ui, log, Arc::new(AtomicBool::new(true)))
+}
+
+pub fn start_while(ui: &DeskWindow, log: Log, active: Arc<AtomicBool>) -> (Sound, Rc<Volumes>) {
     // The panel's picture of an app is 22 of its 14ths, on this screen.
     let size = (22.0 * ui.window().scale_factor()).round().max(16.0) as usize;
     let (window, mut seen) = (ui.as_weak(), HashMap::new());
@@ -51,7 +68,9 @@ pub fn start(ui: &DeskWindow, log: Log) -> (Sound, Rc<Volumes>) {
                 }
             }
         }
+        let active = active.clone();
         let _ = window.upgrade_in_event_loop(move |_| {
+            if !active.load(Ordering::Acquire) { return; }
             if let Some(v) = STATE.with(|s| s.borrow().clone()) {
                 v.pictures(new);
                 v.show(now);
@@ -65,11 +84,12 @@ pub fn start(ui: &DeskWindow, log: Log) -> (Sound, Rc<Volumes>) {
 
 /// Wire the buttons. `ask` gets everything he does.
 pub fn connect(ui: &DeskWindow, ask: impl Fn(Ask) + 'static) -> Rc<Volumes> {
-    let rows = Rc::new(VecModel::default());
-    let v = Rc::new(Volumes { ui: ui.as_weak(), ask: Box::new(ask), rows: rows.clone(), now: Default::default(), icons: Default::default(), held: Default::default(), after: Default::default() });
+    let (rows, outputs) = (Rc::new(VecModel::default()), Rc::new(VecModel::default()));
+    let v = Rc::new(Volumes { ui: ui.as_weak(), ask: Box::new(ask), rows: rows.clone(), outputs: outputs.clone(), now: Default::default(), icons: Default::default(), held: Default::default(), after: Default::default() });
     STATE.with(|s| *s.borrow_mut() = Some(v.clone()));
     let volume = ui.global::<Volume>();
     volume.set_apps(ModelRc::from(rows));
+    volume.set_outputs(ModelRc::from(outputs));
     macro_rules! on {
         ($set:ident, |$v:ident $(, $arg:ident)*| $body:expr) => {{
             let $v = v.clone();
@@ -89,6 +109,9 @@ pub fn connect(ui: &DeskWindow, ask: impl Fn(Ask) + 'static) -> Rc<Volumes> {
 fn app(key: &str) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
+
+/// What an output's slider is called, so it's never taken for an app.
+const OUTPUT: &str = "output:";
 
 impl Volumes {
     pub fn pictures(&self, new: Vec<(String, Picture)>) {
@@ -124,8 +147,9 @@ impl Volumes {
         let Some(ui) = self.ui.upgrade() else { return };
         let (volume, now) = (ui.global::<Volume>(), self.now.borrow());
         let place = |id: Option<&String>| now.outputs.iter().find(|o| Some(&o.id) == id).map(|o| o.short().to_string()).unwrap_or_default();
+        let (name, full) = now.output_labels();
         volume.set_everything(VolumeRow {
-            name: "Everything".into(),
+            name: name.into(),
             note: match (now.output.is_some(), now.muted) {
                 (false, _) if now.wrong.is_some() || !now.outputs.is_empty() => "Unavailable",
                 (false, _) => "Nothing to play on",
@@ -134,7 +158,7 @@ impl Volumes {
             }.into(),
             volume: now.volume,
             muted: now.muted,
-            place: place(now.output.as_ref()).into(),
+            place: full.into(),
             can_move: now.can_move_all && now.outputs.len() > 1,
             ..Default::default()
         });
@@ -146,8 +170,9 @@ impl Volumes {
                 key: a.key.as_str().into(),
                 name: a.name.as_str().into(),
                 note: match (a.stayed, a.muted) {
-                    (true, _) => "Has its own setting".into(),
+                    (true, _) => "Output didn’t change".into(),
                     (_, true) => "Muted".into(),
+                    _ if !a.playing => "Not playing".into(),
                     _ => SharedString::new(),
                 },
                 icon: icon.cloned().unwrap_or_default(),
@@ -156,9 +181,17 @@ impl Volumes {
                 muted: a.muted,
                 place: place(Some(&a.on)).into(),
                 can_move: now.can_move_app && a.key != WINDOWS && now.outputs.len() > 1,
+                quiet: !a.playing,
             }
         });
         refresh(&self.rows, rows.collect());
+        refresh(&self.outputs, now.outputs.iter().map(|o| VolumeOutput {
+            key: format!("{OUTPUT}{}", o.id).into(),
+            name: o.name.as_str().into(),
+            note: if o.level.is_some_and(|(_, muted)| muted) { "Muted" } else { "" }.into(),
+            volume: o.level.map_or(0.0, |(volume, _)| volume),
+            known: o.level.is_some(),
+        }).collect());
         volume.set_wrong(now.wrong.clone().unwrap_or_default().into());
         volume.set_ready(true);
         // The list of outputs, if it's open: an app that quit closes it, and an output that came or went changes it.
@@ -179,8 +212,9 @@ impl Volumes {
         let chosen = match now.apps.iter().find(|a| a.key == key) {
             None => at(now.output.as_ref()).unwrap_or(-1),
             Some(a) => {
-                let everything = now.outputs.iter().find(|o| Some(&o.id) == now.output.as_ref()).map(Output::short).unwrap_or_default();
-                choices.insert(0, format!("Same as everything, {}", in_a_sentence(everything)).into());
+                let label = now.output.as_ref().and_then(|id| now.outputs.iter().find(|o| &o.id == id && !o.name.trim().is_empty()))
+                    .map_or_else(|| "Follow default".to_string(), |_| format!("Follow default ({})", now.output_labels().0));
+                choices.insert(0, label.into());
                 // One he picked that isn't plugged in now: Windows uses the usual one until it's back.
                 a.own.as_ref().map_or(0, |id| at(Some(id)).map_or(-1, |n| n + 1))
             }
@@ -191,21 +225,40 @@ impl Volumes {
 
     fn hold(&self, key: &str) {
         let now = self.now.borrow();
-        let at = if key.is_empty() { Some(now.volume) } else { now.apps.iter().find(|a| a.key == key).map(|a| a.volume) };
-        *self.held.borrow_mut() = Some(Held { key: key.to_string(), at: at.unwrap_or(0.0), next: None });
+        let at = if key.is_empty() {
+            Some(now.volume)
+        } else if let Some(id) = key.strip_prefix(OUTPUT) {
+            now.outputs.iter().find(|o| o.id == id).and_then(|o| o.level).map(|(volume, _)| volume)
+        } else {
+            now.apps.iter().find(|a| a.key == key).map(|a| a.volume)
+        };
+        let output = if key.is_empty() { now.output.clone() } else { key.strip_prefix(OUTPUT).map(String::from) };
+        *self.held.borrow_mut() = Some(Held { key: key.to_string(), output, at: at.unwrap_or(0.0), next: None });
     }
 
     fn drag(&self, to: f32) {
         // Whole steps, the same as the number beside it.
         let to = (to.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-        let key = {
+        let (key, output) = {
             let mut held = self.held.borrow_mut();
             let Some(held) = held.as_mut().filter(|h| h.at != to) else { return };
             held.at = to;
-            held.key.clone()
+            (held.key.clone(), held.output.clone())
         };
-        self.change(&key, |v, _| *v = to);
-        (self.ask)(Ask::Volume(app(&key), to));
+        // Raising what's muted unmutes it, as in Windows. The output is named, so a new default can't be the one unmuted.
+        let mut heard = false;
+        self.change(&key, |v, muted| {
+            heard = to > *v && *muted;
+            *muted &= !heard;
+            *v = to;
+        });
+        (self.ask)(match output.clone() {
+            Some(id) => Ask::OutputVolume(id, to),
+            None => Ask::Volume(app(&key), to),
+        });
+        if heard {
+            (self.ask)(output.map_or_else(|| Ask::Mute(app(&key), false), Ask::OutputHeard));
+        }
     }
 
     fn let_go(&self) {
@@ -232,8 +285,19 @@ impl Volumes {
             let mut now = self.now.borrow_mut();
             let now = &mut *now;
             now.wrong = None;
-            if key.is_empty() {
+            let used = now.outputs.iter().position(|o| Some(&o.id) == now.output.as_ref());
+            let one = match key.strip_prefix(OUTPUT) {
+                Some(id) => now.outputs.iter().position(|o| o.id == id),
+                None => used.filter(|_| key.is_empty()),
+            };
+            // Everything's slider is the volume of the output in use, so those two move as one.
+            if key.is_empty() || one.is_some() && one == used {
                 what(&mut now.volume, &mut now.muted);
+                if let Some(o) = used.map(|n| &mut now.outputs[n]) {
+                    o.level = Some((now.volume, now.muted));
+                }
+            } else if let Some((volume, muted)) = one.and_then(|n| now.outputs[n].level.as_mut()) {
+                what(volume, muted);
             } else if let Some(a) = now.apps.iter_mut().find(|a| a.key == key) {
                 what(&mut a.volume, &mut a.muted);
             }
@@ -280,15 +344,6 @@ impl Volumes {
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Volume>().set_choosing(false);
         }
-    }
-}
-
-/// "Speakers" as it goes in the middle of a sentence. A name in capitals stays as it is.
-fn in_a_sentence(name: &str) -> String {
-    let mut letters = name.chars();
-    match (letters.next(), letters.clone().next()) {
-        (Some(first), Some(second)) if second.is_lowercase() => first.to_lowercase().chain(letters).collect(),
-        _ => name.to_string(),
     }
 }
 

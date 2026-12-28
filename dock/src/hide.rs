@@ -131,8 +131,9 @@ impl Hide {
         let place = self.place();
         Shape {
             shown: matches!(place, Place::Out | Place::Up),
-            // The row also counts as "on the dock" while it's up, so the edge stays then.
-            edge: self.cover == Cover::Window && self.edge != Edge::Aside,
+            // Once the dock is visible its own cells own the bottom row.
+            // A separate edge here would swallow a click meant for a cell.
+            edge: place == Place::Away && self.edge != Edge::Aside,
             rest: place == Place::Away && self.edge == Edge::Resting,
             leave: place == Place::Up && self.leaving,
             aside: self.cover == Cover::Window && self.edge == Edge::Aside,
@@ -288,7 +289,7 @@ mod tests {
         assert_eq!(h.on(Event::EdgeMove { button: false }), [Order::Start(Wait::Rest, 300)]);
         // More moves along the row don't start it again.
         assert_eq!(h.on(Event::EdgeMove { button: false }), []);
-        assert_eq!(h.on(Event::Done(Wait::Rest, true)), [Order::Show { slide: true }, Order::Clock(true)]);
+        assert_eq!(h.on(Event::Done(Wait::Rest, true)), [Order::Edge(false), Order::Show { slide: true }, Order::Clock(true)]);
         assert_eq!(h.place(), Place::Up);
     }
 
@@ -347,14 +348,14 @@ mod tests {
         assert_eq!(h.on(Event::Over(true)), [Order::Stop(Wait::Leave)]);
         assert_eq!(h.place(), Place::Up);
         h.on(Event::Over(false));
-        assert_eq!(h.on(Event::Done(Wait::Leave, false)), [Order::Hide { slide: true }, Order::Clock(false)]);
+        assert_eq!(h.on(Event::Done(Wait::Leave, false)), [Order::Hide { slide: true }, Order::Clock(false), Order::Edge(true)]);
         assert_eq!(h.place(), Place::Away);
     }
 
     #[test]
     fn it_goes_at_once_when_another_window_comes_to_the_front() {
         let mut h = up();
-        assert_eq!(h.on(Event::Front), [Order::Hide { slide: true }, Order::Clock(false)]);
+        assert_eq!(h.on(Event::Front), [Order::Hide { slide: true }, Order::Clock(false), Order::Edge(true)]);
         assert_eq!(h.place(), Place::Away);
         // Out with nothing in its way, a window coming forward changes nothing.
         assert_eq!(Hide::default().on(Event::Front), []);
@@ -364,7 +365,7 @@ mod tests {
     fn the_window_going_while_it_is_up_leaves_it_simply_out() {
         let mut h = up();
         h.on(Event::Over(false));
-        assert_eq!(h.on(Event::Cover(Cover::Clear)), [Order::Stop(Wait::Leave), Order::Edge(false)]);
+        assert_eq!(h.on(Event::Cover(Cover::Clear)), [Order::Stop(Wait::Leave)]);
         assert_eq!(h.place(), Place::Out);
         assert_eq!(h.on(Event::Done(Wait::Leave, false)), [], "a wait that was already on its way does nothing");
     }
@@ -372,11 +373,11 @@ mod tests {
     #[test]
     fn start_brings_it_up_until_start_closes() {
         let mut h = behind_a_window();
-        assert_eq!(h.on(Event::Start(true)), [Order::Show { slide: true }, Order::Clock(true)]);
+        assert_eq!(h.on(Event::Start(true)), [Order::Edge(false), Order::Show { slide: true }, Order::Clock(true)]);
         // The pointer wandering off, or Start itself coming to the front, doesn't send it away.
         assert_eq!(h.on(Event::Over(false)), []);
         assert_eq!(h.on(Event::Front), []);
-        assert_eq!(h.on(Event::Start(false)), [Order::Hide { slide: true }, Order::Clock(false)]);
+        assert_eq!(h.on(Event::Start(false)), [Order::Hide { slide: true }, Order::Clock(false), Order::Edge(true)]);
     }
 
     #[test]
@@ -395,7 +396,7 @@ mod tests {
     fn in_full_screen_everything_stops_and_nothing_can_call_it() {
         let mut h = up();
         h.on(Event::Over(false));
-        assert_eq!(h.on(Event::Cover(Cover::Full)), [Order::Stop(Wait::Leave), Order::Hide { slide: false }, Order::Clock(false), Order::Edge(false)]);
+        assert_eq!(h.on(Event::Cover(Cover::Full)), [Order::Stop(Wait::Leave), Order::Hide { slide: false }, Order::Clock(false)]);
         assert_eq!(h.place(), Place::Gone);
         for event in [Event::EdgeMove { button: false }, Event::EdgePress, Event::Done(Wait::Rest, true), Event::Over(true), Event::Over(false), Event::Front, Event::EdgeLeave] {
             assert_eq!(h.on(event), [], "{event:?}");

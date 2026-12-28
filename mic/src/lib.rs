@@ -99,6 +99,14 @@ pub struct App {
     pub shared: bool,
 }
 
+impl App {
+    /// Match the desktop app itself. A browser tab or a different program named Discord isn't enough.
+    pub fn discord(&self) -> bool {
+        let file = self.program.as_deref().unwrap_or(&self.key).rsplit(['/', '\\']).next().unwrap_or_default();
+        ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"].iter().any(|name| file.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Whether an app gets his voice from this PC's microphones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hears {
@@ -108,6 +116,8 @@ pub enum Hears {
     Silence,
     /// It's listening and should get silence, but the mute is only in software. See Mic::mutes_itself.
     ProbablySilence,
+    /// Windows sees the open stream but can't tell whether Discord is muted.
+    DiscordUnknown,
     /// It isn't listening.
     No,
 }
@@ -139,7 +149,7 @@ impl Now {
         let on: Vec<&Mic> = self.mics.iter().filter(|m| app.on.contains(&m.id)).collect();
         // One that isn't in the list can't be vouched for, so it counts as live.
         if on.len() < app.on.len() || on.iter().any(|m| m.muted != Some(true)) {
-            Hears::Yes
+            if app.discord() { Hears::DiscordUnknown } else { Hears::Yes }
         } else if on.iter().all(|m| m.mutes_itself == Some(true)) {
             Hears::Silence
         } else {

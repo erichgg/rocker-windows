@@ -61,7 +61,12 @@ pub struct Ui {
     pinned_rows: Rc<VecModel<Row>>,
     all_apps: bool,
     power: Option<usize>,
-    confirm: Option<Power>,
+    confirm: Option<(Power, Instant)>,
+    power_moved: Option<Instant>,
+    /// When a refresh last put something else under the buttons.
+    swapped: Option<Instant>,
+    /// The first row in sight at his last click. It stays, so a double-click lands on one row.
+    held: Option<usize>,
     recent_files: Vec<PathBuf>,
     chosen: usize,
     /// Which row the preview is for, by what it does, and a number that goes up with each one asked for.
@@ -262,7 +267,7 @@ impl Ui {
             with(Ui::edited);
         });
         win.on_move(|by, pages| with(|ui| ui.move_from_field(by, pages)));
-        win.on_pick(|i| with(|ui| ui.choose(i as usize)));
+        win.on_pick(|i| with(|ui| ui.pick(i as usize)));
         win.on_escape(|| {
             let mut empty = false;
             with(|ui| empty = !ui.back());
@@ -272,7 +277,9 @@ impl Ui {
         });
         win.on_apps(|| with(Ui::toggle_apps));
         win.on_power(|| with(Ui::toggle_power));
-        win.on_power_action(|i| with(|ui| ui.choose_power(i as usize)));
+        win.on_power_action(|i| with(|ui| {
+            if ui.power.is_some() { ui.choose_power(i as usize); }
+        }));
         win.on_app_action(|action| with(|ui| ui.app_action(action.as_str())));
         win.on_recent_action(|i| with(|ui| ui.open_recent(i as usize)));
         win.on_do(|what| with(|ui| ui.act(match what.as_str() {
@@ -294,6 +301,9 @@ impl Ui {
             all_apps: false,
             power: None,
             confirm: None,
+            power_moved: None,
+            swapped: None,
+            held: None,
             recent_files: Vec::new(),
             chosen: 0,
             shown: None,
@@ -321,6 +331,9 @@ impl Ui {
     }
 
     fn edited(&mut self) {
+        self.held = None;
+        self.dismiss_power();
+        self.power_moved = None;
         self.trouble.clear();
         self.win.set_key_target(0);
         self.chosen = 0;
@@ -331,7 +344,7 @@ impl Ui {
     /// Escape leaves a nested surface first, or closes the search.
     fn back(&mut self) -> bool {
         if self.power.is_some() {
-            self.toggle_power();
+            self.dismiss_power();
             return true;
         }
         if self.all_apps {
@@ -352,10 +365,9 @@ impl Ui {
         self.pin_count = 0;
         if typed.trim().is_empty() {
             self.add_pins();
-        }
-        if self.results.rows.is_empty() && !typed.trim().is_empty() {
+        } else {
             self.results.rows.push(self.core.web(&typed));
-            self.results.count = 1;
+            self.results.count += 1;
         }
     }
 
@@ -379,33 +391,49 @@ impl Ui {
     fn toggle_power(&mut self) {
         self.power = self.power.is_none().then_some(0);
         self.confirm = None;
-        self.win.set_key_target(if self.power.is_some() { 0 } else { 2 });
+        self.win.set_key_target(2);
         self.show_power();
+    }
+
+    fn dismiss_power(&mut self) {
+        if self.power.take().is_some() {
+            self.confirm = None;
+            self.show_power();
+        }
     }
 
     fn show_power(&self) {
         self.win.set_power_open(self.power.is_some());
-        self.win.set_confirm_power(self.confirm.map_or("", Power::name).into());
+        self.win.set_confirm_power(self.confirm.map_or("", |(action, _)| action.name()).into());
         self.win.set_power_choice(self.power.map_or(-1, |choice| choice as i32));
     }
 
     fn choose_power(&mut self, i: usize) {
         let Some(action) = Power::ALL.get(i).copied() else { return };
-        if matches!(action, Power::Restart | Power::ShutDown) && self.confirm != Some(action) {
-            self.confirm = Some(action);
+        if self.busy { return; }
+        let from_search = self.power.is_none();
+        if let Some((armed, since)) = self.confirm {
+            if action != armed || since.elapsed() < stage::SECOND_PRESS { return; }
+        } else if matches!(action, Power::Restart | Power::ShutDown) || (from_search && action == Power::Sleep) {
+            self.confirm = Some((action, Instant::now()));
             self.power = Some(i);
             self.show_power();
             return;
         }
-        self.power = None;
-        self.confirm = None;
-        self.show_power();
+        self.dismiss_power();
         self.run_action(move |core| core.doer.power(action));
     }
 
     fn app_action(&mut self, action: &str) {
+        if self.swapped.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS) { return; }
         let Some(found) = self.current().filter(|r| r.kind == Kind::App).cloned() else { return };
-        if action == "pin" {
+        self.dismiss_power();
+        if action == "admin" && self.win.get_can_admin() {
+            self.act(How::Admin);
+        } else if action == "location" {
+            let Some(path) = self.core.app_path(&found.key) else { return };
+            self.run_action(move |core| core.doer.run(&crate::act::Deed::ShowInFolder(path)));
+        } else if action == "pin" {
             let apps = self.core.all_apps();
             if let Err(e) = self.pins.flip(&self.core.config.folder, &apps.rows, &found.key) {
                 self.say(e);
@@ -413,7 +441,7 @@ impl Ui {
             }
             self.shown = None;
             self.look_again();
-        } else {
+        } else if action == "new" {
             let deed = match found.does {
                 Does::Switch(_, id) => crate::act::Deed::App(id),
                 Does::Deed(deed) => deed,
@@ -430,14 +458,19 @@ impl Ui {
                 if self.power.is_some() {
                     self.step(by, false);
                 } else {
-                    let count = if self.win.get_app_detail() { 5 + self.recent_files.len() as i32 } else { 3 };
-                    self.win.set_key_target((self.win.get_key_target() + by).rem_euclid(count));
+                    let count = if self.win.get_app_detail() { 7 + self.recent_files.len() as i32 } else { 3 };
+                    let mut next = (self.win.get_key_target() + by).rem_euclid(count);
+                    while (next == 5 && !self.win.get_can_admin()) || (next == 6 && !self.win.get_can_locate()) {
+                        next = (next + by).rem_euclid(count);
+                    }
+                    self.win.set_key_target(next);
                 }
             }
             "left" | "right" if self.chosen < self.pin_count && self.power.is_none() => {
                 self.step(if command == "left" { -1 } else { 1 }, false);
             }
             "left" | "right" => {}
+            "admin" => self.act(How::Admin),
             "show" => self.act(How::ShowInFolder),
             "path" => self.act(How::CopyPath),
             "run" if self.power.is_none() => match self.win.get_key_target() {
@@ -445,20 +478,27 @@ impl Ui {
                 2 => self.toggle_power(),
                 3 if self.win.get_app_detail() => self.app_action("new"),
                 4 if self.win.get_app_detail() => self.app_action("pin"),
-                target if target >= 5 && self.win.get_app_detail() => self.open_recent((target - 5) as usize),
+                5 if self.win.get_app_detail() => self.app_action("admin"),
+                6 if self.win.get_app_detail() => self.app_action("location"),
+                target if target >= 7 && self.win.get_app_detail() => self.open_recent((target - 7) as usize),
                 _ => self.act(How::Enter),
             },
-            _ => self.act(How::Enter),
+            "run" => {
+                if let Some(choice) = self.power { self.choose_power(choice); }
+            }
+            _ => {}
         }
     }
 
     fn open_recent(&mut self, i: usize) {
+        self.dismiss_power();
         if let Some(path) = self.recent_files.get(i).cloned() {
             self.run_action(move |core| core.open_recent(path));
         }
     }
 
     fn move_from_field(&mut self, by: i32, pages: bool) {
+        self.held = None;
         if self.power.is_none() && self.chosen < self.pin_count && !pages {
             let target = self.chosen.saturating_add_signed((by * 4) as isize);
             self.choose(if target >= self.pin_count && self.results.rows.len() > self.pin_count { self.pin_count } else { target.min(self.pin_count - 1) });
@@ -469,16 +509,39 @@ impl Ui {
         }
     }
 
-    /// Something changed underneath, so look again and stay on the same row.
+    /// Where a click on a power result would land, counting from the first visible row.
+    fn power_slot(&self) -> Option<usize> {
+        self.results.rows.iter().skip(self.win.get_from() as usize).take(self.rows.row_count())
+            .position(|r| matches!(r.does, Does::Power(_)))
+    }
+
+    /// A refresh mustn't move an app button to another app or put a power command under Enter.
     pub fn look_again(&mut self) {
         let was = self.current().map(what);
+        let had = self.current().map(what);
+        let slot = self.power_slot();
         self.search();
-        // At the top he's looking at the best guess, whatever that is now.
-        if self.chosen > 0 {
-            let same = was.and_then(|w| self.results.rows.iter().position(|r| what(r) == w));
-            self.chosen = same.unwrap_or(self.chosen).min(self.results.rows.len().saturating_sub(1));
+        let rows = &self.results.rows;
+        let at = self.chosen.min(rows.len().saturating_sub(1));
+        let power = rows.get(at).is_some_and(|r| matches!(r.does, Does::Power(_)));
+        if self.chosen > 0 || self.win.get_key_target() >= 3 || power {
+            if let Some(same) = was.and_then(|w| rows.iter().position(|r| what(r) == w)) {
+                self.chosen = same;
+            } else {
+                self.win.set_key_target(0);
+                self.chosen = match (power, at) {
+                    (true, 0) => 1, // At least the web row follows a power result.
+                    (true, _) => at - 1,
+                    _ => at,
+                };
+            }
         }
+        if self.current().map(what) != had { self.swapped = Some(Instant::now()); }
         self.update();
+        // The mouse may already be on its way to what used to be here.
+        if self.power_slot().is_some_and(|now| Some(now) != slot) {
+            self.power_moved = Some(Instant::now());
+        }
     }
 
     /// While names are being read the list keeps growing, so look again now and then, and once more at the end.
@@ -512,11 +575,18 @@ impl Ui {
             }
             return;
         }
+        self.held = None;
         let by = if pages { by * self.shape.fits(self.trouble_tall()) as i32 } else { by };
         self.choose((self.chosen as i32 + by).max(0) as usize);
     }
 
+    fn pick(&mut self, i: usize) {
+        self.held = Some(self.win.get_from() as usize);
+        self.choose(i);
+    }
+
     fn choose(&mut self, i: usize) {
+        self.dismiss_power();
         self.chosen = i.min(self.results.rows.len().saturating_sub(1));
         self.win.set_key_target(0);
         self.update();
@@ -548,7 +618,8 @@ impl Ui {
         let pin_height = if home { if self.pin_count > 4 { 9.5 } else { 6.1 } } else { 0.0 };
         let header_extra = if home { 1.4 } else { 0.0 };
         let fits = self.shape.fits(taken + rem * (pin_height + header_extra + 3.2));
-        let from = self.pin_count.max((self.chosen + 1).saturating_sub(fits).min(rows.len().saturating_sub(fits)));
+        let from = self.held.filter(|h| (*h..*h + fits).contains(&self.chosen)).unwrap_or((self.chosen + 1).saturating_sub(fits));
+        let from = self.pin_count.max(from.min(rows.len().saturating_sub(fits)));
         let showing = &rows[from..rows.len().min(from + fits)];
         let left = self.results.count.saturating_sub(showing.len() + self.pin_count);
         let web = rows.first().is_some_and(|r| r.kind == Kind::Web);
@@ -597,7 +668,9 @@ impl Ui {
         if home || self.all_apps {
             tall = self.shape.most / rem;
         }
-        if rows.iter().any(|r| r.seen() || r.kind == Kind::App) {
+        if rows.iter().any(|r| r.kind == Kind::App) {
+            tall = tall.max(29.0);
+        } else if rows.iter().any(Found::seen) {
             tall = tall.max(25.0);
         }
         let tall = (tall * rem).min(self.shape.most) + taken;
@@ -671,6 +744,10 @@ impl Ui {
         win.set_in_use(SharedString::new());
         let Some(c) = current else { return };
         if c.kind == Kind::App {
+            let path = self.core.app_path(&c.key);
+            // Packaged entries have a package!app id and may not support elevation.
+            win.set_can_admin(!c.key.contains('!') && path.as_deref().is_some_and(crate::core::executable));
+            win.set_can_locate(path.is_some());
             let pinned = self.pins.keys(&self.core.all_apps().rows).contains(&c.key);
             win.set_name(said(&c.name));
             win.set_app_pin(if pinned { "Unpin from Start" } else { "Pin to Start" }.into());
@@ -744,15 +821,25 @@ impl Ui {
 
     /// Do it away from the window's thread, because starting an app can take a while. It closes when that worked.
     pub fn act(&mut self, how: How) {
-        if let Some(choice) = self.power {
-            if how == How::Enter { self.choose_power(choice); }
-            return;
-        }
+        // Only the confirmation button or a fresh Enter can confirm, never a second click on the result.
+        if self.power.is_some() { return; }
         let Some(row) = self.current().cloned() else { return };
-        if self.busy || (how != How::Enter && row.path().is_none()) {
+        if self.busy || (matches!(how, How::ShowInFolder | How::CopyPath) && row.path().is_none()) {
             return;
         }
-        self.run_action(move |core| core.act(&row, how));
+        if (row.kind == Kind::Web || matches!(row.does, Does::Power(_)))
+            && self.power_moved.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS)
+        {
+            return;
+        }
+        if let Does::Power(action) = row.does {
+            if how == How::Enter && let Some(i) = Power::ALL.iter().position(|&p| p == action) {
+                self.choose_power(i);
+            }
+            return;
+        }
+        let typed = self.typed();
+        self.run_action(move |core| core.pick(&typed, &row, how));
     }
 
     fn run_action(&mut self, job: impl FnOnce(&Core) -> Result<(), String> + Send + 'static) {
@@ -800,6 +887,9 @@ fn memory_rows(apps: &[(String, u32)]) -> ModelRc<Use> {
 
 /// Something that stays the same for a row when the list is made again.
 fn what(f: &Found) -> String {
+    if let Does::Deed(crate::act::Deed::SwitchTo(id)) = f.does {
+        return format!("window:{id}");
+    }
     if f.key.is_empty() { format!("{:?}:{}", f.kind, f.name) } else { f.key.clone() }
 }
 

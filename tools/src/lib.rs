@@ -8,6 +8,37 @@ pub mod disk;
 pub mod program;
 pub mod sound;
 
+impl sound::Now {
+    /// The shorter screen label and the full spoken name, for the same output.
+    pub fn output_labels(&self) -> (&str, &str) {
+        let Some(id) = &self.output else { return ("Everything", "Everything") };
+        let Some(current) = self.outputs.iter().find(|o| &o.id == id && !o.name.trim().is_empty()) else {
+            return ("Default output", "Default output");
+        };
+        let short = current.short().trim();
+        let full = current.name.trim();
+        if short.is_empty() || self.outputs.iter().any(|o| &o.id != id && o.short().trim().eq_ignore_ascii_case(short)) {
+            (full, full)
+        } else {
+            (short, full)
+        }
+    }
+}
+
+#[test]
+fn the_output_label_disambiguates_matching_names_and_follows_the_device() {
+    let mut now = sound::Now::default();
+    assert_eq!(now.output_labels(), ("Everything", "Everything"));
+    now.output = Some("a".into());
+    assert_eq!(now.output_labels(), ("Default output", "Default output"));
+    now.outputs.push(sound::Output { id: "a".into(), name: "Speakers, USB".into(), level: None });
+    assert_eq!(now.output_labels(), ("Speakers", "Speakers, USB"));
+    now.outputs.push(sound::Output { id: "b".into(), name: "Speakers, Monitor".into(), level: None });
+    assert_eq!(now.output_labels(), ("Speakers, USB", "Speakers, USB"));
+    now.output = Some("b".into());
+    assert_eq!(now.output_labels(), ("Speakers, Monitor", "Speakers, Monitor"));
+}
+
 /// Where a failure is written down. Desk Control passes its own log.
 pub type Log = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 

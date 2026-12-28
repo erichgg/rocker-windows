@@ -228,7 +228,7 @@ impl MouseTab {
         let name = expected.name();
         let status = match test.last {
             Some(heard) if heard != expected => "A different input arrived",
-            Some(_) if test.shared(which) => "Input received · shared assignment",
+            Some(_) if test.shared(which) => "Input received. Other buttons use this action too.",
             Some(_) => "Input received",
             None if name.starts_with("dpi-") || name.starts_with("profile-") => "This assignment runs on the mouse",
             None if name == "disabled" => "This button is disabled",

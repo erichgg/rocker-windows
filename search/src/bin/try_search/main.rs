@@ -4,7 +4,7 @@
 //!     try-search walk                       the real window on a hidden desktop, with made-up files. Exits 1 if anything's wrong
 //!     try-search space [pause]              Space on a file, with Windows' own list of files on a hidden desktop. `pause` measures
 //!                                           how long Explorer remembers the start of a name
-//!     try-search speed DATA-FOLDER          the same with his real folders, read-only, for time and memory. Only prints numbers
+//!     try-search speed [DATA-FOLDER]        time and memory on made-up files, or real folders with an explicit argument
 //!     try-search mem DATA-FOLDER            where the memory goes, step by step
 //!     try-search found DATA-FOLDER LIST     how many of the paths in LIST are found. Only prints numbers
 //!     try-search top DATA-FOLDER LIST       where what he'd want comes, for each thing he'd type
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
             return ExitCode::from(verdict.code());
         }
         _ => {
-            eprintln!("try-search shots FOLDER [state ...] | walk | idle | first DATA-FOLDER | speed DATA-FOLDER | found DATA-FOLDER LIST | top DATA-FOLDER LIST | check DATA-FOLDER");
+            eprintln!("try-search shots FOLDER [state ...] | walk | idle | first DATA-FOLDER | speed [DATA-FOLDER] | found DATA-FOLDER LIST | top DATA-FOLDER LIST | check DATA-FOLDER");
             return ExitCode::from(2);
         }
     }

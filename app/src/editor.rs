@@ -22,6 +22,28 @@ use crate::rows::{self, capital, model, refresh};
 use crate::scene::{DESK, KEYS, Scene, Showing, View};
 use crate::{Choice, Desk, DeskWindow, Device, Job, message};
 
+fn light_failure(id: LightId, error: &Error) -> String {
+    let name = match id {
+        LightId::Keyboard => "keyboard",
+        LightId::Mousemat => "mousemat",
+        LightId::Board => "motherboard",
+        LightId::Ram => "memory lights",
+    };
+    match error {
+        Error::Timeout(_) => format!("The {name} didn’t respond"),
+        Error::NotFound(_) => format!("Couldn’t find the {name}"),
+        _ => format!("{} lights didn’t change", rows::kind(id)),
+    }
+}
+
+#[test]
+fn light_codes_stay_in_the_log() {
+    for (id, device) in [(LightId::Keyboard, "keyboard"), (LightId::Mousemat, "mousemat"),
+                         (LightId::Board, "motherboard"), (LightId::Ram, "memory lights")] {
+        assert_eq!(light_failure(id, &Error::Timeout("command 0f/02".into())), format!("The {device} didn’t respond"));
+    }
+}
+
 /// What the window knows about one light.
 pub struct LightView {
     pub id: LightId,
@@ -326,8 +348,9 @@ impl Editor {
             return "solid";
         }
         let shown = |e: &&'static str| {
-            let can = |d: &&Doing| self.offers(d.id, e);
-            doing.iter().any(|d| can(&d)) && doing.iter().all(|d| if can(&d) { d.light.effect.name() == *e } else { plain(d) })
+            // The board takes a whole-desk effect before it's offered alone, so what it's doing counts first.
+            let does = |d: &Doing| d.light.effect.name() == *e;
+            doing.iter().any(does) && doing.iter().all(|d| does(d) || !self.offers(d.id, e) && plain(d))
         };
         self.effects(desk).into_iter().find(shown).unwrap_or("")
     }
@@ -433,6 +456,13 @@ impl Editor {
         let hit = keys().iter().position(|k| (k.x..k.x + k.w).contains(&x) && (k.y..k.y + k.h).contains(&y));
         if let Some(i) = hit {
             self.paint_keys(ui, &[i]);
+        }
+    }
+
+    /// He painted this key from the keyboard. Each press is one step to undo.
+    pub fn paint_key(&self, ui: &DeskWindow, key: i32) {
+        if let Some(i) = usize::try_from(key).ok().filter(|&i| i < keys().len()) {
+            self.commit(ui, "painting", || self.paint_keys(ui, &[i]));
         }
     }
 
@@ -653,6 +683,12 @@ impl Editor {
         }
     }
 
+    /// The tray's own window took new keys for the sound output, and saved them.
+    pub fn output_keys(&self, ui: &DeskWindow, keys: Option<String>) {
+        ui.global::<Desk>().set_output_keys(keys.as_deref().unwrap_or_default().into());
+        self.settings.borrow_mut().output_keys = keys;
+    }
+
     pub fn flip(&self, ui: &DeskWindow, which: &str) {
         let pick = |which: &str| -> fn(&mut Settings) -> &mut bool {
             match which {
@@ -662,6 +698,7 @@ impl Editor {
                 "space" => |s| &mut s.space_preview,
                 "mic" => |s| &mut s.mic,
                 "steam-leaves" => |s| &mut s.steam_leaves,
+                "red-listening" => |s| &mut s.red_listening,
                 _ => |s| &mut s.stay,
             }
         };
@@ -696,12 +733,12 @@ impl Editor {
         let mouse_gone = matches!(mouse, Some(Err(Error::NotFound(_))));
         let words = |a: &str, b: &str| (a.to_string(), b.to_string(), "again");
         match desk.get_selected() {
-            0 if lights.iter().all(LightView::gone) => words(if mouse_gone { "Nothing is plugged in" } else { "No lights are plugged in" }, ""),
+            0 if lights.iter().all(LightView::gone) => words(if mouse_gone { "No supported devices found" } else { "No supported lights found" }, ""),
             0 => words("", ""),
             5 => match &lights[slot(LightId::Ram)].state {
-                None => words("Checking the Memory add-on", ""),
-                Some(Err(Error::NotFound(_))) => words("Memory lighting add-on unavailable", "Connect the optional add-on to control the light on supported sticks."),
-                Some(Err(Error::Waiting(why))) => words(&capital(why), "The helper leaves the memory bus alone while a protected game is running."),
+                None => words("Checking memory lights…", ""),
+                Some(Err(Error::NotFound(_))) => words("Memory lights unavailable", "Check that memory lights are installed and running."),
+                Some(Err(Error::Waiting(why))) => words(&capital(why), "Rocker pauses changes to memory lights while a protected game is open."),
                 Some(Err(e)) => words("Memory lights did not answer", &capital(&e.to_string())),
                 Some(Ok(_)) => words("", ""),
             },
@@ -715,6 +752,8 @@ impl Editor {
                     words(&format!("{kind} isn't plugged in"), &more)
                 } else if self.held.borrow().contains(&v.id) {
                     (format!("Windows is running the {}'s lights", kind.to_lowercase()), String::new(), "take")
+                } else if let Some(Err(Error::Timeout(_))) = &v.state {
+                    words(&format!("The {} didn’t respond", kind.to_lowercase()), "")
                 } else if let Some(Err(e)) = &v.state {
                     words(&format!("{kind} isn't answering"), &(capital(&e.to_string()) + "."))
                 } else {
@@ -897,6 +936,8 @@ impl Editor {
         desk.set_apps_page(settings.show_apps());
         desk.set_mic(settings.mic);
         desk.set_steam_leaves(settings.steam_leaves);
+        desk.set_red_listening(settings.red_listening);
+        desk.set_output_keys(settings.output_keys.as_deref().unwrap_or_default().into());
         let tune = settings.setup(LightId::ALL[desk.get_match_light().clamp(0, 3) as usize]).tune;
         desk.set_depth(tune.depth as f32);
         desk.set_warmth(tune.warmth as f32);
@@ -972,7 +1013,13 @@ impl Editor {
                     (Err(e), state) => *state = Some(Err(e.clone())),
                 }
                 if let Err(e) = result {
-                    message(ui, &capital(&e.to_string()), !matches!(e, Error::Waiting(_)));
+                    // The complete reply, including device codes, goes to engine.note in Job::Settled.
+                    if matches!(e, Error::Timeout(_) | Error::Windows { .. } | Error::Refused(_) | Error::NotFound(_)) {
+                        message(ui, &light_failure(id, &e), true);
+                        ui.global::<Desk>().set_light_message(true);
+                    } else {
+                        message(ui, &capital(&e.to_string()), !matches!(e, Error::Waiting(_)));
+                    }
                 }
             }
             Event::Skipped { id, why } => message(ui, &format!("{}: {why}", rows::kind(id)), false),

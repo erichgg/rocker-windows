@@ -1,7 +1,6 @@
 //! The search and clipboard history, which live in the tray's own process so a shortcut opens them at once. Both have
 //! their own threads, asleep until they're needed. A search that's switched off isn't started at all.
 
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use desk_clipboard::Clipboard;
@@ -11,6 +10,8 @@ use desk_control::error::Result;
 use desk_control::look::{Colour, Effect, Look, LightId};
 use desk_control::pc::apps::Kind;
 use desk_control::pc::Snapshot;
+use desk_mic::extras::pick::{self, Pressed};
+use desk_mic::extras::shortcut::Shortcut as Keys;
 use desk_mic::extras::Joined;
 use desk_mic::screens::{Screens, left_muted};
 use desk_search::peek::Peek;
@@ -19,10 +20,26 @@ use windows_sys::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastErr
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use crate::tray::KEYS_AGAIN;
+use crate::tray::{KEYS_AGAIN, WIN_V_CHECK, WIN_V_TIMER, dock_session};
+use desk_control::win_v::{self, Hook, WinV};
+use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 #[cfg(not(feature = "released"))]
 pub(crate) mod search_fixture;
+
+// The existing tray timer schedules at most one job on Start's loop.
+// A frozen window must never collect a queue of heartbeat messages.
+fn probe_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if PENDING.swap(true, Ordering::AcqRel) { return; }
+    if desk_search::stage::run(|| {
+        win_v::start_beat();
+        PENDING.store(false, Ordering::Release);
+    }).is_err() {
+        PENDING.store(false, Ordering::Release);
+    }
+}
 
 fn start_search(home: &std::path::Path, host: Arc<dyn desk_search::Host>) -> Search {
     #[cfg(not(feature = "released"))]
@@ -37,6 +54,8 @@ pub const SEARCH: usize = 1;
 pub const CLIPS: usize = 2;
 /// The search too, for as long as another program has Alt+Space.
 const SEARCH_MEANWHILE: usize = 3;
+/// The next sound output, once he's picked keys for it.
+const OUTPUT: usize = 5;
 
 struct Shortcut {
     id: usize,
@@ -52,7 +71,7 @@ const CTRL_ALT_SPACE: Shortcut = Shortcut { id: SEARCH_MEANWHILE, with: MOD_CONT
 const CTRL_ALT_V: Shortcut = Shortcut { id: CLIPS, with: MOD_CONTROL | MOD_ALT, key: 'V' as u32, name: "Ctrl+Alt+V", test: VK_F22 };
 /// Other programs have both of the search's shortcuts.
 const NO_SHORTCUT: &str = "No shortcut";
-pub const SEARCH_WORDS: [&str; 5] = ["", "Off", "Alt Space", "Ctrl Alt Space", NO_SHORTCUT];
+pub const SEARCH_WORDS: [&str; 5] = ["", "Off", "Alt+Space", "Ctrl+Alt+Space", NO_SHORTCUT];
 
 /// How often one that's taken is asked for again. Only then does anything wake up for it.
 const AGAIN: u32 = 3000;
@@ -113,12 +132,12 @@ impl desk_search::Host for Things {
         match id {
             "off" if PRIVATE_BUILD => failed(self.engine.lights_off()),
             "memory" => {
-                let ours = std::env::current_exe().map_err(|e| e.to_string())?;
-                Command::new(ours).args(["--window", "pc"]).spawn().map(drop).map_err(|e| e.to_string())
+                crate::tray::ask("pc"); // the tray keeps track of the window, so it's the one that opens it
+                Ok(())
             }
             _ => match id.strip_prefix("look:") {
                 Some(name) if PRIVATE_BUILD => failed(self.engine.use_look(name)),
-                _ => Err("that's not one of Rocker's own things any more".into()),
+                _ => Err("This Rocker action is no longer available.".into()),
             },
         }
     }
@@ -142,11 +161,18 @@ pub fn memory_of(s: &Snapshot) -> Memory {
     }
 }
 
-struct ClipLog(Arc<Engine>);
+struct ClipLog(Arc<Engine>, isize);
 
 impl desk_clipboard::Host for ClipLog {
     fn log(&self, line: &str) {
         self.0.log().line(line);
+    }
+
+    fn history_changed(&self) {
+        if self.1 != 0 {
+            // SAFETY: a notification without pointers to the tray which owns this clipboard.
+            unsafe { PostMessageW(self.1 as HWND, WIN_V_CHECK, 0, 0) };
+        }
     }
 }
 
@@ -157,12 +183,12 @@ fn may_keep_clips() -> bool {
     desk_control::fake::folder().is_some() || desk_control::place::protected()
 }
 
-fn start_clips(engine: &Arc<Engine>) -> Option<Clipboard> {
+fn start_clips(engine: &Arc<Engine>, window: HWND) -> Option<Clipboard> {
     if !may_keep_clips() {
         return None;
     }
     let folder = engine.home().join("clips");
-    let log = Arc::new(ClipLog(engine.clone()));
+    let log = Arc::new(ClipLog(engine.clone(), window as isize));
     #[cfg(not(feature = "released"))]
     if desk_control::fake::folder().is_some() {
         use desk_clipboard::win::{Back, Station};
@@ -196,7 +222,7 @@ fn start_clips(engine: &Arc<Engine>) -> Option<Clipboard> {
 /// Switch clipboard history on before the tray has started, for install.ps1. It keeps what he copies for as long as it did.
 pub fn turn_clips_on(engine: &Arc<Engine>) -> Result<()> {
     save_clipboard_opt_in(&engine.home().join("clips"), || {
-        let Some(clips) = start_clips(engine) else { return false };
+        let Some(clips) = start_clips(engine, std::ptr::null_mut()) else { return false };
         clips.core().keeper.change(|s| s.on = true);
         clips.stop();
         true
@@ -257,6 +283,21 @@ pub struct Helpers {
     space: Option<Peek>,
     clips: Option<Clipboard>,
     mic: Option<Screens>,
+    win_v: Option<WinV>,
+    shortcut: Option<Hook>,
+    win_v_active: bool,
+    start_active: bool,
+    start_ready: bool,
+    dock_frame: bool,
+    game_check: Option<(u32, std::time::Instant, bool)>,
+    checked_backup: bool,
+    win_v_error: Option<String>,
+    #[cfg(not(feature = "released"))]
+    chord: desk_control::win_v::Chord,
+    /// The keys that switch the sound output, and whether Windows gave them to us.
+    output: (Option<Keys>, bool),
+    /// Follows the microphones for the red lights while there's no icon to do it.
+    ears: Option<desk_mic::Mics>,
     /// Shortcuts another program has.
     waiting: Vec<Shortcut>,
 }
@@ -264,12 +305,19 @@ pub struct Helpers {
 impl Helpers {
     /// `window` hears about the shortcuts, and has to be this thread's own.
     pub fn start(window: HWND, engine: Arc<Engine>, memory: LastMemory) -> Helpers {
-        let clips = start_clips(&engine);
+        let clips = start_clips(&engine, window);
         // Its first opening would start the window toolkit, and that's the slowest part of it. The search does this itself.
         if clips.as_ref().is_some_and(Clipboard::is_on) {
             Search::warm_up();
         }
-        let mut h = Helpers { window, engine, memory, search: None, search_shortcut: false, dock: false, space: None, clips, mic: None, waiting: vec![] };
+        let win_v = may_keep_clips().then(|| WinV::new(engine.home()));
+        let mut h = Helpers {
+            window, engine, memory, search: None, search_shortcut: false, dock: false, space: None, clips, mic: None,
+            win_v, shortcut: None, win_v_active: false, start_active: false, start_ready: false, dock_frame: false,
+            game_check: None, checked_backup: false, win_v_error: None, output: (None, false), ears: None, waiting: vec![],
+            #[cfg(not(feature = "released"))]
+            chord: Default::default(),
+        };
         if h.clips.is_some() {
             h.take_or_wait(CTRL_ALT_V);
         }
@@ -337,6 +385,7 @@ impl Helpers {
 
     /// Start or stop the search, the preview, and the microphone's icon, whichever the settings say now.
     pub fn settings_changed(&mut self) {
+        self.check_win_v();
         // A file that can't be read for a moment changes nothing.
         let Ok(settings) = self.engine.settings() else { return };
         // In a test it would hear his real keys.
@@ -348,15 +397,8 @@ impl Helpers {
             peek.stop();
         }
         // A mute outlives everything here, so for as long as ours is on, there's an icon to end it with.
-        let mic = settings.mic || left_muted(self.engine.home());
-        if mic && self.mic.is_none() {
-            self.mic = Some(start_mic(&self.engine, self.window));
-        } else if !mic {
-            if self.mic.take().is_some() {
-                crate::tray::dock_session::clear_mic();
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(self.window, crate::tray::dock_session::DOCK_STATUS, 1, 0); }
-            }
-        }
+        self.need_mic(settings.mic, settings.red_listening);
+        self.output_keys(settings.output_keys.as_deref().and_then(Keys::read).filter(|k| k.may_be_ours().is_ok()));
         if self.search_shortcut != settings.search {
             self.search_shortcut = settings.search;
             if settings.search {
@@ -370,9 +412,221 @@ impl Helpers {
         self.need_search();
     }
 
+    /// Have these switch the sound output from now on, or none.
+    fn output_keys(&mut self, keys: Option<Keys>) {
+        if self.output.0 == keys && (self.output.1 || keys.is_none()) {
+            return;
+        }
+        if self.output.1 {
+            unsafe { UnregisterHotKey(self.window, OUTPUT as i32) };
+        }
+        let ours = keys.is_some_and(|k| {
+            // A test must never take keys he's using, not even from another desktop.
+            if desk_control::fake::folder().is_some() {
+                self.engine.log().line(&format!("would take the shortcut {k}"));
+                return true;
+            }
+            let with = [(k.ctrl, MOD_CONTROL), (k.alt, MOD_ALT), (k.shift, MOD_SHIFT)].into_iter().filter(|(on, _)| *on).fold(MOD_NOREPEAT, |all, (_, m)| all | m);
+            let took = unsafe { RegisterHotKey(self.window, OUTPUT as i32, with, k.key as u32) } != 0;
+            self.engine.log().line(&format!("{} the shortcut {k}{}", if took { "ok" } else { "skipped" }, if took { " is ours" } else { ": another program has it" }));
+            took
+        });
+        self.output = (keys, ours);
+    }
+
+    /// Ask him which keys, in a small window of its own. What he picks is saved, and then the settings are read again.
+    pub fn pick_output_keys(&mut self) {
+        // Pressing the ones he has would switch the sound, and never reach that window.
+        let now = self.output.0;
+        self.output_keys(None);
+        let (engine, window) = (self.engine.clone(), self.window as isize);
+        let save = move |keys: Option<Keys>| {
+            engine.edit_settings(|s| s.output_keys = keys.map(|k| k.to_string())).map_err(|_| "That couldn't be saved".to_string())
+        };
+        let try_it = move |pressed: Option<Pressed>| match pressed {
+            Some(Pressed::Shortcut(k)) if desk_control::fake::folder().is_none() && !desk_mic::extras::hands::is_free(&k) => {
+                Err(format!("Another program has {k}. Try other keys"))
+            }
+            Some(Pressed::Shortcut(k)) => save(Some(k)),
+            Some(Pressed::Remove) => save(None),
+            _ if now.is_none() => Err("Press the keys you want, or Esc".into()),
+            _ => Ok(()),
+        };
+        // Whatever he did, the settings say what's so now.
+        let closed = move |_| crate::tray::settings_changed(window);
+        if let Err(why) = pick::open(pick::What::Output, now.map(|k| k.on_button()).unwrap_or_default(), try_it, closed) {
+            self.engine.log().line(&format!("FAILED the sound output's shortcut: {why}"));
+            self.output_keys(now);
+        }
+    }
+
+    pub fn check_win_v(&mut self) {
+        win_v::beat();
+        let Some(choice) = &self.win_v else { return };
+        let clips = choice.on() && self.clips.as_ref().is_some_and(|c| c.ready() && c.is_on());
+        let start = self.dock && self.dock_frame && self.start_ready && self.can_search();
+        let wanted = clips || start;
+        // The timer exists only while opted in. A game can start or end without a foreground change.
+        // SAFETY: the window and this timer number belong to this thread.
+        let watching = unsafe {
+            if wanted { SetTimer(self.window, WIN_V_TIMER, 1000, None) != 0 }
+            else { KillTimer(self.window, WIN_V_TIMER); false }
+        };
+        let fake = desk_control::fake::folder();
+        if !watching { self.game_check = None; }
+        let in_charge = start && crate::tray::dock_in_charge();
+        let take = watching && (clips || in_charge) && match &fake {
+            Some(folder) => !folder.join("game.running").exists(),
+            None if crate::tray::full_screen() => {
+                self.game_check = None;
+                false
+            }
+            None => {
+                let pid = crate::tray::front_process();
+                // A process snapshot is much dearer than checking the front window. Refresh at once on
+                // switching apps, and catch background launches every five seconds.
+                match self.game_check {
+                    Some((last, at, game)) if last == pid && at.elapsed().as_secs() < 5 => !game,
+                    _ => {
+                        let game = desk_ram::games::running().is_some();
+                        self.game_check = Some((pid, std::time::Instant::now(), game));
+                        !game
+                    }
+                }
+            }
+        };
+        let clips = take && clips;
+        let start = take && in_charge;
+        if start {
+            #[cfg(not(feature = "released"))]
+            let silent = fake.as_ref().is_some_and(|folder| folder.join("start.silent").is_file());
+            #[cfg(feature = "released")]
+            let silent = false;
+            if !silent { probe_start(); }
+        }
+        if self.shortcut.as_ref().is_some_and(|h| !h.alive()) {
+            self.shortcut = None;
+        }
+        let flags = u8::from(clips) * win_v::CLIPS | u8::from(start) * win_v::START;
+        if self.win_v_active == clips && self.start_active == start && self.win_v_error.is_none()
+            && (fake.is_some() || self.shortcut.is_some()) && flags != 0 {
+            return;
+        }
+        let before = (self.win_v_active, self.start_active);
+        let mut apply = || -> Result<()> {
+            if flags == 0 { self.shortcut = None; }
+            else if let Some(h) = &self.shortcut { h.enable(flags); }
+            else if fake.is_none() {
+                self.shortcut = Some(Hook::start(self.window, crate::tray::CLIPS, crate::tray::WIN_START, flags)?);
+            }
+            self.start_active = start;
+            if clips && !self.win_v_active { choice.pause_windows()?; }
+            if !clips && (self.win_v_active || self.win_v_error.is_some() || !self.checked_backup) { choice.restore()?; }
+            self.checked_backup = true;
+            self.win_v_active = clips;
+            Ok(())
+        };
+        if let Err(e) = apply() {
+            // A clipboard setting error shouldn't take down Start.
+            self.start_active = start && (fake.is_some() || self.shortcut.is_some());
+            if self.start_active {
+                if let Some(h) = &self.shortcut { h.enable(win_v::START); }
+            } else { self.shortcut = None; }
+            self.win_v_active = false;
+            let problem = match choice.restore() {
+                Ok(()) => e.to_string(),
+                Err(undo) => format!("{e}. Windows history couldn't be restored: {undo}"),
+            };
+            if self.win_v_error.as_ref() != Some(&problem) {
+                self.engine.log().line(&format!("FAILED Windows shortcuts: {problem}"));
+                self.win_v_error = Some(problem);
+            }
+        } else {
+            self.win_v_error = None;
+            if before.0 != self.win_v_active {
+                self.engine.log().line(if self.win_v_active { "ok Win+V opens Rocker" } else { "ok Win+V released" });
+            }
+            if before.1 != self.start_active {
+                self.engine.log().line(if self.start_active { "ok Windows key opens Rocker Start" } else { "ok Windows key released" });
+            }
+        }
+    }
+
+    #[cfg(not(feature = "released"))]
+    pub fn try_history(&self, on: bool) {
+        if desk_control::fake::on() && let Some(c) = &self.clips { c.turn(on); }
+    }
+
+    #[cfg(not(feature = "released"))]
+    pub fn try_chord(&self, vk: usize, flags: isize) -> bool {
+        if !desk_control::fake::on() { return false }
+        let enabled = u8::from(self.win_v_active) * win_v::CLIPS | u8::from(self.start_active) * win_v::START;
+        let held = |k| match k {
+            VK_LWIN => flags & 1 != 0,
+            VK_SHIFT => flags & 2 != 0,
+            VK_CONTROL => flags & 4 != 0,
+            VK_MENU => flags & 8 != 0,
+            _ => false,
+        };
+        self.chord.route(win_v::live_shortcuts(enabled), vk as u32, flags as u32 & 0x80, held, |key| {
+            let message = if key == VK_V { crate::tray::CLIPS } else { crate::tray::WIN_START };
+            // SAFETY: exactly the message sent by the real shortcut. No input injection in tests.
+            unsafe { PostMessageW(self.window, message, 0, 0) != 0 }
+        })
+    }
+
     pub fn set_dock(&mut self, on: bool) {
+        if self.dock == on { return; }
         self.dock = on;
+        self.start_ready = false;
+        self.dock_frame = false;
+        if !on { self.check_win_v(); }
         self.need_search();
+        if let Ok(settings) = self.engine.settings() { self.need_mic(settings.mic, settings.red_listening); }
+    }
+
+    fn need_mic(&mut self, enabled: bool, red: bool) {
+        // The dock replaces Windows' recording indicator for this session.
+        // Keep the user's separate microphone preference unchanged.
+        let wanted = self.dock || enabled || left_muted(self.engine.home());
+        if wanted && self.mic.is_none() {
+            self.mic = Some(start_mic(&self.engine, self.window));
+        } else if !wanted && self.mic.take().is_some() {
+            crate::tray::dock_session::clear_mic();
+            dock_session::hears(self.window as isize, None);
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(self.window, crate::tray::dock_session::DOCK_STATUS, 1, 0); }
+        }
+        // In a test these are the made-up microphones, as they are for the icon.
+        let ears = PRIVATE_BUILD && red && self.mic.is_none();
+        if ears && self.ears.is_none() {
+            let (to, window) = (self.engine.clone(), self.window as isize);
+            let log: desk_mic::Log = Arc::new(move |line| to.log().line(line));
+            // It keeps no list and changes nothing.
+            self.ears = Some(desk_mic::Mics::start(log, Default::default(), false, move |now| dock_session::hears(window, Some(&now))));
+        } else if !ears && self.ears.take().is_some() && self.mic.is_none() {
+            dock_session::hears(self.window as isize, None);
+        }
+    }
+
+    pub fn dock_drawn(&mut self) {
+        if !self.dock || self.dock_frame { return }
+        self.dock_frame = true;
+        // A live process alone doesn't mean Start can accept a press. Wait for its window thread to answer.
+        let window = self.window as isize;
+        let _ = std::thread::Builder::new().name("Start ready".into()).spawn(move || {
+            let _ = desk_search::stage::run(move || {
+                win_v::start_beat();
+                // SAFETY: no pointers, to the tray that started this dock.
+                unsafe { PostMessageW(window as HWND, crate::tray::WIN_START_READY, 0, 0); }
+            });
+        });
+    }
+
+    pub fn start_ready(&mut self) {
+        if self.dock && self.dock_frame {
+            self.start_ready = true;
+            self.check_win_v();
+        }
     }
 
     fn need_search(&mut self) {
@@ -398,9 +652,9 @@ impl Helpers {
         } else if !self.search_shortcut {
             ""
         } else if !self.waiting.iter().any(|s| s.id == SEARCH) {
-            "Alt Space"
+            "Alt+Space"
         } else if !self.waiting.iter().any(|s| s.id == SEARCH_MEANWHILE) {
-            "Ctrl Alt Space"
+            "Ctrl+Alt+Space"
         } else {
             NO_SHORTCUT
         }
@@ -416,6 +670,17 @@ impl Helpers {
             SEARCH | SEARCH_MEANWHILE if self.search_shortcut => self.start_menu(),
             SEARCH | SEARCH_MEANWHILE => {},
             CLIPS => self.clips.iter().for_each(Clipboard::open),
+            OUTPUT => {
+                let engine = self.engine.clone();
+                std::thread::spawn(move || {
+                    let done = desk_tools::sound::next_output();
+                    engine.log().line(&match &done {
+                        Ok(name) => format!("ok the sound plays on {name} now"),
+                        Err(why) => format!("FAILED switching the sound output: {why}"),
+                    });
+                    desk_mic::extras::sign::show_output(done, move |line| engine.log().line(line));
+                });
+            }
             _ => {}
         }
     }
@@ -434,7 +699,9 @@ impl Helpers {
     }
 
     pub fn open_mic(&self) {
-        self.mic.iter().for_each(|m| m.handle().open_panel());
+        if let Some(mic) = &self.mic {
+            if self.dock { mic.handle().open_from_dock(); } else { mic.handle().open_panel(); }
+        }
     }
 
     pub fn devices_changed(&self) {
@@ -448,10 +715,21 @@ impl Helpers {
         }
     }
 
+    pub fn release_win_v(&mut self) {
+        self.shortcut = None;
+        self.win_v_active = false;
+        self.start_active = false;
+        if let Some(choice) = self.win_v.take() && let Err(e) = choice.restore() {
+            self.engine.log().line(&format!("FAILED restoring Windows clipboard history: {e}"));
+        }
+    }
+
     /// Before the program ends: close their windows, and save what's on its way.
     pub fn stop(&mut self) {
+        self.release_win_v();
         [SEARCH, SEARCH_MEANWHILE, CLIPS].into_iter().for_each(|id| self.let_go(id));
-        self.mic = None;
+        self.output_keys(None);
+        (self.mic, self.ears) = (None, None);
         if let Some(peek) = self.space.take() {
             peek.stop();
         }

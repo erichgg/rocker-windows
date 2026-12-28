@@ -110,7 +110,7 @@ impl Extras {
         self.inner.set(new)
     }
 
-    /// "Ctrl Alt M", for the panel's button. Empty while the shortcut is switched off, or another program has it.
+    /// "Ctrl+Alt+M", for the panel's button. Empty while the shortcut is switched off, or another program has it.
     pub fn keys(&self) -> String {
         if self.inner.ours.load(Relaxed) { self.settings().shortcut.on_button() } else { String::new() }
     }
@@ -120,9 +120,9 @@ impl Extras {
         let s = self.settings();
         let key = shortcut::key_name(s.talk_key).unwrap_or_default();
         vec![
-            Switch { id: "shortcut", text: format!("{} mutes and unmutes", s.shortcut.on_button()), on: s.shortcut_on },
-            Switch { id: "sign", text: "Show a sign when it changes".into(), on: s.sign },
-            Switch { id: "sound", text: "Play a quiet sound when it changes".into(), on: s.sound },
+            Switch { id: "shortcut", text: if s.talk { format!("{} turns push to talk on or off", s.shortcut.on_button()) } else { format!("{} mutes and unmutes", s.shortcut.on_button()) }, on: s.shortcut_on },
+            Switch { id: "sign", text: "Show mute changes on screen".into(), on: s.sign },
+            Switch { id: "sound", text: "Play a quiet sound when mute changes".into(), on: s.sound },
             Switch { id: "talk", text: if s.talk { format!("Muted unless you hold {key}") } else { "Push to talk".into() }, on: s.talk },
         ]
     }
@@ -150,6 +150,7 @@ impl Extras {
         let has = match what {
             What::Shortcut => s.shortcut.on_button(),
             What::TalkKey => shortcut::key_name(s.talk_key).unwrap_or_default(),
+            What::Output => return Err("the sound output's shortcut isn't the microphone's".into()),
         };
         // Pressing the one he has would mute, and never reach the window. Nothing is saved until he chooses.
         self.inner.send(Msg::Settings(Settings { shortcut_on: false, talk: false, ..s }));
@@ -161,6 +162,7 @@ impl Extras {
                 (What::Shortcut, _) => Settings { shortcut_on: true, ..s },
                 (What::TalkKey, Some(Pressed::TalkKey(talk_key))) => Settings { talk_key, talk: true, ..s },
                 (What::TalkKey, _) => Settings { talk: true, ..s },
+                (What::Output, _) => s,
             };
             if what == What::Shortcut && !inner.fixture && !hands::is_free(&new.shortcut) {
                 return Err(format!("Another program has {}. Try another one", new.shortcut.on_button()));

@@ -87,7 +87,7 @@ impl Extras for Extra {
         self.0.lock().unwrap().handle = Some(mic);
     }
     fn keys(&self) -> String {
-        "Ctrl Alt M".into()
+        "Ctrl+Alt+M".into()
     }
     fn changed(&mut self, was: &Now, now: &Now) {
         self.0.lock().unwrap().news.push((was.all_muted(), now.all_muted()));
@@ -107,7 +107,7 @@ fn the_icon_follows_every_change() {
     let (made, home, noted) = (Made::new(World::usual()), Folder::new("icon"), Arc::new(Mutex::new(Noted::default())));
     let screens = Screens::start_made(made.clone(), quiet(), &home.0, Some(Box::new(Extra(noted.clone()))));
     let mic = screens.handle();
-    until("the icon shows who's listening", || says(&made) == "Live 1 app is listening\nDiscord");
+    until("the icon shows who's listening", || says(&made) == "Live 1 app is listening\nRecorder");
     assert!(made.get().writes.is_empty(), "starting changes nothing");
 
     mic.toggle();

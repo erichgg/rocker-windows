@@ -649,15 +649,60 @@ function Assert-NoWindow([string]$File) {
     }
 }
 
+# The installed dock, installed tray and verified package can each
+# undo the same handover. Older builds may lack this command.
+function Get-TaskbarRestorePrograms([string]$File, $Package) {
+    $guards = @((Join-Path (Split-Path $File) 'rocker-dock.exe'), $File)
+    if ($Package -is [hashtable]) { $guards += @($Package['rocker-dock.exe'], $Package['Rocker.exe']) }
+    foreach ($guard in $guards) {
+        if (-not $guard -or -not (Test-Path -LiteralPath $guard -PathType Leaf)) { continue }
+        if (Test-Has $guard '--restore-taskbar') { $guard }
+    }
+}
+
 # End the copy in the tray.
 function Stop-Tray([string]$File) {
     Assert-NoWindow $File
+    $askedToQuit = $false
     if (Get-Running $File) {
         $short = [IO.Path]::GetFileNameWithoutExtension($File)
         $went = Invoke-Program $File '--quit' (Split-Path $File)
         if ($null -eq $went) { Start-Stopped; Done 1 "$short didn't answer --quit in $Wait seconds, so nothing was changed. End it from its icon by the clock, then run this again, or give it longer with -Wait." $again }
         if (Get-Running $File) { Start-Stopped; Done 1 "$short is still running after it was asked to end, so nothing was changed. End it from its icon by the clock, then run this again." $again }
         $script:stopped = @($script:stopped) + $File
+        $askedToQuit = $true
+    }
+    # All three paths (update, undo and removal) stop here before replacing
+    # either executable that can recover a power-cut marker.
+    if ($publicPackage -or $File -ne $program) { return }
+    $marker = Join-Path $data 'taskbar-before-dock.txt'
+    $owed = Join-Path $data 'taskbar-auto-hide-owed.txt'
+    $dock = Join-Path (Split-Path $File) 'rocker-dock.exe'
+    # The watcher and the bar outlive --quit. Get-Running matches the
+    # installed path, so another checkout never holds up this update.
+    if ($askedToQuit -or (Get-Running $dock)) {
+        $grace = [Diagnostics.Stopwatch]::StartNew()
+        while ($grace.ElapsedMilliseconds -lt 10000 -and
+               ((Get-Running $dock) -or (Test-Path -LiteralPath $marker))) {
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    if (-not $Test -and ((Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath $owed))) {
+        $package = Get-Variable -Name files -ValueOnly -ErrorAction SilentlyContinue
+        $tried = $false
+        foreach ($guard in (Get-TaskbarRestorePrograms $File $package)) {
+            if ($tried) { Start-Sleep -Milliseconds 250 }
+            if (-not (Test-Path -LiteralPath $marker) -and -not (Test-Path -LiteralPath $owed)) { break }
+            $null = Invoke-Program $guard ('--restore-taskbar "' + $data + '"') $data
+            $tried = $true
+        }
+    }
+    if ((Test-Path -LiteralPath $marker) -or (Get-Running $dock)) {
+        Start-Stopped
+        Done 1 "Windows' taskbar could not be restored or Rocker's taskbar is still running. The current Rocker files were kept." $again
+    }
+    if (Test-Path -LiteralPath $owed) {
+        Say "Windows did not confirm its taskbar auto-hide setting."
     }
 }
 
@@ -809,6 +854,30 @@ function Clear-Mute([scriptblock]$BeforeFailure) {
     Say 'Your microphones were muted, and nothing would be left to unmute them with. So they are unmuted now.'
 }
 
+# A clean tray exit already restored Windows. Recover a crashed tray before removing the only
+# program that knows the backup format. Keep the preference, so a cancelled install can restart it.
+function Clear-WinV([scriptblock]$BeforeFailure) {
+    try {
+        if ($Test) {
+            $fixture = Join-Path $data 'win-v-values.json'
+            if (-not [IO.File]::Exists($fixture)) { return }
+            $saved = ([IO.File]::ReadAllText($fixture) | ConvertFrom-Json).WinVBefore
+        } else {
+            $saved = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Rocker', 'WinVBefore', $null)
+        }
+        if ($null -eq $saved) { return }
+        if (-not [IO.File]::Exists($program) -or -not (Test-Has $program '--win-v') -or (Invoke-Program $program '--win-v restore' $data) -ne 0) {
+            throw 'Rocker could not restore the saved clipboard setting.'
+        }
+    } catch {
+        if ($BeforeFailure) { & $BeforeFailure }
+        Start-Stopped
+        Done 3 "Windows clipboard history needs attention. $($_.Exception.Message) See desk.log in $data." $again 'win-v'
+    }
+    Add-Changed 'win-v'
+    Say 'Restored your Windows clipboard history setting after an interrupted session.'
+}
+
 # The part in Program Files needs an administrator. This is asked before anything is changed, and it never starts Windows'
 # question for someone who isn't there to answer it. A run that's already an administrator's has nothing to ask.
 function Assert-CanBeAdministrator([string]$What) {
@@ -859,6 +928,7 @@ exit 9
 # Why the administrator's part didn't happen, and the code this script ends with for it.
 function Stop-AfterStep([int]$Code, [string]$Nothing) {
     Start-Stopped
+    if ($changed -contains 'win-v') { $Nothing = 'The interrupted clipboard session was recovered.' }
     if ($changed -contains 'microphones-unmuted') { $Nothing += ' Your microphones were unmuted before Windows asked, and they still are.' }
     switch ($Code) {
         -1 { Done 3 "Windows asked, and the answer was No. $Nothing Run this again and choose Yes." $againThere 'windows-yes' }
@@ -1075,6 +1145,7 @@ if ($Undo) {
             if (-not (Test-Has $wasProgram 'mic-muted.txt')) {
                 Clear-Mute { if ($restoredTask) { Remove-Task $was }; [IO.File]::Delete($legacyUndo) }
             }
+            Clear-WinV { if ($restoredTask) { Remove-Task $was }; [IO.File]::Delete($legacyUndo) }
             $rockerTask = Join-Path $before 'rocker-task.xml'
             $retiredTask = Test-Task $name
             if ($retiredTask) {
@@ -1137,6 +1208,7 @@ if ($Undo) {
     if ($DryRun) { Done 0 'Nothing was changed.' }
     Stop-Tray $program
     if (-not (Test-Has $earlier 'mic-muted.txt')) { Clear-Mute }
+    Clear-WinV
     if (-not $Test -and -not (Test-Administrator)) { Say "Windows will ask you once. It's to put the earlier $name back in Program Files." }
     $code = Invoke-Step 'back' @{}
     if ($code -ne 0) { Stop-AfterStep $code 'Nothing else was changed.' }
@@ -1191,6 +1263,7 @@ if ($Uninstall) {
         Start-Stopped
         Done 4 'Uninstall stopped before removing the programs. Run it again once Windows can remove the task.' $again
     }
+    Clear-WinV { Restore-SignInTasks $retired }
     if (Test-Path -LiteralPath $program) {
         Clear-Mute { Restore-SignInTasks $retired }
         # In a test, his own taskbar menu isn't this copy's to take away.

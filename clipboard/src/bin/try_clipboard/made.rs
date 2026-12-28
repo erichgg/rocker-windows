@@ -107,14 +107,18 @@ impl World {
 
     /// 5,000 things, as varied as a month of copying.
     pub fn many() -> World {
+        Self::sample(5000)
+    }
+
+    pub fn sample(count: usize) -> World {
         let w = World::new("on=1\nkeep=30");
         let pick = |n: usize, from: &[&'static str]| from[n % from.len()];
         let a = ["harbor", "kitchen", "paper", "lantern", "recipe", "garden", "train", "window", "report", "summer", "bicycle", "atlas", "copper", "violin", "marble"];
         let b = ["map", "shelf", "notes", "ticket", "build", "plan", "photo", "invoice", "draft", "list", "sketch", "table", "letter"];
         let apps = ["Firefox", "Terminal", "Visual Studio Code", "Obsidian", "T3 Code", "File Explorer", "Discord"];
-        for n in 0..5000usize {
+        for n in 0..count {
             let (x, y, z) = (pick(n * 7 + n / 15, &a), pick(n * 5 + n / 13, &b), pick(n * 11 + 3, &a));
-            let (from, ago) = (pick(n * 3 + n / 7, &apps), (n as u64 * 29 * DAY) / 5000);
+            let (from, ago) = (pick(n * 3 + n / 7, &apps), (n as u64 * 29 * DAY) / count as u64);
             match n % 50 {
                 0 | 1 => w.text(&format!("https://example.com/{x}/{y}-{n}?from={z}"), from, ago),
                 2 => w.text(&format!("#{:06X}", n * 3331 % 0xFFFFFF), from, ago),

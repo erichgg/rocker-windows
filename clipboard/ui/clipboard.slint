@@ -109,6 +109,7 @@ component Ring inherits Rectangle {
 // Underlined words that can be pressed.
 component Link inherits Rectangle {
     in property <string> text;
+    out property <bool> has-focus: keys.has-focus;
     callback clicked();
     width: words.preferred-width;
     height: T.rem * 1.5;
@@ -174,7 +175,7 @@ component Settings inherits Rectangle {
             x: 0;
             y: T.rem * 5;
             width: 100%;
-            text: "Pinned things stay until you unpin them.";
+            text: "Pinned items stay until you unpin or delete them.";
         }
     }
     skips := Title {
@@ -187,29 +188,32 @@ component Settings inherits Rectangle {
         x: skips.x;
         y: skips.y + T.rem * 1.85;
         width: root.half;
-        text: "Rocker skips marked copies, known password apps, and text that looks like a key. Private windows and browser extensions can leave passwords unmarked. Rocker can keep those.";
+        text: "Rocker skips marked copies, known password apps, and likely secrets. In Firefox it also skips short plain words and passphrases. Ctrl+V still works. Rocker can save unmarked passwords from private windows and browser extensions.";
     }
     property <length> gap: T.rem * 0.5;
+    property <bool> pins: root.all > root.loose;
+    property <bool> one-row: root.flat && done.width + off.width + loose.width + wipe.width + 3 * root.gap <= root.width - 2 * root.left;
     property <length> last: root.height - T.rem * 3.25;
-    done := Btn { x: root.left; y: root.flat ? root.last : root.last - self.height - root.gap; text: "Done"; clicked => { root.done(); } }
+    done := Btn { x: root.left; y: root.one-row ? root.last : root.last - self.height - root.gap; text: "Done"; clicked => { root.done(); } }
     off := Btn {
         x: done.x + done.width + root.gap;
         y: done.y;
-        text: root.retry-off ? "Retry off" : root.on ? "Turn off" : "Turn on";
+        text: root.retry-off ? "Retry turning off" : root.on ? "Turn off" : "Turn on";
         clicked => { root.turn(!root.on && !root.retry-off); }
     }
     loose := Btn {
-        x: root.flat ? off.x + off.width + root.gap : root.left;
+        x: root.one-row ? off.x + off.width + root.gap : root.left;
         y: root.last;
         text: root.asking == 1 ? "Clear " + root.loose + "?" : "Clear all but pinned";
         go: root.asking == 1;
         enabled: root.loose > 0;
         clicked => { if (root.asking == 1) { root.asking = 0; root.clear-loose(); } else { root.asking = 1; } }
     }
-    Btn {
+    wipe := Btn {
         x: loose.x + loose.width + root.gap;
         y: root.last;
-        text: root.asking == 2 ? "Clear all " + root.all + "?" : "Clear everything";
+        text: root.asking == 2 ? "Clear all " + root.all + (root.pins ? ", including pinned items?" : "?")
+            : root.pins ? "Clear everything, including pinned items" : "Clear everything";
         go: root.asking == 2;
         clicked => { if (root.asking == 2) { root.asking = 0; root.clear-all(); } else { root.asking = 2; } }
     }
@@ -233,6 +237,8 @@ export component ClipWindow inherits Window {
     in property <string> note;
     in property <string> trouble;
     in property <string> foot;
+    in property <bool> offer;
+    callback keep-firefox();
     in property <bool> on: true;
     in property <bool> retry-off;
     in property <bool> manage;
@@ -256,7 +262,7 @@ export component ClipWindow inherits Window {
     callback edited();
     callback move(int, bool);
     callback pick(int);
-    // "paste", "pin", or "forget"
+    // "paste", "plain", "pin", or "forget"
     callback do(string);
     callback escape();
     callback turn(bool);
@@ -278,7 +284,8 @@ export component ClipWindow inherits Window {
     property <length> list-wide: root.width * 1.35 / 2.35;
     property <length> foot-tall: T.rem * 2.7;
     property <length> body-tall: root.height - field.height - root.foot-tall - trouble.tall;
-    property <bool> flat: root.body-tall < T.rem * 22;
+    // The pinned-items warning needs both columns, even on a tall screen.
+    property <bool> flat: root.body-tall < T.rem * 22 || root.all > root.loose;
 
     FocusScope {
         focus-on-click: false;
@@ -287,9 +294,13 @@ export component ClipWindow inherits Window {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape && root.settings) { root.hide-settings(); return accept; }
             if (root.settings) { return reject; }
+            if (e.text == Key.Return && e.modifiers.shift && !e.modifiers.control) { root.do("plain"); return accept; }
             if (e.modifiers.control && e.text == "p") { root.do("pin"); return accept; }
             if (e.text == Key.Delete && (root.typed == "" || e.modifiers.shift)) { root.do("forget"); return accept; }
-            if (e.text == Key.Tab) { change.focus(); return accept; }
+            if (e.text == Key.Tab) {
+                if (extra.visible && !extra.has-focus && (root.offer || change.has-focus)) { extra.focus(); } else { change.focus(); }
+                return accept;
+            }
             reject
         }
         key-pressed(e) => {
@@ -305,12 +316,12 @@ export component ClipWindow inherits Window {
 
         Rectangle {
             accessible-role: list;
-            accessible-label: "What you've copied";
+            accessible-label: "Clipboard history";
             // The keyboard is in the box, but what a screen reader should say is the chosen row.
             accessible-delegate-focus: root.chosen;
             field := Field {
                 y: 0;
-                hint: "Search what you've copied";
+                hint: "Search clipboard history";
                 status: root.found;
                 edited => { root.settings = false; root.edited(); }
                 moved(by, page) => { root.settings = false; root.move(by, page); }
@@ -436,10 +447,10 @@ export component ClipWindow inherits Window {
                 y: parent.height - self.height;
                 width: 100%;
                 first: root.pinned ? "Unpin" : "Pin";
-                first-keys: "Ctrl P";
+                first-keys: "Ctrl+P";
                 second: "Forget";
                 // With both shortcuts on the smallest screen, the buttons would take the preview's room.
-                second-keys: root.typed == "" ? "Del" : root.body-tall < T.rem * 14 ? "" : "Shift Del";
+                second-keys: root.typed == "" ? "Del" : root.body-tall < T.rem * 14 ? "" : "Shift+Del";
                 first-clicked => { root.do("pin"); }
                 second-clicked => { root.do("forget"); }
             }
@@ -479,16 +490,24 @@ export component ClipWindow inherits Window {
             }
             Soft {
                 x: T.rem * 2.8;
-                width: parent.width - self.x - change.width - T.rem * 2.2;
+                width: (extra.visible ? extra.x : change.x) - self.x - T.rem;
                 height: 100%;
-                text: root.foot;
+                text: root.offer && !root.settings ? "Your last copy from Firefox wasn't kept, because it could be a password." : root.foot;
                 accessible-role: AccessibleRole.text;
+            }
+            // Keep the clear commands available without turning history back on.
+            extra := Link {
+                visible: !root.settings && (root.offer || (root.manage && !root.on && !root.retry-off));
+                x: change.x - self.width - T.rem;
+                y: (parent.height - self.height) / 2;
+                text: root.offer ? "Keep it" : "Settings";
+                clicked => { if (root.offer) { root.keep-firefox(); } else { root.show-settings(); } }
             }
             change := Link {
                 x: parent.width - self.width - T.rem * 1.2;
                 y: (parent.height - self.height) / 2;
-                text: root.manage ? "Change" : "Turn on";
-                clicked => { if (root.manage) { root.show-settings(); } else { root.turn(true); field.start(); } }
+                text: root.on || root.retry-off ? "Change" : "Turn on";
+                clicked => { if (root.on || root.retry-off) { root.show-settings(); } else { root.hide-settings(); root.turn(true); } }
             }
         }
     }

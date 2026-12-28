@@ -157,14 +157,25 @@ pub fn inside(args: &[String]) -> u8 {
     0
 }
 
-/// With his real folders, read-only, and only numbers come out.
+/// With a folder argument, use the real index. By default run entirely on stand-ins.
 fn speed(mut out: std::fs::File, args: &[String]) {
-    let data = PathBuf::from(&args[0]);
-    let host = Arc::new(Desk::default());
+    // Without a folder, use only made-up files, apps, and windows.
+    let sample = args.is_empty().then(|| {
+        let world = World::new();
+        for i in 0..1200 {
+            world.put(&format!(r"Workshop\drafts\report {i} notes.md"), "");
+        }
+        world
+    });
+    let data = sample.as_ref().map_or_else(|| PathBuf::from(&args[0]), |w| w.home.join("data"));
+    let host = sample.as_ref().map_or_else(|| Arc::new(Desk::default()), |w| w.host.clone());
     let start = memory();
     let saved = data.join("search-names.bin").exists();
     let from = Instant::now();
-    let search = Search::start_with(Config::standard(&data), host.clone(), Arc::new(Quiet::default()));
+    let search = match &sample {
+        Some(world) => world.search(),
+        None => Search::start_with(Config::standard(&data), host.clone(), Arc::new(Quiet::default())),
+    };
     Search::warm_up();
     let shared = &search.core().watch.shared;
     let first = until(Duration::from_secs(60), || shared.names().len() > 1000);

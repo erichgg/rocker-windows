@@ -195,7 +195,7 @@ fn status(view: &View, screen: Rect, measure: &dyn Measure) -> Piece {
         at
     };
     let at = next(SMALL);
-    m.cell(CellId::Arrow, at, SMALL, SMALL, 8.0, "Tray icons".into(), false);
+    m.cell(CellId::Arrow, at, SMALL, SMALL, 8.0, "Show Windows’ taskbar briefly".into(), false);
     m.flat(Mark::Arrow, at + (SMALL - 18.0) / 2.0, 18.0, look.soft, false);
 
     let at = next(mic_wide);
@@ -555,7 +555,7 @@ pub(crate) mod tests {
                 "Paint, 3 windows, in front",
                 "Notes, not open",
                 "Mail, wants you",
-                "Tray icons",
+                "Show Windows’ taskbar briefly",
                 "Chatter is listening",
                 "Ethernet, connected",
                 "Speakers, 72",

@@ -4,21 +4,60 @@
 //! command is in settings.json as `jobs_command`, and without one the page is just as it was. It's only asked while the page
 //! is open. The names of chats are private, so they're shown and never written down.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
 use super::Key;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
 pub struct Jobs {
     version: u32,
+    #[serde(default, deserialize_with = "sample_time")]
     pub at: Option<u64>,
+    #[serde(default)]
     pub pc: Load,
     pub line: Option<String>,
+    pub quiet: Option<Vec<Quiet>>,
     pub jobs: Vec<Job>,
+    #[serde(skip)]
+    pub unknown_states: usize,
+    #[serde(default)]
     pub chats: Vec<Chat>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Quiet {
+    pub owner: Option<String>,
+    pub reason: Option<String>,
+    pub why: Option<String>,
+    pub project: Option<String>,
+    pub chat_info: Option<Chat>,
+    pub lead: Option<Chat>,
+    pub chat: Option<String>,
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+}
+
+impl Quiet {
+    pub fn booked_by(&self) -> Option<&str> {
+        self.chat_info.as_ref().and_then(|c| known(&c.title)).or_else(|| known(&self.owner))
+    }
+
+    pub fn purpose(&self) -> Option<&str> {
+        known(&self.why).or_else(|| known(&self.reason))
+    }
+
+    pub fn lead_title(&self) -> Option<&str> {
+        distinct_lead(self.lead.as_ref()?, self.chat_info.as_ref())
+    }
+
+    pub fn upcoming(&self, now: f64) -> Option<(f64, f64)> {
+        let (start, end) = (self.start?, self.end?);
+        // Stay inside the range of Windows FILETIME before converting to local time.
+        (start >= 0.0 && start < end && end > now && end < 253_402_300_800.0).then_some((start, end))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -101,8 +140,24 @@ pub struct Job {
     pub state: Option<String>,
     pub paused: Option<bool>,
     pub name: Option<String>,
+    #[serde(deserialize_with = "reported_why")]
+    pub why: Option<String>,
+    pub class: Option<String>,
+    pub pid: Option<u32>,
+    pub started: Option<u64>,
+    #[serde(deserialize_with = "creation_time")]
+    pub born_100ns: Option<i64>,
+    pub usual_s: Option<f64>,
     pub project: Option<String>,
     pub chat: Option<Chat>,
+    pub lead: Option<Chat>,
+    pub asked: Option<bool>,
+    pub booking_id: Option<String>,
+    pub reserved_since: Option<f64>,
+    pub expected_end: Option<f64>,
+    pub reserved_ram_gb: Option<f64>,
+    pub reserved_commit_gb: Option<f64>,
+    pub reserved_vram_gb: Option<f64>,
     pub seconds: Option<f64>,
     pub ram_gb: Option<f64>,
     pub commit_gb: Option<f64>,
@@ -113,6 +168,31 @@ pub struct Job {
     pub over_gb: Option<f64>,
     pub place: Option<u32>,
     pub waiting_for: Option<String>,
+}
+
+// Some providers sample between seconds. Only this display timestamp may
+// be rounded down. Process creation times still require an exact integer.
+fn sample_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Option::<f64>::deserialize(d)?.map(|t| {
+        if (0.0..253_402_300_800.0).contains(&t) {
+            Ok(t as u64)
+        } else {
+            Err(serde::de::Error::custom("invalid queue timestamp"))
+        }
+    }).transpose()
+}
+
+/// A present but null reason is a missing answer. A whole queue with no
+/// such field is an older provider and shouldn't get a Why row at all.
+fn reported_why<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(d)?.unwrap_or_default()))
+}
+
+/// Some queue tools quote FILETIME because a floating point number would lose
+/// the last digits. An unreadable time must never enable Stop.
+fn creation_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_i64().or_else(|| value.as_str()?.parse().ok()).filter(|n| *n > 0))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -129,6 +209,7 @@ pub struct Chat {
 pub struct Label {
     /// Its number, and the second it started, counted from 1970.
     pub process: (u32, i64),
+    pub born_100ns: Option<i64>,
     pub name: String,
     /// The chat and the project.
     pub note: String,
@@ -138,7 +219,7 @@ pub struct Label {
 
 impl Label {
     pub fn is(&self, key: Key) -> bool {
-        self.process.0 == key.id && (self.process.1 - seconds(key.born)).abs() <= 1
+        self.process == (key.id, seconds(key.born)) && self.born_100ns.is_none_or(|born| born == key.born)
     }
 }
 
@@ -156,7 +237,76 @@ fn known(text: &Option<String>) -> Option<&str> {
     text.as_deref().map(str::trim).filter(|t| !t.is_empty() && *t != "unknown")
 }
 
+fn distinct_lead<'a>(lead: &'a Chat, chat: Option<&Chat>) -> Option<&'a str> {
+    let title = known(&lead.title)?;
+    if let Some(chat) = chat {
+        let same = match (known(&lead.id), known(&chat.id)) {
+            (Some(a), Some(b)) => a == b,
+            _ => known(&chat.title) == Some(title),
+        };
+        if same {
+            return None;
+        }
+    }
+    Some(title)
+}
+
+pub fn work_name(class: &str) -> &str {
+    match class {
+        "compile" => "Build",
+        "check" => "Code check",
+        "codegen" => "Writing code",
+        "repo-inspect" => "Reading code",
+        "local-inference" => "Local model",
+        "gpu-3d" => "3D graphics",
+        "editor-run" => "Game in the editor",
+        "play-undrawn" => "Game without graphics",
+        "play" | "gaming" => "Game",
+        "browser" => "Browser",
+        "ocr" => "Reading text in images",
+        "research" => "Research",
+        "blender" => "Blender",
+        _ => class,
+    }
+}
+
+/// The queue can give us a script name instead of a description. Only tidy
+/// the filename. A program name alone says nothing about the work it does.
+fn script_label(name: &str) -> Option<String> {
+    let (program, file) = name.split_once(' ').unwrap_or(("", name));
+    let (stem, ext) = file.rsplit_once('.')?;
+    let interpreter = match ext.to_ascii_lowercase().as_str() {
+        "py" | "pyw" => matches!(program, "py" | "python" | "python3" | "pythonw"),
+        "js" | "cjs" | "mjs" | "ts" => program == "node",
+        "ps1" => matches!(program, "pwsh" | "powershell"),
+        "sh" => matches!(program, "sh" | "bash"),
+        _ => return None,
+    };
+    if !interpreter && !program.is_empty()
+        || !stem.chars().all(|c| c.is_alphanumeric() || "._- ()".contains(c)) {
+        return None;
+    }
+    let label = stem.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    (!label.is_empty()).then_some(label)
+}
+
 impl Job {
+    pub fn selection(&self) -> String {
+        match self.verified_root() {
+            Some(key) => format!("{}@{}", self.id, key.born),
+            None => self.id.clone(),
+        }
+    }
+
+    /// A second is enough for a legacy label, never for an action.
+    pub fn verified_root(&self) -> Option<Key> {
+        let (id, second) = process(&self.id)?;
+        let born = self.born_100ns?;
+        (self.runs() && id > 0 && self.pid.is_none_or(|pid| pid == id)
+            && seconds(born) == second && self.started.is_none_or(|start| start == second as u64))
+            .then_some(Key { id, born })
+    }
+
     pub fn runs(&self) -> bool {
         self.state.as_deref() == Some("running")
     }
@@ -177,42 +327,252 @@ impl Job {
         if !self.runs() {
             return String::new();
         }
-        [(self.ram_gb, "resident"), (self.commit_gb, "committed")].into_iter().filter_map(|(value, label)| {
+        [(self.ram_gb, "in use"), (self.commit_gb, "set aside by Windows")].into_iter().filter_map(|(value, label)| {
             let n = value.filter(|n| n.is_finite() && *n >= 0.0)?;
             Some(format!("{n:.2} GB {label}"))
-        }).collect::<Vec<_>>().join(" · ")
+        }).collect::<Vec<_>>().join(", ")
     }
 
     pub fn name(&self) -> &str {
-        known(&self.name).unwrap_or("A job with no name")
+        known(&self.name).unwrap_or("Unnamed job")
+    }
+
+    pub fn description(&self) -> String {
+        let name = self.name();
+        if let Some(label) = script_label(name) {
+            return label;
+        }
+        let plain = match name {
+            "cargo test" => "Running tests",
+            "cargo build" => "Building the app",
+            "cargo check" => "Checking the code",
+            "python (typed in)" => "Python command",
+            "node (typed in)" => "Node command",
+            _ => work_name(name),
+        };
+        if plain != name {
+            return plain.into();
+        }
+        let label = if name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) {
+            name.replace(['-', '_'], " ")
+        } else {
+            name.to_string()
+        };
+        let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(class) = known(&self.class) {
+            let work = work_name(class);
+            if work != class && !label.to_lowercase().contains(&work.to_lowercase()) {
+                return format!("{work}, {label}");
+            }
+        }
+        label
     }
 
     pub fn title(&self) -> Option<&str> {
         self.chat.as_ref().and_then(|c| known(&c.title))
     }
 
+    pub fn purpose(&self) -> &str {
+        known(&self.why).unwrap_or("No reason given")
+    }
+
+    pub fn lead_title(&self) -> Option<&str> {
+        distinct_lead(self.lead.as_ref()?, self.chat.as_ref())
+    }
+
+    pub fn since(&self) -> Option<u64> {
+        self.reserved_since.filter(|s| self.runs() && *s > 0.0 && *s < 253_402_300_800.0)
+            .map(|s| s as u64).or_else(|| self.started.filter(|s| *s > 0 && *s < 253_402_300_800))
+    }
+
+    /// The usual duration estimates a run, never the length of a wait.
+    pub fn expected_end(&self) -> Option<f64> {
+        self.expected_end.filter(|end| self.runs() && !self.paused() && *end > 0.0 && *end < 253_402_300_800.0)
+    }
+
     pub fn project(&self) -> Option<&str> {
-        known(&self.project)
+        known(&self.project).or_else(|| known(&self.chat.as_ref()?.project))
     }
 
     pub fn wait_reason(&self) -> Option<&str> {
-        known(&self.waiting_for)
+        known(&self.waiting_for).filter(|_| self.waits())
+    }
+
+    pub fn booking(&self) -> Option<&str> {
+        known(&self.booking_id).filter(|_| self.runs())
+    }
+
+    pub fn plain_wait(&self) -> String {
+        if !self.waits() {
+            return String::new();
+        }
+        let Some(why) = self.wait_reason() else { return "The queue didn't give a reason.".into() };
+        if let Some(rest) = why.strip_prefix("VRAM: ") {
+            // This is what the gate still had free after other reservations.
+            // Subtracting the card counters here can overstate that amount.
+            if let Some((free, _)) = rest.split_once(" GB free")
+                && let Some((_, request)) = rest.split_once(", 1 x ")
+                && let Some((needed, detail)) = request.split_once(" GB reservation leaves ")
+            {
+                let mut reason = format!("It needs {needed} GB of graphics memory and {free} GB is free.");
+                if let Some((_, reserve)) = detail.split_once(" keeps ") {
+                    reason.push_str(&format!(" The queue keeps {reserve}."));
+                }
+                return reason;
+            }
+            if let Some((_, amount)) = rest.split_once(" needs ") {
+                return format!("It needs {} of graphics memory.", amount.trim_end_matches('.'));
+            }
+            return "There isn't enough free graphics memory.".into();
+        }
+        if let Some(rest) = why.strip_prefix("RAM: ") {
+            if rest.starts_with("It needs ") {
+                return rest.into();
+            }
+            // Keep the exact figures, including any extra precision needed to
+            // explain a small shortfall. Never infer a wait from free RAM alone.
+            if let Some((free, needed)) = rest.split_once(" GB available; this job requests ") {
+                return format!("It needs {needed} of memory and only {free} GB is free.");
+            }
+            if let Some((free, detail)) = rest.split_once(" GB available, ")
+                && let Some((starting, detail)) = detail.split_once(" GB for agents starting, ")
+                && let Some((needed, reserve)) = detail.split_once(" GB requested, ")
+                && let Some(reserve) = reserve.strip_suffix(" GB kept free")
+            {
+                return format!("It needs {needed} GB of memory. Of the {free} GB free, new agents need {starting} GB and the PC keeps {reserve} GB free.");
+            }
+            if let Some((free, detail)) = rest.split_once(" GB available and ")
+                && let Some((coming, request)) = detail.split_once(" GB still coming to jobs just admitted, so 1 x ")
+                && let Some((need, rest)) = request.split_once(" GB would leave ")
+                && let Some((_, floor)) = rest.split_once(" GB, under the ")
+                && let Some(floor) = floor.strip_suffix(" GB floor")
+            {
+                let rounded = |text: &str| text.parse::<f64>().map_or_else(|_| text.to_string(), |n| format!("{n:.2}"));
+                return format!("It needs {need} GB of memory. Of the {free} GB free, jobs starting now need about {} GB and the PC keeps {floor} GB free.", rounded(coming));
+            }
+            if let Some((free, detail)) = rest.split_once(" GB available, 1 x ")
+                && let Some((need, rest)) = detail.split_once(" GB reservation leaves ")
+                && let Some((left, profile)) = rest.split_once(" GB, profile ")
+                && let Some((_, reserve)) = profile.split_once(" keeps ")
+            {
+                return format!("It needs {need} GB of memory. That would leave {left} GB of the {free} GB available, but the queue keeps {reserve}.");
+            }
+        }
+        let (kind, detail) = why.split_once(':').unwrap_or((why, ""));
+        let detail = detail.trim();
+        match kind {
+            "RAM" => "There isn't enough free memory.",
+            "commit" | "commit charge" if detail.contains("only ") => "Windows has already set aside too much memory to start this job.",
+            "commit" | "commit charge" => "Windows would have to set aside more memory than the queue allows.",
+            "CPU" if detail.starts_with("no reading") => "The queue can't tell how busy the processor is.",
+            "CPU" if detail.contains("busy") => "The processor is too busy.",
+            "CPU" | "CPU threads" => "The queue needs to keep some of the processor free for you.",
+            "GPU" if detail.starts_with("no readings") => "The queue can't check the graphics card.",
+            "GPU" => "The graphics card is too busy.",
+            "GPU temperature" => "The graphics card needs to cool down.",
+            "line" if detail.contains("spacing starts") => "The queue is staggering starts after quiet time.",
+            "line" if detail.contains("retrying after quiet time") => "The queue is checking again now that quiet time has ended.",
+            "line" if detail.contains("first retry") => "An earlier job gets the first turn after quiet time.",
+            "line" => "An earlier job needs the available space first.",
+            "starting" => "The queue is already running or starting as many jobs of this kind as it allows.",
+            "cap" => "This request is for more jobs than the queue allows at once.",
+            "already running" => "Another program needs to close first.",
+            "disk" => "There isn't enough free space on the drive.",
+            "background" if detail.contains("graphics card") => "Another job is using the graphics card.",
+            "background" if detail.contains("rendering or recording") => "Another program may be rendering or recording.",
+            "background" => "These background jobs run one at a time.",
+            "quiet" => "It needs to wait until quiet time ends.",
+            _ => "The queue gave another reason. See Queue details.",
+        }.into()
+    }
+
+    pub fn waiting_on(&self) -> Option<&'static str> {
+        let why = self.wait_reason()?;
+        Some(match why.split(':').next()? {
+            "RAM" | "commit" | "commit charge" => "more memory",
+            "VRAM" => "graphics memory",
+            "GPU" | "GPU temperature" => "the graphics card",
+            "CPU" | "CPU threads" => "the processor",
+            "disk" => "disk space",
+            "already running" => "another program to close",
+            "line" => "an earlier job",
+            "quiet" => "quiet time",
+            "starting" | "background" => "a turn",
+            _ => return None,
+        })
     }
 
     pub fn age(&self) -> Option<String> {
         self.seconds.filter(|s| *s >= 0.0).map(|s| how_long(s as i64))
     }
 
+    pub fn usual(&self) -> Option<String> {
+        self.usual_s.filter(|s| *s > 0.0).map(|s| how_long(s.ceil() as i64))
+    }
+
+    pub fn timing(&self) -> String {
+        let duration = self.age();
+        if self.waits() {
+            let place = match self.position() {
+                Some(1) => "First in line".into(),
+                Some(2) => "Second in line".into(),
+                Some(3) => "Third in line".into(),
+                Some(n) => format!("#{n} in line"),
+                None => "Waiting".into(),
+            };
+            return match (self.position(), duration) {
+                (Some(_), Some(age)) => format!("{place}, waiting {age}"),
+                (None, Some(age)) => format!("Waiting {age}"),
+                _ => place,
+            };
+        }
+        let state = if self.paused() { "Paused" } else { "Running" };
+        match duration {
+            None => state.into(),
+            Some(age) if self.paused() => format!("Paused, started {age} ago"),
+            Some(age) => format!("Running for {age}"),
+        }
+    }
+
     /// The chat title and project, or whichever one is known.
     pub fn whose(&self) -> String {
-        [self.title(), self.project()].into_iter().flatten().collect::<Vec<_>>().join(", ")
+        [self.title(), self.project().filter(|p| Some(*p) != self.title())].into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }
 
 impl Jobs {
-    /// None when it isn't the format this reads, so nothing is ever half shown.
+    pub fn ordered(&self) -> Vec<&Job> {
+        let mut jobs: Vec<_> = self.jobs.iter().filter(|j| j.runs() || j.waits()).collect();
+        // Preserve the source order among running jobs and among ties.
+        jobs.sort_by_key(|j| (j.waits(), j.paused(), j.position().unwrap_or(u32::MAX)));
+        jobs
+    }
+
+    pub fn unsupported_version(text: &str) -> bool {
+        #[derive(Deserialize)]
+        struct Format { version: u32 }
+        serde_json::from_str::<Format>(text).is_ok_and(|v| v.version != 1)
+    }
+
     pub fn read(text: &str) -> Option<Jobs> {
-        serde_json::from_str::<Jobs>(text).ok().filter(|j| j.version == 1)
+        let mut report = serde_json::from_str::<Jobs>(text).ok().filter(|j| j.version == 1)?;
+        // Only an explicit list can clear a previous reading. A partial row or
+        // ambiguous identity could otherwise hide work or select two jobs.
+        report.jobs.retain(|j| !matches!(j.state.as_deref(), Some("finished" | "failed" | "killed" | "cancelled" | "orphaned")));
+        let count = report.jobs.len();
+        report.jobs.retain(|j| j.runs() || j.waits() || j.state.as_deref().is_none_or(|s| s.trim().is_empty()));
+        report.unknown_states = count - report.jobs.len();
+        let mut ids = HashSet::new();
+        let mut selections = HashSet::new();
+        for j in &mut report.jobs {
+            if !(j.runs() || j.waits()) || j.id.trim().is_empty() || !ids.insert(&j.id) || !selections.insert(j.selection()) {
+                return None;
+            }
+            if j.seconds.is_none() {
+                j.seconds = report.at.and_then(|at| at.checked_sub(j.started?)).map(|s| s as f64);
+            }
+        }
+        Some(report)
     }
 
     pub fn has_snapshot(&self) -> bool {
@@ -234,11 +594,11 @@ impl Jobs {
             let project = known(&c.project).unwrap_or_default().to_string();
             let name = known(&c.title).map(String::from);
             c.agents.iter().flatten().filter_map(move |id| {
-                Some(Label { process: process(id)?, name: name.clone()?, note: project.clone(), job: None })
+                Some(Label { process: process(id)?, born_100ns: None, name: name.clone()?, note: project.clone(), job: None })
             })
         });
-        let jobs = self.jobs.iter().filter(|j| !j.waits()).filter_map(|j| {
-            Some(Label { process: process(&j.id)?, name: j.name().into(), note: j.whose(), job: Some(j.id.clone()) })
+        let jobs = self.jobs.iter().filter(|j| j.runs()).filter_map(|j| {
+            Some(Label { process: process(&j.id)?, born_100ns: j.born_100ns, name: j.name().into(), note: j.whose(), job: Some(j.id.clone()) })
         });
         chats.chain(jobs).collect()
     }
@@ -310,6 +670,155 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn job_identity_requires_every_tick_of_the_creation_time() {
+        let key = Key { id: 3, born: 134_427_350_880_000_123 };
+        let report = |time: &str| Jobs::read(&format!(r#"{{"version":1,"jobs":[{{
+            "id":"3-1798261488","state":"running","pid":3,"started":1798261488,"born_100ns":{time}
+        }}]}}"#)).unwrap();
+        for time in ["134427350880000123", r#""134427350880000123""#] {
+            let mut jobs = report(time);
+            let label = &jobs.labels()[0];
+            assert!(label.is(key));
+            assert!(!label.is(Key { born: key.born + 1, ..key }));
+            assert!(!label.is(Key { born: key.born + 10_000_000, ..key }));
+            assert_eq!(jobs.jobs[0].verified_root(), Some(key));
+            jobs.jobs[0].pid = Some(4);
+            assert_eq!(jobs.jobs[0].verified_root(), None);
+            jobs.jobs[0].pid = Some(3);
+            jobs.jobs[0].started = Some(1798261487);
+            assert_eq!(jobs.jobs[0].verified_root(), None);
+        }
+        for bad in ["null", "0", "true", "134427350880000123.0", r#""bad""#] {
+            assert_eq!(report(bad).jobs[0].verified_root(), None);
+        }
+    }
+
+    #[test]
+    fn job_reports_distinguish_an_empty_queue_from_a_broken_one() {
+        for text in [
+            r#"{"version":1}"#, r#"{"version":1,"jobs":null}"#,
+            r#"{"version":1,"jobs":[{"state":"running"}]}"#,
+            r#"{"version":1,"jobs":[{"id":"1"}]}"#,
+            r#"{"version":1,"jobs":[{"id":"1","state":"running"},{"id":"1","state":"waiting"}]}"#,
+        ] {
+            assert!(Jobs::read(text).is_none());
+        }
+        assert!(Jobs::read(r#"{"version":1,"jobs":[]}"#).unwrap().jobs.is_empty());
+        let jobs = Jobs::read(r#"{"version":1,"at":99,"jobs":[
+            {"id":"1-30","state":"finished"},{"id":"2-30","state":"failed"},
+            {"id":"3-30","state":"killed"},{"id":"4-30","state":"orphaned"},
+            {"id":"5-30","state":"running","name":"cargo test","chat":null,"started":30,"usual_s":120}
+        ]}"#).unwrap();
+        assert_eq!(jobs.labels().len(), 1);
+        assert_eq!(jobs.jobs.len(), 1);
+        let live = &jobs.jobs[0];
+        assert_eq!(live.description(), "Running tests");
+        assert_eq!(live.age().as_deref(), Some("1 min"));
+        assert_eq!(live.usual().as_deref(), Some("2 min"));
+        assert!(live.whose().is_empty());
+    }
+
+    #[test]
+    fn job_script_labels_tidy_only_the_filename_and_keep_the_original() {
+        for (name, label) in [
+            ("python daily_check-images.py", "daily check images"),
+            ("node verify_UI.mjs", "verify UI"),
+            ("powershell update-set.PS1", "update set"),
+            ("bash weekly_report.sh", "weekly report"),
+            ("check_parts.py", "check parts"),
+            ("python (typed in)", "Python command"),
+            ("an explanation with sample.py", "an explanation with sample.py"),
+            ("python check.py --extra", "python check.py --extra"),
+        ] {
+            let job = Job { name: Some(name.into()), ..Job::default() };
+            assert_eq!(job.description(), label);
+            assert_eq!(job.name(), name);
+        }
+    }
+
+    #[test]
+    fn job_reports_keep_recognised_rows_and_ignore_future_booking_fields() {
+        let jobs = Jobs::read(r#"{"version":1,"at":100.992,"new_field":true,"jobs":[
+            {"state":"starting","id":"unseen"},
+            {"state":"running","id":"1-80","started":80,"booking_id":"a",
+             "reserved_ram_gb":2,"bookings":[{"booking_id":"a","reserved_ram_gb":2,"reserved_commit_gb":3,
+             "reserved_vram_gb":0,"reserved_since":80.25,"extra":[0,1]}]},
+            {"state":"waiting","id":"line-2","booking_id":null,"bookings":[]}
+        ]}"#).unwrap();
+        assert_eq!(jobs.at, Some(100));
+        assert_eq!(jobs.unknown_states, 1);
+        assert_eq!(jobs.jobs.len(), 2);
+        assert_eq!(jobs.jobs[0].age().as_deref(), Some("20 s"));
+        assert_eq!(jobs.jobs[0].booking(), Some("a"));
+        assert_eq!(jobs.jobs[1].booking(), None);
+        assert!(Jobs::unsupported_version(r#"{"version":2,"jobs":[]}"#));
+        assert!(!Jobs::unsupported_version("invalid"));
+        assert!(Jobs::read(r#"{"version":1,"at":-0.25,"jobs":[]}"#).is_none());
+    }
+
+    #[test]
+    fn job_wait_families_have_plain_explanations_and_keep_the_exact_answer() {
+        for (raw, phrase) in [
+            ("commit charge: 88% now, and 1 x 8.5 GB for compile would make it 97%, above 92%", "set aside"),
+            ("CPU: 94% busy, above 90%, so compile waits", "processor is too busy"),
+            ("CPU: no reading, so compile waits for a processor check", "can't tell"),
+            ("CPU threads: 2 idle", "processor free"),
+            ("GPU: 97% busy", "graphics card is too busy"),
+            ("GPU: no readings (unavailable)", "can't check"),
+            ("GPU temperature: 80 C, at or above 80 C", "cool down"),
+            ("line: earlier request asked first", "earlier job"),
+            ("line: retrying after quiet time", "checking again"),
+            ("starting: 2 running", "running or starting"),
+            ("cap: profile allows at most 2", "at once"),
+            ("already running: editor", "close first"),
+            ("disk: 10 GB free", "free space"),
+            ("background: a program is using the graphics card", "graphics card"),
+            ("RAM: 4 GB available, 1 GB for agents starting, 2 GB requested, 3 GB kept free", "new agents need 1 GB"),
+            ("quiet: time booked", "quiet time"),
+            ("future: experimental", "Queue details"),
+        ] {
+            let job = Job { state: Some("waiting".into()), waiting_for: Some(raw.into()), ..Job::default() };
+            assert!(job.plain_wait().contains(phrase), "{raw} -> {}", job.plain_wait());
+            assert_eq!(job.wait_reason(), Some(raw));
+        }
+    }
+
+    #[test]
+    fn jobs_explain_waiting_and_overruns_without_guessing_a_finish() {
+        let mut job = Job {
+            state: Some("waiting".into()), place: Some(1), seconds: Some(44.0), usual_s: Some(30.0),
+            waiting_for: Some("RAM: 6.7 GB available, 1 x 4.0 GB reservation leaves 2.7 GB, profile 'example' keeps 3.2 GB free".into()),
+            ..Job::default()
+        };
+        assert_eq!(job.timing(), "First in line, waiting 44 s");
+        assert_eq!(job.usual().as_deref(), Some("30 s"));
+        assert_eq!(job.plain_wait(), "It needs 4.0 GB of memory. That would leave 2.7 GB of the 6.7 GB available, but the queue keeps 3.2 GB free.");
+        job.waiting_for = Some("VRAM: 5.6 GB free after what running jobs have booked, 1 x 9.7 GB reservation leaves -4.1 GB, profile 'example' keeps 0.1 GB free".into());
+        assert_eq!(job.plain_wait(), "It needs 9.7 GB of graphics memory and 5.6 GB is free. The queue keeps 0.1 GB free.");
+        job.state = Some("running".into());
+        assert!(job.plain_wait().is_empty());
+        assert_eq!(job.timing(), "Running for 44 s");
+    }
+
+    #[test]
+    fn job_estimates_need_a_known_duration_and_a_running_start() {
+        let mut job = Job { started: Some(100), state: Some("running".into()), ..Default::default() };
+        assert_eq!(job.purpose(), "No reason given");
+        assert!(job.expected_end().is_none());
+        job.usual_s = Some(120.0);
+        assert!(job.expected_end().is_none(), "Rocker must not make its own prediction");
+        job.expected_end = Some(220.75);
+        job.reserved_since = Some(101.25);
+        assert_eq!(job.since(), Some(101));
+        assert_eq!(job.expected_end(), Some(220.75));
+        job.paused = Some(true);
+        assert!(job.expected_end().is_none());
+        job.state = Some("waiting".into());
+        assert!(job.expected_end().is_none());
+        assert_eq!(job.since(), Some(100));
+    }
+
+    #[test]
     fn load_keeps_real_ram_and_bookings_distinct() {
         let jobs = Jobs::read(r#"{
             "version": 1, "at": 1800000000, "line": "One waiting, one running.",
@@ -330,7 +839,7 @@ pub(super) mod tests {
     #[test]
     fn queue_load_separates_utilization_and_capacity() {
         let jobs = Jobs::read(r#"{
-            "version": 1,
+            "version": 1, "jobs": [],
             "pc": {
                 "cores_total": 24, "cores_busy": 6.2, "cpu_pct": 27.1, "starting_cpu_threads": 1,
                 "gpu_util_pct": 32, "gpu_temp_c": 55, "vram_total_gb": 12, "vram_used_gb": 5.1, "coming_vram_gb": 0.7,
@@ -354,7 +863,7 @@ pub(super) mod tests {
     #[test]
     fn legacy_and_null_readings_do_not_invent_headroom() {
         let jobs = Jobs::read(r#"{
-            "version": 1,
+            "version": 1, "jobs": [],
             "pc": {"cores_total": 24, "cores_busy": 18, "gpu_util_pct": null, "slots": null,
                    "vram_total_gb": 12, "vram_used_gb": 0, "coming_vram_gb": null, "model_server": null}
         }"#).unwrap();

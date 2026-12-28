@@ -72,6 +72,172 @@ fn the_right_thing_is_on_top() {
 }
 
 #[test]
+fn power_commands_beat_settings_but_an_exact_app_beats_a_prefix() {
+    use desk_search::apps::App;
+    use desk_search::start::Power::*;
+    let w = world();
+    w.doer.apps.lock().unwrap().push(App { name: "Rest".into(), id: "Made.Rest".into(), exe: r"C:\Made\Rest.exe".into() });
+    let s = w.search();
+    for (typed, action) in [
+        ("shut down", ShutDown), ("shut", ShutDown), ("shutdown", ShutDown), ("power off", ShutDown),
+        ("restart", Restart), ("ReBoot", Restart), ("sleep", Sleep), ("lock", Lock),
+    ] {
+        let row = first(&s, typed);
+        assert_eq!(row.does, Does::Power(action), "{typed}");
+        assert!(row.key.is_empty());
+        assert!(s.core().act(&row, How::Enter).is_err());
+    }
+    let update = s.core().find("restart").rows.into_iter().skip(1).find(|r| r.name == "Windows Update").unwrap();
+    assert_eq!(first(&s, "rest").kind, Kind::App);
+    for text in ["slepe", "pow", "power", "power of"] {
+        assert!(!s.core().find(text).rows.iter().any(|r| matches!(r.does, Does::Power(_))), "{text}");
+    }
+    assert!(w.doer.last().is_none());
+    s.core().pick("restart", &update, How::Enter).unwrap();
+    assert_eq!(first(&s, "restart").does, Does::Power(Restart));
+}
+
+#[test]
+fn every_caption_switches_to_its_own_window_and_is_never_saved() {
+    let w = world();
+    *w.doer.titles.lock().unwrap() = vec![
+        (501, "Juniper green - Notes".into()), (502, "Juniper blue - Notes".into()),
+        (503, "Juniper blue - Notes".into()), (504, "Juniper portable".into()),
+    ];
+    let s = w.search();
+    let core = s.core();
+    let rows: Vec<_> = core.find("juniper").rows.into_iter().filter(|r| r.kind == Kind::Window).collect();
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        assert!(row.key.is_empty());
+        core.pick("juniper", row, How::Enter).unwrap();
+    }
+    let mut ids: Vec<_> = w.doer.did.lock().unwrap().iter().map(|d| match d { Deed::SwitchTo(id) => *id, _ => panic!() }).collect();
+    ids.sort();
+    assert_eq!(ids, [501, 502, 503, 504]);
+    assert!(!w.home.join(r"data\search-opened.bin").exists());
+    w.doer.titles.lock().unwrap().clear();
+    assert!(core.act(&rows[0], How::Enter).unwrap_err().contains("closed"));
+    assert!(!w.host.logged("Juniper"));
+    core.look_at_windows();
+    assert!(!core.find("juniper").rows.iter().any(|r| r.kind == Kind::Window));
+}
+
+#[test]
+fn direct_rows_keep_matching_files_and_folders() {
+    let w = world();
+    let folder = w.home.join(r"Workshop\drawings");
+    let logo = w.put(r"Workshop\drawings\logo.ai", "");
+    for name in ["index.de", "main.app", "www.example.com", "logo.ai.backup"] {
+        w.put(&format!(r"Workshop\drawings\{name}"), "");
+    }
+    *w.doer.titles.lock().unwrap() = vec![(720, "logo.ai".into())];
+    let s = w.search();
+    for name in ["logo.ai", "INDEX.DE", "main.app"] {
+        let r = s.core().find(name);
+        assert_eq!(r.rows[0].kind, Kind::File, "{name}");
+        assert!(r.rows[0].name.eq_ignore_ascii_case(name));
+        assert_eq!(r.rows.iter().filter(|r| r.kind == Kind::Direct).count(), 1);
+        assert_eq!(r.count, r.rows.len());
+    }
+    for path in [logo, folder.join("www.example.com"), folder] {
+        let full = path.to_string_lossy();
+        for typed in [full.to_string(), format!("\"{full}\"")] {
+            let r = s.core().find(&typed);
+            assert_eq!(r.rows[0].kind, Kind::Direct);
+            assert!(r.rows[1..].iter().any(|r| r.path() == Some(path.as_path())), "{typed}");
+        }
+    }
+    for typed in ["www.example.com", "www.example.com/notes", "https://www.example.com", "http://www.example.com"] {
+        let r = s.core().find(typed);
+        assert_eq!(r.rows[0].kind, Kind::Direct);
+        if typed.ends_with("www.example.com") {
+            assert!(r.rows.iter().any(|r| r.kind == Kind::File && r.name == "www.example.com"));
+        }
+    }
+    let r = s.core().find("logo.ai");
+    assert!(r.rows.iter().any(|r| r.name == "logo.ai.backup"));
+    assert!(r.rows.iter().any(|r| r.kind == Kind::Window && r.name == "logo.ai"));
+}
+
+#[test]
+fn administrator_launch_preserves_the_selected_start_entry() {
+    use desk_search::apps::App;
+    let w = world();
+    for (name, id, exe) in [
+        ("Developer Shell", "Tools.Developer", r"C:\Made\Shell.exe"),
+        ("Other Shell", "Tools.Other", r"C:\Made\Shell.exe"),
+        ("Packaged Notes", "Notes_123!App", ""),
+    ] {
+        w.doer.apps.lock().unwrap().push(App { name: name.into(), id: id.into(), exe: exe.into() });
+    }
+    w.doer.open.lock().unwrap().insert("Tools.Other".into(), 601);
+    let s = w.search();
+    for (name, id) in [("Developer Shell", "Tools.Developer"), ("Other Shell", "Tools.Other"), ("Packaged Notes", "Notes_123!App")] {
+        let row = first(&s, name);
+        s.core().act(&row, How::Admin).unwrap();
+        assert_eq!(w.doer.last(), Some(Deed::Admin(format!(r"shell:AppsFolder\{id}"))));
+    }
+}
+
+#[test]
+fn direct_addresses_and_paths_only_open_on_enter() {
+    let w = world();
+    let s = w.search();
+    let core = s.core();
+    for (typed, deed) in [
+        ("[::1]:8080", Deed::Link("http://[::1]:8080".into())),
+        ("example.org/map", Deed::Link("https://example.org/map".into())),
+        ("http://localhost:5000/a?q=2", Deed::Link("http://localhost:5000/a?q=2".into())),
+        (r#""D:\My notes\map.txt""#, Deed::File(r"D:\My notes\map.txt".into())),
+        (r"\\server\files\notes", Deed::File(r"\\server\files\notes".into())),
+    ] {
+        let row = first(&s, typed);
+        assert!(!row.seen() && row.key.is_empty());
+        assert!(core.pick(typed, &row, How::Admin).is_err());
+        core.pick(typed, &row, How::Enter).unwrap();
+        assert_eq!(w.doer.last(), Some(deed));
+    }
+    assert!(!w.home.join(r"data\search-opened.bin").exists());
+    for words in ["compare.png", "report.docx", "file://server/share", "javascript:alert(1)", "A search.com", "https://", "one@example.com"] {
+        assert_ne!(first(&s, words).kind, Kind::Direct);
+    }
+    core.act(&first(&s, r"D:\Tools\notes.exe"), How::Admin).unwrap();
+    assert_eq!(w.doer.last(), Some(Deed::Admin(r"D:\Tools\notes.exe".into())));
+    *w.doer.refuse.lock().unwrap() = Some("Cancelled".into());
+    assert!(core.act(&first(&s, "firefox"), How::Admin).is_err());
+    assert!(!w.home.join(r"data\search-opened.bin").exists());
+}
+
+#[test]
+fn unaccented_words_find_the_file_and_its_parent() {
+    let w = world();
+    let path = w.put(r"Workshop\Zürich\café.txt", "");
+    let s = w.search();
+    assert_eq!(first(&s, "cafe").path(), Some(path.as_path()));
+    assert_eq!(first(&s, "zurich cafe").path(), Some(path.as_path()));
+}
+
+#[test]
+fn the_same_word_prefers_the_last_successful_pick_after_restart() {
+    let w = world();
+    let s = w.search();
+    let other = first(&s, "compare");
+    let chosen = s.core().find("compare").rows.into_iter().find(|r| r.near.contains("round2") && r.name == "compare.html").unwrap();
+    assert_ne!(other.key, chosen.key);
+    s.core().pick("compare", &chosen, How::Enter).unwrap();
+    for _ in 0..5 { s.core().act(&other, How::Enter).unwrap(); }
+    drop(s);
+    let s = w.search();
+    assert_eq!(first(&s, "COMPARE").key, chosen.key);
+    assert_eq!(first(&s, "compar").key, other.key);
+    s.core().pick("compare", &other, How::CopyPath).unwrap();
+    assert_eq!(first(&s, "compare").key, chosen.key);
+    s.core().forget().unwrap();
+    assert_eq!(first(&s, "compare").key, other.key);
+}
+
+#[test]
 fn what_he_opens_moves_up_and_it_can_be_forgotten() {
     let w = world();
     let s = w.search();
@@ -148,6 +314,7 @@ fn what_goes_wrong_is_said_and_logged() {
     fails(&first(&s, "steam"), How::Enter, "Steam didn't open: Windows can't find it.");
     fails(&first(&s, "12*12"), How::Enter, "didn't work");
     fails(&first(&s, "quasar"), How::Enter, "didn't work");
+    assert!(!w.host.logged("quasar"));
     fails(&first(&s, "lights off"), How::Enter, "the keyboard isn't plugged in");
 }
 

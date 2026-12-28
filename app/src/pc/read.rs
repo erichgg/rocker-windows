@@ -1,5 +1,6 @@
 //! The questions put to Windows. One call covers every process, so a reading costs a few milliseconds.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::Read;
 use std::mem::{size_of, zeroed};
@@ -141,6 +142,13 @@ pub fn program(id: u32, drives: &[(String, String)]) -> Option<String> {
     (!path.is_empty()).then(|| here.unwrap_or(path))
 }
 
+/// The same, for exactly this process. None when it has ended, even if another has its number now.
+pub fn program_of(key: Key, drives: &[(String, String)]) -> Option<String> {
+    let path = program(key.id, drives)?;
+    // Asked afterwards, because the number can't have been somebody else's while this one was still running.
+    processes().ok()?.processes.iter().any(|p| p.key == key).then_some(path)
+}
+
 /// Each drive's inner name, and its letter.
 pub fn drives() -> Vec<(String, String)> {
     let mut found = Vec::new();
@@ -166,6 +174,19 @@ pub struct Memory {
     pub promise_limit: u64,
     /// What Windows itself and the drivers hold.
     pub core: u64,
+    /// Files that are open, kept in memory so they don't have to be read again.
+    pub files: u64,
+}
+
+/// What Windows and its drivers hold right now, and what it keeps of open files, in pages. Windows' own performance
+/// counters show the same figures. Where they are isn't promised, so the pool has to match the documented one.
+fn kernel(pool: usize) -> Option<(usize, usize)> {
+    const PERFORMANCE: i32 = 2;
+    let (mut all, mut got) = ([0u32; 256], 0u32);
+    let status = unsafe { NtQuerySystemInformation(PERFORMANCE, all.as_mut_ptr().cast(), size_of_val(&all) as u32, &mut got) };
+    let at = |byte: usize| all[byte / 4] as usize;
+    let (unpaged, code, files, paged, drivers) = (at(116), at(140), at(164), at(168), at(172));
+    (status == 0 && got >= 176 && unpaged.abs_diff(pool) <= pool / 10).then_some((unpaged + code + paged + drivers, files))
 }
 
 pub fn memory() -> Result<Memory> {
@@ -180,12 +201,14 @@ pub fn memory() -> Result<Memory> {
             return Err(failed("reading the memory Windows itself uses"));
         }
         let pages = |n: usize| (n * p.PageSize) as u64;
+        let (core, files) = kernel(p.KernelNonpaged).unwrap_or((p.KernelTotal, 0));
         Ok(Memory {
             total: m.ullTotalPhys,
             used: m.ullTotalPhys - m.ullAvailPhys,
             promised: pages(p.CommitTotal),
             promise_limit: pages(p.CommitLimit),
-            core: pages(p.KernelTotal),
+            core: pages(core),
+            files: pages(files),
         })
     }
 }
@@ -219,10 +242,28 @@ pub fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}", t.wHour, t.wMinute)
 }
 
+/// Local time for the queue, with a date when it crosses midnight.
+pub fn job_time(seconds: u64) -> String {
+    opened(seconds as i64 * 10_000_000 + UNTIL_1970, false)
+}
+
 /// `Friday 25 Dec, 04:12`, for when a process started.
 pub fn when(born: i64) -> String {
     let t = local(born);
     format!("{} {} {}, {:02}:{:02}", DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize).clamp(1, 12) - 1], t.wHour, t.wMinute)
+}
+
+/// `10:41` for a process that started today, `10:41:07` with the seconds, and `27 Dec, 10:41` for an earlier day.
+pub fn opened(born: i64, seconds: bool) -> String {
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs() as i64) * 10_000_000 + UNTIL_1970;
+    let (t, today) = (local(born), local(now));
+    let day = |t: &SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
+    let mut text = if day(&t) == day(&today) { String::new() } else { format!("{} {}, ", t.wDay, MONTHS[(t.wMonth as usize).clamp(1, 12) - 1]) };
+    text += &format!("{:02}:{:02}", t.wHour, t.wMinute);
+    if seconds {
+        text += &format!(":{:02}", t.wSecond);
+    }
+    text
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -266,6 +307,75 @@ pub fn network() -> Option<(u64, u64)> {
         FreeMibTable(table as *const c_void);
         Some(sums)
     }
+}
+
+/// The services that are running and the process each one is in, by the names Windows' own Services window gives them.
+pub fn services() -> HashMap<u32, Vec<String>> {
+    use windows_sys::Win32::System::Services::*;
+    let mut found: HashMap<u32, Vec<String>> = HashMap::new();
+    unsafe {
+        let manager = OpenSCManagerW(null(), null(), SC_MANAGER_ENUMERATE_SERVICE);
+        if manager.is_null() {
+            return found;
+        }
+        // 256 KB is the most Windows gives at once. Whatever didn't fit is asked for again, from where it stopped.
+        let (mut data, mut from) = (vec![0u64; 32 << 10], 0u32);
+        loop {
+            let (mut more, mut count) = (0u32, 0u32);
+            let room = size_of_val(&data[..]) as u32;
+            let done = EnumServicesStatusExW(manager, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, data.as_mut_ptr().cast(), room, &mut more, &mut count, &mut from, null()) != 0;
+            for s in std::slice::from_raw_parts(data.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(), count as usize) {
+                let length = (0..).take_while(|&i| *s.lpDisplayName.add(i) != 0).count();
+                let name = String::from_utf16_lossy(std::slice::from_raw_parts(s.lpDisplayName, length));
+                let name = plain_service(&name);
+                // "Power" or "CoreMessaging" alone doesn't say what it does, and Windows has a sentence for it.
+                let does = if name.contains(' ') { None } else { what_it_does(manager, s.lpServiceName).filter(|d| d != name) };
+                found.entry(s.ServiceStatusProcess.dwProcessId).or_default().push(does.map_or_else(|| name.into(), |d| format!("{name}: {d}")));
+            }
+            if done || count == 0 {
+                break;
+            }
+        }
+        CloseServiceHandle(manager);
+    }
+    found
+}
+
+/// The first sentence of what Windows says about a service.
+unsafe fn what_it_does(manager: *mut c_void, service: *const u16) -> Option<String> {
+    use windows_sys::Win32::System::Services::*;
+    unsafe {
+        let service = OpenServiceW(manager, service, SERVICE_QUERY_CONFIG);
+        if service.is_null() {
+            return None;
+        }
+        let (mut data, mut need) = (vec![0u64; 1 << 10], 0u32); // 8 KB is the most there can be
+        let good = QueryServiceConfig2W(service, SERVICE_CONFIG_DESCRIPTION, data.as_mut_ptr().cast(), size_of_val(&data[..]) as u32, &mut need) != 0;
+        CloseServiceHandle(service);
+        let text = (*data.as_ptr().cast::<SERVICE_DESCRIPTIONW>()).lpDescription;
+        if !good || text.is_null() {
+            return None;
+        }
+        let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        let first = text.lines().next()?.split(". ").next()?.trim().trim_end_matches('.');
+        (!first.is_empty()).then(|| first.to_string())
+    }
+}
+
+/// Each person signed in has some of their own, and Windows puts a number after those: `Clipboard User Service_6ab12`.
+fn plain_service(name: &str) -> &str {
+    match name.rsplit_once('_') {
+        Some((plain, n)) if n.len() >= 4 && n.bytes().all(|b| b.is_ascii_hexdigit()) => plain,
+        _ => name,
+    }
+}
+
+#[test]
+fn a_service_of_his_own_loses_its_number() {
+    assert_eq!(plain_service("Clipboard User Service_6ab12"), "Clipboard User Service");
+    assert_eq!(plain_service("Windows Audio"), "Windows Audio");
+    assert_eq!(plain_service("Made_Up"), "Made_Up");
 }
 
 /// What a program's file says about itself.
@@ -326,7 +436,7 @@ pub fn answer(program: &str, words: &[&str]) -> Option<Answer> {
     let mut c = Command::new(program);
     c.args(words).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = c.spawn().ok()?;
-    let mut out = child.stdout.take()?;
+    let out = child.stdout.take()?;
     let (send, receiver) = channel();
     let child = Arc::new(Mutex::new(child));
     let answer = Answer { output: receiver, child: Arc::clone(&child) };
@@ -336,7 +446,10 @@ pub fn answer(program: &str, words: &[&str]) -> Option<Answer> {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     std::thread::spawn(move || {
         let mut text = Vec::new();
-        if out.read_to_end(&mut text).is_ok() {
+        // Both users expect a small report. A broken helper can write much
+        // faster than its timeout, so reject oversized output as a whole.
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        if out.take(LIMIT + 1).read_to_end(&mut text).is_ok_and(|n| n <= LIMIT as usize) {
             let _ = pipe.send(text);
         }
     });

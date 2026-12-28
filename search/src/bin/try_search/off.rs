@@ -101,6 +101,20 @@ impl Shown {
         slint::platform::update_timers_and_animations();
     }
 
+    #[cfg(test)]
+    pub fn hold_enter(&self) {
+        self.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Return.into() });
+        self.window.dispatch_event(WindowEvent::KeyPressRepeated { text: Key::Return.into() });
+        self.window.dispatch_event(WindowEvent::KeyReleased { text: Key::Return.into() });
+        slint::platform::update_timers_and_animations();
+    }
+
+    pub fn admin(&self) {
+        self.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+        self.ctrl(Key::Return);
+        self.window.dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+    }
+
     pub fn ctrl(&self, key: impl Into<slint::SharedString>) {
         self.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
         self.key(key);

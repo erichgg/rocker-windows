@@ -4,7 +4,7 @@
 //!     try-clipboard check                   is everything it leans on still there? Changes nothing. Exits 1 if not
 //!     try-clipboard shots FOLDER [state ...]   every state at every size, off screen, with made-up things
 //!     try-clipboard walk                    the real window on a hidden desktop, with made-up things. Exits 1 if anything's wrong
-//!     try-clipboard speed                   the same with 5,000 things, for time and memory
+//!     try-clipboard speed [300]             the same with 5,000 or 300 things, for time and memory
 //!     try-clipboard live                    100 copies in a second and a 50 MB picture, on a clipboard of its own
 
 mod live;

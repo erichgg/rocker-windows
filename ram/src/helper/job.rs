@@ -5,13 +5,20 @@ use std::time::{Duration, Instant};
 use crate::guard::{APPLY, COLOURS, DIRECT, DIRECTION, EFFECT, Guard, Place, Result, SPEED, Wires};
 use crate::wire::{Answer, Ask, LIGHTS, Seen, Show, Speed, Stick};
 
+/// Only opening the controller can ask for a retry. Once open, every failure stops the command.
+#[derive(Debug)]
+pub enum OpenError {
+    Busy(String),
+    Failed(String),
+}
+
 /// This PC, or a made-up one.
 pub trait Pc {
     /// The wires, with the shared lock held for as long as they're open.
     type Wires: Wires;
     /// A running game whose anti-cheat may mind the driver being used.
     fn game(&mut self) -> Option<String>;
-    fn open(&mut self) -> Result<Self::Wires>;
+    fn open(&mut self) -> std::result::Result<Self::Wires, OpenError>;
 }
 
 /// After this long another program, or sleep, may have changed the sticks, so they get all of it again.
@@ -36,27 +43,40 @@ impl Job {
         if let Some(game) = pc.game() {
             return Answer::Game(game);
         }
-        match self.go(ask, shown.map(|(s, _)| s), pc) {
+        let wires = match pc.open() {
+            Ok(wires) => wires,
+            Err(OpenError::Busy(why)) => return Answer::Busy(why),
+            Err(OpenError::Failed(why)) => return Answer::No(why),
+        };
+        match self.go(ask, shown, wires) {
             Ok(answer) => {
-                self.shown = match ask {
-                    Ask::Show(new) => Some((new, Instant::now())),
-                    Ask::Find => shown,
-                };
+                if let Ask::Show(new) = ask {
+                    self.shown = Some((new, Instant::now()));
+                }
                 answer
             }
             // Halfway through, nobody knows what they show, so nothing is remembered.
-            Err(why) => Answer::No(why),
+            Err(why) => {
+                self.named.clear();
+                Answer::No(why)
+            }
         }
     }
 
-    fn go(&mut self, ask: Ask, shown: Option<Show>, pc: &mut impl Pc) -> Result<Answer> {
-        let mut g = Guard::new(pc.open()?, &self.named)?;
-        prove(&mut g)?;
+    fn go(&mut self, ask: Ask, mut shown: Option<(Show, Instant)>, wires: impl Wires) -> Result<Answer> {
+        let mut g = Guard::new(wires, &self.named)?;
+        if g.prove_sticks()? {
+            shown = None;
+        }
         self.named = g.named().to_vec();
-        let Ask::Show(new) = ask else { return Ok(Answer::Found([see(&mut g, Place::First)?, see(&mut g, Place::Second)?])) };
+        let Ask::Show(new) = ask else {
+            let seen = [see(&mut g, Place::First)?, see(&mut g, Place::Second)?];
+            self.shown = shown;
+            return Ok(Answer::Found(seen));
+        };
         for (i, at) in Place::STICKS.into_iter().enumerate() {
             match colours(new, i) {
-                Some(now) => paint(&mut g, at, &now, shown.and_then(|s| colours(s, i)))?,
+                Some(now) => paint(&mut g, at, &now, shown.and_then(|(s, _)| colours(s, i)))?,
                 None => move_by_itself(&mut g, at, new)?,
             }
         }
@@ -71,20 +91,6 @@ fn colours(show: Show, stick: usize) -> Option<Stick> {
         Show::Off => Some([[0; 3]; LIGHTS]),
         Show::Wave { .. } | Show::Spectrum(_) => None,
     }
-}
-
-/// Both sticks at their own addresses, counted and named.
-fn prove<W: Wires>(g: &mut Guard<W>) -> Result<()> {
-    if !g.anyone_at(Place::First)? && !g.anyone_at(Place::Second)? {
-        g.move_sticks()?;
-    }
-    for at in Place::STICKS {
-        if !g.is_light_chip(at)? {
-            return Err(format!("no light chip answers at {:#04X}, so nothing was set", at.address()));
-        }
-        g.check_name(at)?;
-    }
-    Ok(())
 }
 
 /// Only the lights that differ from what this stick is already following.
@@ -133,7 +139,8 @@ pub fn look(pc: &mut impl Pc, say: &mut dyn FnMut(String)) -> Result<()> {
     if let Some(game) = pc.game() {
         return Err(format!("{game} is running, so the driver wasn't opened. Close it and run this again"));
     }
-    let mut g = Guard::new(pc.open()?, &[])?;
+    let wires = pc.open().map_err(|e| match e { OpenError::Busy(why) | OpenError::Failed(why) => why })?;
+    let mut g = Guard::new(wires, &[])?;
     say("The memory wires are Intel's 8086:7A23, as expected.".into());
     say("SPD Write Disable is on, so the memory's identity chips are protected.".into());
     let mut good = Vec::new();

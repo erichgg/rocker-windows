@@ -6,6 +6,7 @@
 //!     desk-control --try odd FOLDER       the pages in an odd order, quickly, with things left open
 //!     desk-control --try names FOLDER     what every control on each page is called
 //!     desk-control --try theme FOLDER     the Theme page alone: every theme, colour, and text size
+//!     desk-control --try right FOLDER     Running now's right side in every state, for putting beside its drawings
 //!     desk-control --try look FOLDER      the Theme page as design/rocker/picker.png has it, for putting beside it
 //!
 //! Nothing here clicks on the volume, an uninstall, a startup switch, or a button that closes an app: those are the PC's own.
@@ -28,6 +29,23 @@ use crate::{Desk, DeskWindow, EDITOR, T, Theme, Volume, VolumeRow};
 #[cfg(feature = "jobs")]
 #[path = "private-try-t3.rs"]
 mod t3;
+
+// The real taskbar callbacks still cross the worker boundary. Tests hold the reply
+// until the waiting state has actually been drawn, without changing Windows.
+static BAR: Mutex<(bool, bool, usize)> = Mutex::new((false, false, 0));
+static ANSWER: Condvar = Condvar::new();
+pub fn bar() -> Option<bool> { Some(BAR.lock().unwrap().0) }
+
+pub fn set_bar(wanted: bool) -> Result<bool, &'static str> {
+    let mut b = BAR.lock().unwrap();
+    b.2 += 1;
+    let (mut b, timeout) = ANSWER.wait_timeout_while(b, Duration::from_secs(16), |b| !b.1).unwrap();
+    if timeout.timed_out() { return Err("The test didn’t answer."); }
+    b.1 = false;
+    if b.2 == 3 { return Err("Another app is using Ctrl+Alt+D."); }
+    b.0 = wanted;
+    Ok(wanted)
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -66,6 +84,7 @@ impl Platform for Memory {
         let t = Try { ui, window, line: self.line.clone(), to: self.to.clone(), scale: Cell::new(1.0), at: RefCell::default(), bad: Cell::new(0), drawn: Cell::new(0) };
         match self.what.as_str() {
             "panel" => t.panel(),
+            "quick" | "quick-tray" => t.quick(),
             "names" => t.names(),
             "odd" => t.odd(),
             "plain" if !desk_control::PRIVATE_BUILD => t.public_tools(),
@@ -76,6 +95,7 @@ impl Platform for Memory {
                 t.theme();
             }
             "look" => t.look(),
+            "right" => t.right(),
             _ => t.window(),
         }
         println!("{} pictures, {} wrong", t.drawn.get(), t.bad.get());
@@ -313,7 +333,7 @@ impl Try {
             }
             self.press("Settings");
             self.press("Shortcuts");
-            for label in ["Lights and mouse", "Theme", "Jobs", "Colour match", "Open Running now with Ctrl+Shift+Esc"] {
+            for label in ["Lights and mouse", "Theme", "Jobs", "Colour match", "Open Running now instead of Task Manager"] {
                 if self.has(label).is_some() { self.wrong(&format!("unexpected public control: {label}")); }
             }
             for label in ["Search with a shortcut", "Open clipboard history"] {
@@ -327,7 +347,7 @@ impl Try {
         }
     }
 
-    /// The way it's installed: no Apps tab, and Startup opens Windows' own page.
+    /// With the Installed apps page off: it isn't in the list, and Startup still opens Rocker's own.
     fn plain(&self) {
         for (w, h, scale) in self.sizes() {
             self.size((w, h), scale);
@@ -344,9 +364,10 @@ impl Try {
             self.tab(1);
             self.until("the list of what's running", 5, |t| t.has("Hold to end").is_some());
             self.press("Startup");
-            if self.ui.global::<Desk>().get_top() != 1 {
-                self.wrong("Startup left Running now");
+            if self.ui.global::<Desk>().get_top() != 3 || self.ui.global::<crate::Apps>().get_tab() != 3 {
+                self.wrong("Startup didn't open Rocker's own Startup apps");
             }
+            self.keep("plain-startup");
         }
     }
 
@@ -379,7 +400,7 @@ impl Try {
 
     /// While the microphones are muted, their icon can't be switched off. Nothing here can reach a real one.
     fn keep_mute(&self) {
-        const SWITCH: &str = "Microphone icon by the clock";
+        const SWITCH: &str = "Mic controls and tray icon";
         let desk = self.ui.global::<Desk>();
         let muted = desk_control::fake::folder().expect("only in a test").join("mic-muted.txt");
         if !(self.press("Settings") && self.press("General") && self.press_like(SWITCH)) {
@@ -411,7 +432,7 @@ impl Try {
                 if tab == "Shortcuts" && page == "desk" {
                     let desk = self.ui.global::<Desk>();
                     let was = desk.get_search_words();
-                    desk.set_search_words("Ctrl Alt Space".into());
+                    desk.set_search_words("Ctrl+Alt+Space".into());
                     self.wait(40);
                     if desk.get_search() && self.has("Search with Ctrl+Alt+Space").is_none() {
                         self.wrong("the search's switch doesn't say the shortcut that works");
@@ -483,6 +504,9 @@ impl Try {
             self.keep("pc-next");
             self.press("Back");
         }
+        self.moment();
+        self.hold();
+        self.low();
         self.find("pc", "Find an app", "t3");
         self.press("Run");
         self.keep("pc-run");
@@ -493,6 +517,245 @@ impl Try {
         self.escape();
         self.wait(80);
         self.setup("pc");
+    }
+
+    /// Everything written down about ending something, since the last time this was asked.
+    fn ends(&self, from: &Cell<usize>) -> Vec<String> {
+        let log = desk_control::fake::folder().expect("only in a test").join("sent.log");
+        let all: Vec<String> = std::fs::read_to_string(log).unwrap_or_default().lines().filter(|l| l.contains("pc end ")).map(String::from).collect();
+        all[from.replace(all.len()).min(all.len())..].to_vec()
+    }
+
+    /// Holding is for one thing, and for nothing that takes its place. A screen reader is asked instead. All on stand-ins.
+    fn hold(&self) {
+        let pc = self.ui.global::<crate::Pc>();
+        let from = Cell::new(0);
+        self.ends(&from);
+        // Written out from pc/fixture.rs and not read off the page, so a wrong one can't agree with itself: Steam's one
+        // process, and Firefox's fifteen by part, each with when it started.
+        let born = 134_427_456_000_000_000_i64;
+        let steam = format!("pc end {}:{born}", u32::MAX - 4 * 256);
+        let parts = [9_i64, 1, 1, 1, 1, 2].into_iter().flat_map(|count| (0..count).map(move |n| born + n * 7 % count * 11 * 600_000_000));
+        let firefox: Vec<String> = parts.enumerate().map(|(i, born)| format!("{}:{born}", u32::MAX - 3 * 256 - i as u32)).collect();
+        let firefox = format!("pc end {}", firefox.join(" "));
+        let choose = |name: &str| {
+            pc.invoke_chosen(name.into());
+            self.until(&format!("{name} on the right"), 5, |_| pc.get_title() == name);
+        };
+        let down = |t: &Try| {
+            let (x, y, w, h) = t.has("Hold to end")?;
+            let position = LogicalPosition::new(x + w / 2.0, y + h / 2.0);
+            t.point(position.x, position.y);
+            t.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            t.settle();
+            Some(position)
+        };
+        let up = |t: &Try, position| {
+            t.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            t.settle();
+        };
+        choose("Firefox");
+        let Some(at) = down(self) else { return self.wrong("there's nothing to hold") };
+        self.wait(300);
+        choose("Steam");
+        self.wait(1500);
+        up(self, at);
+        let ended = self.ends(&from);
+        if !ended.is_empty() {
+            self.wrong(&format!("he held on Firefox, went to Steam, and this ended: {ended:?}"));
+        }
+        // Held to the end, it's that app and nothing else, by number and birth.
+        choose("Steam");
+        let Some(at) = down(self) else { return self.wrong("there's nothing to hold") };
+        self.wait(1400);
+        up(self, at);
+        self.wait(200);
+        let ended = self.ends(&from);
+        if ended != [steam.as_str()] {
+            self.wrong(&format!("holding on Steam should end exactly {steam}, once: {ended:?}"));
+        }
+        // A screen reader presses it, and is asked first.
+        choose("Firefox");
+        let press = || {
+            let all = self.ui.root_element().query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "Hold to end")).find_all();
+            all.iter().for_each(|e| e.invoke_accessible_default_action());
+            self.settle();
+        };
+        press();
+        self.keep("pc-asked");
+        if !self.press("Leave it open") || !self.ends(&from).is_empty() {
+            self.wrong("it wasn't asked first");
+        }
+        press();
+        choose("Steam");
+        if self.has("End it").is_some() {
+            self.wrong("it still asks about an app that isn't there any more");
+        }
+        choose("Firefox");
+        press();
+        self.press("End it");
+        self.wait(200);
+        let ended = self.ends(&from);
+        if ended != [firefox.as_str()] {
+            self.wrong(&format!("saying yes should end exactly {firefox}, once: {ended:?}"));
+        }
+        self.ui.global::<crate::Pc>().invoke_said_done();
+        self.wait(100);
+    }
+
+    /// Every state of the right side, at the two sizes it was drawn in, and the smaller one at 200%. see_app.sh stages the
+    /// jobs, and with STAGE=leak an app that keeps growing.
+    fn right(&self) {
+        let pc = self.ui.global::<crate::Pc>();
+        let refuse = desk_control::fake::folder().expect("only in a test").join("refuse.txt");
+        let shows = |name: &str| self.until(&format!("{name} on the right"), 6, |_| pc.get_title().starts_with(name));
+        let choose = |name: &str| {
+            pc.invoke_chosen(name.into());
+            shows(name)
+        };
+        // Its accessible name starts with the row's own.
+        let open = |name: &str| self.press_like(name) && shows(name.trim_end_matches(','));
+        let ask = || {
+            let all = self.ui.root_element().query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "Hold to end")).find_all();
+            all.iter().for_each(|e| e.invoke_accessible_default_action());
+            self.settle();
+        };
+        for (w, h, scale) in [(1416, 640, 1.0), (1240, 591, 1.0), (2480, 1182, 2.0)] {
+            *self.at.borrow_mut() = format!("{w}x{h}-{}", (scale * 100.0) as u32);
+            self.size((w, h), scale);
+            self.tab(1);
+            self.until("the list of what's running", 5, |t| t.has("Hold to end").is_some());
+            if std::env::var("STAGE").is_ok_and(|s| s == "leak") {
+                choose("Discord");
+                self.until("that it keeps growing", 15, |_| pc.get_growing());
+                self.keep("growing");
+                continue;
+            }
+            choose("Firefox");
+            self.keep("app");
+            ask();
+            self.keep("asked");
+            self.press("Leave it open");
+            open("Tabs and extensions,");
+            self.keep("part");
+            self.press_like("Opened ");
+            self.until("one process", 5, |_| pc.get_has_details());
+            self.keep("one");
+            self.press("Details");
+            shows("Details");
+            self.keep("details");
+            choose("Windows");
+            self.keep("windows");
+            choose(desk_control::pc::SHARED);
+            self.keep("shared");
+            choose("Firefox");
+            let share = pc.get_share();
+            pc.set_share(0.3);
+            self.wait(60);
+            self.keep("app-low");
+            ask();
+            self.keep("asked-low");
+            self.press("Leave it open");
+            pc.set_share(share);
+            // Everything he can be told when it doesn't work.
+            std::fs::write(&refuse, "admin any\n").expect("the test's own folder");
+            ask();
+            self.press("End it");
+            self.until("that it needs an administrator", 5, |_| pc.get_admin());
+            self.keep("failed");
+            pc.invoke_do("admin".into());
+            self.wait(300);
+            std::fs::write(&refuse, "failed any Access is denied\n").expect("the test's own folder");
+            choose("Steam");
+            // The message about Firefox is still in the strip, and its cross isn't the button that closes Steam.
+            self.until("the message about Firefox in the strip", 5, |t| t.has("Close this message").is_some());
+            self.press("Close");
+            self.until("that it's still open", 8, |_| pc.get_asks());
+            self.keep("asks");
+            let _ = std::fs::remove_file(&refuse);
+            pc.invoke_said_done();
+            choose("T3 Code");
+            if !self.until("the jobs", 8, |t| t.controls().iter().any(|c| c.1.starts_with("Texture atlas"))) {
+                continue;
+            }
+            self.keep("agents");
+            open("Texture atlas");
+            self.keep("job");
+            self.press("Stop job");
+            self.keep("stop");
+            pc.set_share(0.3);
+            self.wait(60);
+            self.keep("stop-low");
+            pc.set_share(share);
+            self.press("Leave it running");
+            pc.invoke_back();
+            shows("T3 Code");
+        }
+    }
+
+    /// The lower part as small as it goes: everything on the right can still be reached.
+    fn low(&self) {
+        let pc = self.ui.global::<crate::Pc>();
+        let was = pc.get_share();
+        pc.set_share(0.3);
+        pc.invoke_chosen("Firefox".into());
+        self.until("Firefox on the right", 5, |_| pc.get_title() == "Firefox");
+        self.wait(100);
+        self.keep("pc-low");
+        let height = self.window.size().to_logical(self.scale.get()).height;
+        let on_screen = |t: &Try| t.controls().into_iter().find(|(_, n, s)| n.starts_with("Tabs and extensions,") && s.1 + s.3 <= height + 1.0);
+        if let Some((x, y, _, _)) = self.has("Hold to end") {
+            let position = LogicalPosition::new(x + 200.0, y + 5.0);
+            for _ in 0..12 {
+                if on_screen(self).is_some() {
+                    break;
+                }
+                self.window.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -60.0 });
+                self.settle();
+            }
+        }
+        self.keep("pc-low-end");
+        match on_screen(self) {
+            None => self.wrong("Firefox's parts can't be reached"),
+            Some((_, _, spot)) => {
+                self.click(spot);
+                self.until("one part, from the smallest pane", 5, |_| pc.get_title() == "Tabs and extensions");
+            }
+        }
+        pc.invoke_back();
+        pc.set_share(was);
+        self.wait(100);
+    }
+
+    /// A click on the picture shows what was open then, the arrow keys go along it, and there are two ways back. Holding Ctrl
+    /// says that the list is held.
+    fn moment(&self) {
+        let pc = self.ui.global::<crate::Pc>();
+        let Some((x, y, w, h)) = self.has("Look back") else { return self.wrong("the picture can't be looked back on") };
+        self.click((x + w * 0.55, y + h * 0.5, 1.0, 1.0));
+        if !self.until("what was open then", 5, |t| t.has("Back to now").is_some() && t.ui.global::<crate::Pc>().get_then_rows().row_count() > 0) {
+            return;
+        }
+        self.keep("pc-moment");
+        let (time, place) = (pc.get_then_time(), pc.get_then_place());
+        if !(0.45..0.65).contains(&place) {
+            self.wrong(&format!("the line is at {place:.2}, and he clicked at 0.55"));
+        }
+        self.key(Key::LeftArrow);
+        self.until("the moment before", 5, |t| t.ui.global::<crate::Pc>().get_then_time() != time);
+        self.escape();
+        self.until("now again, after Esc", 5, |t| !t.ui.global::<crate::Pc>().get_then_on());
+        self.click((x + w * 0.8, y + h * 0.5, 1.0, 1.0));
+        self.until("another moment", 5, |t| t.has("Back to now").is_some());
+        self.press("Back to now");
+        self.until("now again", 5, |t| !t.ui.global::<crate::Pc>().get_then_on());
+
+        let ctrl = desk_control::fake::folder().expect("only in a test").join("ctrl.txt");
+        std::fs::write(&ctrl, "").expect("the test's own folder");
+        self.until("the sign that it's held", 8, |t| t.ui.global::<crate::Pc>().get_held());
+        self.keep("pc-held");
+        std::fs::remove_file(ctrl).expect("the test's own folder");
+        self.until("the sign to go", 8, |t| !t.ui.global::<crate::Pc>().get_held());
     }
 
     fn disk(&self) {
@@ -514,7 +777,7 @@ impl Try {
         self.until("the list of apps", 10, |t| t.controls().iter().any(|c| c.0 == AccessibleRole::ListItem));
         self.wait(400);
         self.keep("apps");
-        for tab in ["Not opened", "Windows can't say", "Starts with Windows", "All"] {
+        for tab in ["Not opened", "Windows can't say", "Startup apps", "All"] {
             self.press_like(tab);
             self.wait(80);
             self.keep(&format!("apps-{}", tab.split(' ').next().unwrap().to_lowercase()));
@@ -751,6 +1014,236 @@ impl Try {
         self.press("Settings");
     }
 
+    fn switch_bar(&self, waiting: &str, expected: bool, fail: bool) {
+        let d = self.ui.global::<Desk>();
+        let before = BAR.lock().unwrap().2;
+        let at = self.ui.window().position();
+        let page = d.get_top();
+        let Some((_, _, target)) = self.controls().into_iter().rev().find(|(_, label, _)| label.starts_with("Rocker’s taskbar, ")) else {
+            return self.wrong("no taskbar switch");
+        };
+        self.click(target);
+        if !d.get_dock_busy() { self.wrong("missing handover state"); }
+        self.click(target);
+        self.keep(waiting);
+        BAR.lock().unwrap().1 = true;
+        ANSWER.notify_all();
+        self.until("taskbar reply", 3, |_| !d.get_dock_busy());
+        if d.get_dock_enabled() != expected || BAR.lock().unwrap().2 != before + 1 {
+            self.wrong("wrong taskbar or a second request while busy");
+        }
+        if d.get_top() != page || self.ui.window().position() != at || !self.ui.window().is_visible() {
+            self.wrong("a taskbar change navigated, moved, or hid Rocker");
+        }
+        if fail != d.get_dock_error().contains("Ctrl+Alt+D. Windows’ taskbar is on.") {
+            self.wrong("the taskbar error didn’t match the current state");
+        }
+    }
+
+    fn check_bar(&self) {
+        let d = self.ui.global::<Desk>();
+        let visible = self.controls().iter().any(|(_, label, _)| label.starts_with("Rocker’s taskbar"));
+        if visible != d.get_dock_available() || (d.get_taskbar_height() > 0.) != d.get_dock_available() {
+            self.wrong("the taskbar switch or its space didn’t match the installed tools");
+        }
+    }
+
+    fn quick(&self) {
+        use desk_tools::sound::{App, Now, Output};
+        self.wait(700);
+        let (d, mic) = (self.ui.global::<Desk>(), self.ui.global::<crate::Mic>());
+        let mic_settings = Rc::new(Cell::new(0));
+        let calls = mic_settings.clone();
+        mic.on_settings(move |x, y| {
+            assert!(x > 0. && y > 0., "Mic settings needs an anchor");
+            calls.set(calls.get() + 1);
+        });
+        let open_mic_settings = || {
+            let before = mic_settings.get();
+            self.press("Mic settings");
+            if mic_settings.get() != before + 1 { self.wrong("Mic settings didn’t open"); }
+        };
+        let undos = Rc::new(Cell::new(0));
+        let calls = undos.clone();
+        d.on_undo(move || calls.set(calls.get() + 1));
+        let undo = || {
+            let before = undos.get();
+            let control: SharedString = Key::Control.into();
+            self.window.dispatch_event(WindowEvent::KeyPressed { text: control.clone() });
+            self.key("z");
+            self.window.dispatch_event(WindowEvent::KeyReleased { text: control });
+            self.settle();
+            if undos.get() != before + 1 { self.wrong("Ctrl+Z didn’t reach Undo"); }
+        };
+        let presses = Rc::new(Cell::new(0));
+        let count = presses.clone();
+        mic.on_press(move || count.set(count.get() + 1));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        let mixer = crate::tools::volume::connect(&self.ui, move |ask| heard.borrow_mut().push(ask));
+        let output = |id: &str, name: &str| Output { id: id.into(), name: name.into(), level: Some((0.72, false)) };
+        let mut now = Now {
+            outputs: vec![output("one", "Speakers"), output("two", "Headphones")],
+            output: Some("one".into()), volume: 0.72, can_move_all: true, can_move_app: true,
+            ..Default::default()
+        };
+        let apps: Vec<_> = ["Music", "Firefox", "Discord", "Steam", "Windows sounds"].iter().enumerate().map(|(i, name)| App {
+            key: name.to_string(), name: name.to_string(), program: None, volume: [0.60, 0.85, 0.70, 0.40, 0.30][i],
+            muted: false, on: if i == 1 { "two" } else { "one" }.into(), own: None, stayed: false, playing: i < 2, heard: true,
+        }).collect();
+        let lines = vec![
+            crate::MicLine { name: "Discord".into(), says: "Listening".into(), ..Default::default() },
+            crate::MicLine { name: "Krita".into(), dot: 1, says: "Open, not listening".into(), ..Default::default() },
+        ];
+        if d.get_panel_only() {
+            for (width, height, scale) in [(1240, 640, 1.0), (1920, 1080, 1.0), (1920, 1080, 1.5), (2560, 1440, 2.0)] {
+                *self.at.borrow_mut() = format!("{width}x{height}-{}", (scale * 100.0) as u32);
+                let room = height as f32 / scale - 68.0;
+                let fit = || {
+                    crate::panel::measure(&self.ui, room);
+                    self.settle();
+                    let tall = self.ui.get_panel_tall();
+                    if tall > room + 0.1 { self.wrong("the tray overflows the work area"); }
+                    self.size([self.ui.get_panel_wide(), tall].map(|x| (x * scale).round() as u32).into(), scale);
+                    self.point(1.0, 1.0);
+                };
+                #[cfg(feature = "jobs")]
+                {
+                    self.t3("none");
+                    self.ui.global::<crate::Pc>().set_has_jobs(true);
+                }
+                d.set_mic(true);
+                mic.set_expanded(false);
+                mic.set_head("Discord is using the mic".into());
+                mic.set_button("Mute all mics".into());
+                mic.set_tone(1);
+                mic.set_sub("Headset mic is on".into());
+                mic.set_lines(crate::model(lines.clone()));
+                now.apps = apps.clone();
+                mixer.show(now.clone());
+                self.settle();
+                fit();
+                self.keep("tray");
+                self.check_bar();
+                let size = self.ui.window().size();
+                if !desk_control::PRIVATE_BUILD && self.controls().iter().any(|(_, name, _)| name.starts_with("Rocker’s taskbar") || name == "Lights on") {
+                    self.wrong("private controls reached the public tray");
+                }
+                if d.get_dock_available() && BAR.lock().unwrap().2 == 0 {
+                    self.switch_bar("tray-switching", true, false);
+                    self.keep("tray-on");
+                    self.switch_bar("tray-bringing-back", false, false);
+                    self.switch_bar("tray-switching-again", false, true);
+                    self.keep("tray-failed");
+                    if self.ui.window().size() != size { self.wrong("the tray resized on a taskbar reply"); }
+                    d.set_dock_error("".into());
+                }
+                if self.has("Exit Rocker").is_none() { self.wrong("missing Exit Rocker"); }
+                self.press_like("Discord is using the mic.");
+                fit();
+                if !mic.get_expanded() || presses.get() != 0 { self.wrong("opening mic details toggled mute or didn’t open"); }
+                self.keep("tray-mic");
+                open_mic_settings();
+                undo();
+                if !self.ui.global::<Volume>().get_folded() && room < 580.0 && desk_control::PRIVATE_BUILD {
+                    self.wrong("the low tray didn’t make room for the mic");
+                }
+                mic.set_lines(crate::model(lines.iter().cycle().take(7).cloned().collect()));
+                self.settle();
+                self.press("Next mic apps");
+                if mic.get_first() != 2 { self.wrong("the mic list didn’t advance"); }
+                self.keep("tray-more-mics");
+                self.escape();
+                fit();
+                if mic.get_expanded() || self.ui.window().size() != size { self.wrong("Escape didn’t restore the folded tray"); }
+            }
+            return;
+        }
+        for (w, h, scale) in self.sizes() {
+            self.size((w,h), scale);
+            self.press("Quick controls");
+            d.set_mic(true);
+            mic.set_head("Discord is using the mic".into());
+            mic.set_button("Mute all mics".into());
+            mic.set_tone(1);
+            mic.set_sub("Headset mic is on".into());
+            mic.set_lines(crate::model(lines.clone()));
+            #[cfg(feature = "jobs")]
+            self.t3("none");
+            now.apps = apps.clone();
+            mixer.show(now.clone());
+            self.settle();
+            self.press("Quick controls");
+            if !d.get_quick() || !mic.get_expanded() { self.wrong("Quick controls didn’t stay open"); }
+            self.point(1.0, 1.0);
+            self.keep("quick");
+            self.check_bar();
+            self.press_like("Choose output, currently");
+            if !self.ui.global::<Volume>().get_choosing() { self.wrong("the output button didn’t open its menu"); }
+            self.picture_of("quick-outputs", false);
+            self.escape();
+            if self.ui.global::<Volume>().get_choosing() || !mic.get_expanded() { self.wrong("Escape closed the wrong layer"); }
+            self.press("Mute Speakers");
+            if !matches!(asked.borrow().as_slice(), [desk_tools::sound::Ask::Mute(None, true)]) {
+                self.wrong("the master mute didn’t reach the mixer");
+            }
+            asked.borrow_mut().clear();
+            let before = presses.get();
+            open_mic_settings();
+            if self.controls().iter().any(|(_, name, _)| name.ends_with("mic details")) || self.has("Mic settings").is_none() {
+                self.wrong("mic details must stay open on the page without a fold button");
+            }
+            self.press("Mute all mics");
+            if !mic.get_expanded() || presses.get() != before + 1 { self.wrong("only Mute should mute"); }
+            self.press("Settings");
+            if d.get_panel() != "setup" { self.wrong("Settings didn’t open over Quick controls"); }
+            self.check_bar();
+            self.keep("quick-settings");
+            undo();
+            self.escape();
+            if !d.get_panel().is_empty() || !mic.get_expanded() { self.wrong("closing Settings also closed mic details"); }
+            self.escape();
+            if !mic.get_expanded() || !d.get_quick() { self.wrong("Escape hid the mic or left Quick controls"); }
+            if d.get_dock_available() && BAR.lock().unwrap().2 == 0 {
+                self.switch_bar("switching", true, false);
+                self.keep("taskbar-on");
+                self.press("Settings");
+                self.switch_bar("bringing-back", false, false);
+                self.escape();
+                self.switch_bar("switching-again", false, true);
+                self.keep("taskbar-failed");
+                self.press("Settings");
+                self.keep("settings-failed");
+                self.escape();
+            }
+            if !desk_control::PRIVATE_BUILD && self.controls().iter().any(|(_, name, _)| name.starts_with("Rocker’s taskbar") || name == "Lights on") {
+                self.wrong("private tools reached the public page");
+            }
+            now.apps = apps.iter().cycle().take(32).enumerate().map(|(i, a)| App { key: i.to_string(), ..a.clone() }).collect();
+            mixer.show(now.clone());
+            self.settle();
+            self.keep("quick-many");
+            self.press("Next");
+            if self.ui.global::<Volume>().get_from() == 0 { self.wrong("couldn’t reach the next mixer page"); }
+            #[cfg(feature = "jobs")]
+            {
+                self.t3("open");
+                self.settle();
+                self.press_like(self.ui.global::<crate::Waiting>().get_words().as_str());
+                self.picture_of("quick-chats", false);
+                self.escape();
+                if self.ui.global::<crate::Waiting>().get_choosing() || !mic.get_expanded() { self.wrong("Escape didn’t close only the chat list"); }
+            }
+            if desk_control::PRIVATE_BUILD {
+                self.press("Theme");
+                undo();
+            }
+            self.press("Running now");
+            d.set_dock_error("".into());
+            if d.get_top() != 1 { self.wrong("couldn’t leave Quick controls"); }
+        }
+    }
+
     fn panel(&self) {
         self.wait(1500);
         // Every light reading shows his settings again, which would put the microphone's row back in the middle of a click.
@@ -793,6 +1286,7 @@ impl Try {
                 {
                     self.t3(state);
                     desk.set_dock_available(whole);
+                    desk.set_dock_known(true);
                     self.ui.global::<crate::Pc>().set_has_jobs(whole);
                 }
                 // The most a failed change can add, on top of everything else.
@@ -809,9 +1303,9 @@ impl Try {
                 // Made up. Nothing here reads a microphone.
                 desk.set_mic(state.starts_with("mic") || whole);
                 let mic = self.ui.global::<crate::Mic>();
-                let (head, button, tone) = if state == "mic-muted" { ("Muted everywhere", "Unmute", 2) } else { ("2 apps are listening", "Mute everywhere", 1) };
+                let (head, button, tone) = if state == "mic-muted" { ("Muted everywhere", "Unmute", 2) } else { ("2 apps are listening", "Mute all mics", 1) };
                 (mic.set_head(head.into()), mic.set_button(button.into()), mic.set_tone(tone), mic.set_muted(state == "mic-muted"));
-                desk.set_search_words("Ctrl Alt Space".into());
+                desk.set_search_words("Ctrl+Alt+Space".into());
                 desk.set_blocked(if state == "blocked" { "The settings can't be read" } else { "" }.into());
                 self.settle();
                 crate::panel::measure(&self.ui, room);
@@ -828,7 +1322,7 @@ impl Try {
                 }
                 if state == "outputs" {
                     // Opening the list changes nothing. Picking from it would, so nothing is picked.
-                    self.press_like("Where Everything plays");
+                    self.press_like("Choose output, currently");
                 }
                 #[cfg(feature = "jobs")]
                 self.t3_open(state, tall);
@@ -889,9 +1383,20 @@ fn problems(ui: &DeskWindow, wide: f32, tall: f32) -> Vec<String> {
     for page in ui.root_element().query_descendants().match_type_name("DeskPage").find_all() {
         page.query_descendants().match_predicate(|_| true).find_all().iter().for_each(|e| _ = drawn.insert(mark(e), spot(&page)));
     }
+    // Drag the lower part small and what's on the right scrolls, so only what shows of it counts.
+    let mut scrolls = HashMap::new();
+    if ui.global::<crate::Pc>().get_share() < 0.4 {
+        for right in ui.root_element().query_descendants().match_type_name("Chosen").find_all() {
+            right.query_descendants().match_predicate(|_| true).find_all().iter().for_each(|e| _ = scrolls.insert(mark(e), spot(&right)));
+        }
+    }
     for e in ui.root_element().query_descendants().match_predicate(|_| true).find_all() {
         let mut at = spot(&e);
         let key = mark(&e);
+        if let Some(&(_, top, _, high)) = scrolls.get(&key) {
+            let y = at.1.max(top);
+            at = (at.0, y, at.2, (at.1 + at.3).min(top + high) - y);
+        }
         let (page, panel) = (drawn.get(&key), on_top.get(&key));
         if let (Some(&(px, py, pw, ph)), true) = (page, is_control(e.accessible_role())) {
             let (x, y) = (at.0.max(px), at.1.max(py));

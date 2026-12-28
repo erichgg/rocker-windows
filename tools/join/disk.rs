@@ -33,6 +33,8 @@ struct State {
     from: Option<usize>,
     /// Every change since that scan, both ways.
     all: Vec<Row>,
+    /// What fits the words in the search box, from the whole of the latest scan.
+    found: Vec<Row>,
     chosen: String,
     /// The look inside that's going on, and which folder it's for.
     looking: Option<(String, Looking)>,
@@ -56,20 +58,26 @@ fn plus(v: f64) -> String {
     format!("{sign}{}", gb(v.abs()))
 }
 
+fn counted(n: u64, noun: &str) -> String {
+    let ending = if n == 1 { "" } else { "s" };
+    format!("{n} {noun}{ending}")
+}
+
 fn coverage_part(scan: &disk::scan::Scan, estimate: f64) -> DiskPart {
     let (name, size, tip) = if let Some(c) = &scan.coverage {
         let (name, size, detail) = if let Some(used) = c.used {
             let gap = used.abs_diff(c.counted);
-            let name = if used < c.counted { "Scan excess" } else { "Unattributed" };
-            (name, disk::as_windows_says(gap), format!("Difference in bytes: {gap}"))
+            let name = if used < c.counted { "Scan exceeds used space" } else { "Unaccounted space" };
+            (name, disk::as_windows_says(gap), format!("The totals differ by {}.", counted(gap, "byte")))
         } else {
-            ("Unattributed", "—".into(), "No volume reading".into())
+            ("Unaccounted space", "—".into(), "This scan doesn’t show how much space is in use.".into())
         };
-        (name, size, format!("Counted bytes: {} · {detail} · Access denied: {} · Link estimates: {}", c.counted, c.denied, c.unverified))
+        (name, size, format!("Rocker counted {}. {detail} Windows blocked access to {}. Rocker couldn’t verify the sizes of {}.",
+            counted(c.counted, "byte"), counted(c.denied, "folder"), counted(c.unverified, "linked file")))
     } else if scan.space.is_some() {
         ("Estimated gap", gb(estimate), "Older scan. This estimate uses rounded sizes.".into())
     } else {
-        ("Unattributed", "—".into(), "This scan has no volume reading.".into())
+        ("Unaccounted space", "—".into(), "This scan doesn’t show how much space is in use.".into())
     };
     DiskPart { name: name.into(), size: size.into(), tint: tint(Tint::Missing), tip: tip.into() }
 }
@@ -87,7 +95,7 @@ pub fn connect(ui: &DeskWindow, log: Log, show: impl Fn(&str) -> Result<(), Stri
     }
     on!(on_from_picked, |d, n| d.compare(n as usize));
     on!(on_way_picked, |d, shrank| d.way(shrank));
-    on!(on_find_changed, |d, _text| d.list());
+    on!(on_find_changed, |d, _text| d.typed());
     on!(on_choose, |d, id| d.choose(&id));
     on!(on_step, |d, by| d.step(by));
     on!(on_open_folder, |d| d.open_folder());
@@ -200,8 +208,17 @@ impl Disks {
 
     fn way(&self, shrank: bool) {
         if let Some(ui) = self.ui.upgrade() {
+            // A search looks through both, so picking one of them is the end of it.
+            ui.global::<Disk>().set_find("".into());
             ui.global::<Disk>().set_shrank(shrank);
         }
+        self.s.borrow_mut().chosen.clear();
+        self.first();
+        self.list();
+    }
+
+    /// Other words are another list, so it starts from the top with the first of them picked.
+    fn typed(&self) {
         self.s.borrow_mut().chosen.clear();
         self.first();
         self.list();
@@ -219,10 +236,10 @@ impl Disks {
         let disk = ui.global::<Disk>();
         {
             let mut s = self.s.borrow_mut();
-            let State { page: Some(page), empty_note, from, all, chosen, .. } = &mut *s else { return };
+            let State { page: Some(page), empty_note, from, all, found, chosen, said, .. } = &mut *s else { return };
             let sample = self.fixture.borrow().is_some();
             let (shrank, typed) = (disk.get_shrank(), disk.get_find());
-            let find = typed.trim().to_lowercase();
+            let finding = !typed.trim().is_empty();
             let different = from.is_some_and(|f| page.different_measurement(f));
             let known = from.is_some() && !different;
             let sum = |grew: bool| match all.iter().filter(|r| (r.change > 0.0) == grew).map(|r| r.change).sum::<f64>() {
@@ -235,26 +252,30 @@ impl Disks {
             disk.set_sentence(if sample { page.sample_sentence(*from, !shrank, all) }
                 else { page.sentence(*from, !shrank, all) }.into());
             disk.set_from(from.map_or(-1, |f| f as i32));
-            let fits = |r: &&Row| find.is_empty() || r.path.to_lowercase().contains(&find) || r.name.to_lowercase().contains(&find);
-            let rows: Vec<&Row> = all.iter().filter(|r| (r.change < 0.0) == shrank).filter(fits).collect();
+            *found = page.find(&typed, *from, all);
+            let rows: Vec<&Row> = if finding { found.iter().collect() } else { all.iter().filter(|r| (r.change < 0.0) == shrank).collect() };
             if !rows.iter().any(|r| id(r) == *chosen) {
                 *chosen = rows.first().map(|r| id(r)).unwrap_or_default();
+                // What was said was about the one before.
+                *said = Default::default();
             }
             let count = match rows.len() {
-                _ if !known => String::new(),
+                _ if !known && (!finding || page.scans.is_empty()) => String::new(),
                 1 => "1 folder".into(),
                 n => format!("{n} folders"),
             };
             disk.set_count(count.into());
-            disk.set_since(from.map(|f| format!("since {}", page.scans[f].day.text(page.today))).unwrap_or_default().into());
-            disk.set_none(if different {
+            let since = if finding { "compared with" } else { "since" };
+            disk.set_since(from.filter(|_| known || !finding).map(|f| format!("{since} {}", page.scans[f].day.text(page.today))).unwrap_or_default().into());
+            disk.set_none(if finding && !page.scans.is_empty() {
+                format!("No folder called \"{}\" is listed in the last scan. It skips small ones.", typed.trim()).into()
+            } else if different {
                 "Changes need two scans measured the same way. Rocker now counts space on disk.".into()
-            } else { match (page.scans.len(), find.is_empty()) {
-                (0, _) if !page.damaged.is_empty() => "No readable scans. Check the files or restore a copy.".into(),
-                (0, _) => empty_note.unwrap_or("No scan has finished. Use rocker-cli scan C:\\ with --out.").into(),
-                (1, _) => "What changed shows here after the next scan.".into(),
-                (_, false) => format!("No folder here is called \"{typed}\".").into(),
-                (_, true) => format!("Nothing {} by half a GB.", if shrank { "shrank" } else { "grew" }).into(),
+            } else { match page.scans.len() {
+                0 if !page.damaged.is_empty() => "No readable scans. Check the files or restore a copy.".into(),
+                0 => empty_note.unwrap_or("No scan has finished. Use rocker-cli scan C:\\ with --out.").into(),
+                1 => "What changed shows here after the next scan.".into(),
+                _ => format!("Nothing {} by half a GB.", if shrank { "shrank" } else { "grew" }).into(),
             } });
             let rows = rows.iter().map(|r| DiskRow {
                 id: id(r).into(),
@@ -264,13 +285,18 @@ impl Disks {
                     Then::Size(v) => gb(v).into(),
                     Then::New => "New".into(),
                     Then::Small => "Under 0.5 GB".into(),
+                    Then::Unknown => "\u{2013}".into(),
                 },
                 now: match r.now {
                     After::Size(v) => gb(v).into(),
-                    After::Small => "Under 0.5".into(),
+                    After::Small => "Under 0.5 GB".into(),
                     After::Gone => "Gone".into(),
                 },
-                change: plus(r.change).into(),
+                change: match r.then {
+                    Then::Unknown => "\u{2013}".into(),
+                    _ if r.change.abs() < 0.05 => "0 GB".into(),
+                    _ => plus(r.change).into(),
+                },
             });
             disk.set_rows(model(rows.collect()));
         }
@@ -306,7 +332,7 @@ impl Disks {
         let Some(ui) = self.ui.upgrade() else { return };
         let (disk, s) = (ui.global::<Disk>(), self.s.borrow());
         disk.set_chosen(s.chosen.as_str().into());
-        let row = s.all.iter().find(|r| id(r) == s.chosen);
+        let row = s.found.iter().chain(&s.all).find(|r| id(r) == s.chosen);
         let (Some(row), Some(page)) = (row, &s.page) else {
             disk.set_name("".into());
             disk.set_part(-1);
@@ -337,8 +363,8 @@ impl Disks {
         let words = match () {
             _ if looking => "",
             _ if gone => "It's been removed since then.",
-            _ if row.loose && row.name == disk::LOOSE_AND_SMALL => "These are files in no folder of their own, and folders too small to list.",
-            _ if row.loose => "These are files in no folder of their own.",
+            _ if row.loose && row.name == disk::LOOSE_AND_SMALL => "Files directly in this folder and subfolders too small to list.",
+            _ if row.loose => "Files directly in this folder.",
             _ if looked.is_some() => "There's nothing in it.",
             _ => "The scan stopped at this folder, so it can't say what changed inside it.",
         };
@@ -360,7 +386,7 @@ impl Disks {
 
     fn row(&self) -> Option<Row> {
         let s = self.s.borrow();
-        s.all.iter().find(|r| id(r) == s.chosen).cloned()
+        s.found.iter().chain(&s.all).find(|r| id(r) == s.chosen).cloned()
     }
 
     fn open_folder(&self) {

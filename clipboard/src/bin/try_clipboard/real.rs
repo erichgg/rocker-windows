@@ -130,7 +130,7 @@ pub fn inside(args: &[String]) -> u8 {
     let copy = out.try_clone().unwrap();
     std::panic::set_hook(Box::new(move |p| drop(writeln!(&copy, "PANIC {p}"))));
     match args.get(1).map(String::as_str) {
-        Some("speed") => speed(out),
+        Some("speed") => speed(out, args.get(2).map(String::as_str) == Some("300")),
         Some("few") => few(out),
         Some("walk") => walk(out),
         _ => 2,
@@ -144,9 +144,9 @@ impl Hears for Deaf {
     fn log(&self, _: &str) {}
 }
 
-fn speed(mut out: std::fs::File) -> u8 {
+fn speed(mut out: std::fs::File, small: bool) -> u8 {
     let start = memory();
-    let w = World::many();
+    let w = if small { World::sample(300) } else { World::many() };
     // It's there for its memory. It's never turned on, so Windows never tells it anything.
     let _listener = Listener::start(Arc::new(Deaf), None);
     let on_disk: u64 = std::fs::read_dir(&w.folder).unwrap().flatten().map(|f| f.metadata().unwrap().len()).sum();
@@ -167,6 +167,9 @@ fn speed(mut out: std::fs::File) -> u8 {
         }
         whole.push(from.elapsed().as_secs_f64() * 1000.0);
         opened.push(OPENED.load(Relaxed) as f64 / 1000.0);
+        if opened.len() == 1 {
+            writeln!(out, "{} unlocked on opening", ask(|ui| ui.unlocked()).unwrap()).unwrap();
+        }
         sleep(Duration::from_millis(80));
         let mut so_far = String::new();
         for c in word.chars() {
@@ -294,20 +297,20 @@ fn walk(mut out: std::fs::File) -> u8 {
     typing("slint");
     keys(vec![Key::Control.into(), "p".into()]);
     pause(50);
-    check("Ctrl P pins it, and doesn't type a p", ask(|ui| (ui.current().is_some_and(|c| c.state.pinned), ui.typed())) == Some((true, "slint".into())));
+    check("Ctrl+P pins it, and doesn't type a p", ask(|ui| (ui.current().is_some_and(|c| c.state.pinned), ui.typed())) == Some((true, "slint".into())));
     key(Key::Escape);
     pause(50);
     check("and now it's first", name() == "https://slint.dev/docs");
     keys(vec![Key::Control.into(), "p".into()]);
     pause(50);
-    check("Ctrl P again unpins it, and it stays chosen", ask(|ui| ui.current().is_some_and(|c| !c.state.pinned)) == Some(true) && name() == "https://slint.dev/docs");
+    check("Ctrl+P again unpins it, and it stays chosen", ask(|ui| ui.current().is_some_and(|c| !c.state.pinned)) == Some(true) && name() == "https://slint.dev/docs");
     key(Key::Delete);
     pause(50);
     check("Delete forgets it", kept() == 7 && !name().contains("slint"));
     typing("tuesday");
     keys(vec![Key::Shift.into(), Key::Delete.into()]);
     pause(50);
-    check("Shift Delete forgets while he's typing", kept() == 6);
+    check("Shift+Del forgets while he's typing", kept() == 6);
     key(Key::Escape);
     ask(|ui| (0..9).for_each(|_| if ui.current().is_some_and(|c| c.look() != Look::Picture) { ui.step(1, false) }));
     pause(300);
@@ -347,6 +350,8 @@ fn walk(mut out: std::fs::File) -> u8 {
     check("then it clears all but what's pinned", kept() == 2);
     key(Key::Tab);
     key(Key::Return);
+    pause(50);
+    check("the pinned count stays until the second press", kept() == 2 && ask(|ui| (ui.win.get_all(), ui.win.get_loose())) == Some((2, 0)));
     key(Key::Return);
     pause(100);
     check("and Clear everything clears those too", kept() == 0);

@@ -188,6 +188,7 @@ pub fn starter(line: &str) -> i32 {
             sleep(Duration::from_millis(15));
         }
     }
+    never_mind();
     // Decision (26 Dec 2026): the program Windows handed over is never run from here. Only Windows' own Task Manager is,
     // with the words that came after it.
     open_windows_own(after_first(handed)).is_err() as i32
@@ -348,6 +349,19 @@ pub fn ask_tray() -> bool {
         GetWindowThreadProcessId(tray, &mut owner);
         AllowSetForegroundWindow(owner);
         PostMessageW(tray, show_tab(), 1, 0) != 0
+    }
+}
+
+/// In place of a page: he has Windows' own now, so a window that's still waiting to open doesn't come up over it.
+pub const NO_LONGER: i32 = -1;
+
+fn never_mind() {
+    // SAFETY: the name ends in zero, and only numbers are sent. A tray that isn't there only makes the message fail.
+    unsafe {
+        let tray = FindWindowW(name("tray").as_ptr(), null());
+        if !tray.is_null() {
+            PostMessageW(tray, show_tab(), NO_LONGER as usize, 0);
+        }
     }
 }
 

@@ -12,6 +12,8 @@ use crate::wire::{Answer, Ask, LIGHTS, Rgb, Seen, Show};
 pub enum Trouble {
     /// This game is running, so the lights were left alone. Try again when it's closed.
     Game(String),
+    /// The service or controller is still starting. No transfer was attempted.
+    Busy(String),
     Failed(String),
 }
 
@@ -19,7 +21,7 @@ impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Trouble::Game(name) => write!(f, "the memory lights wait until {name} is closed"),
-            Trouble::Failed(why) => f.write_str(why),
+            Trouble::Busy(why) | Trouble::Failed(why) => f.write_str(why),
         }
     }
 }
@@ -61,13 +63,12 @@ impl Ram {
         }
         let answer = self.link.ask(&Ask::Show(show));
         self.asked = Some(Instant::now());
-        match answer {
-            Ok(Answer::Done) => {
+        match answer? {
+            Answer::Done => {
                 self.sent.set(Some(show));
                 Ok(())
             }
-            Ok(other) => Err(trouble(other)),
-            Err(why) => Err(Trouble::Failed(why)),
+            other => Err(trouble(other)),
         }
     }
 
@@ -78,10 +79,9 @@ impl Ram {
 
     /// What the sticks say they're showing.
     pub fn look(&self) -> Result<[Seen; 2], Trouble> {
-        match self.link.ask(&Ask::Find) {
-            Ok(Answer::Found(seen)) => Ok(seen),
-            Ok(other) => Err(trouble(other)),
-            Err(why) => Err(Trouble::Failed(why)),
+        match self.link.ask(&Ask::Find)? {
+            Answer::Found(seen) => Ok(seen),
+            other => Err(trouble(other)),
         }
     }
 
@@ -104,6 +104,7 @@ impl Ram {
 fn trouble(answer: Answer) -> Trouble {
     match answer {
         Answer::Game(name) => Trouble::Game(name),
+        Answer::Busy(why) => Trouble::Busy(why),
         Answer::No(why) => Trouble::Failed(why),
         other => Trouble::Failed(format!("the helper answered something else: {other:?}")),
     }
@@ -136,7 +137,7 @@ impl Made {
 }
 
 impl Link for Made {
-    fn ask(&self, ask: &Ask) -> Result<Answer, String> {
+    fn ask(&self, ask: &Ask) -> Result<Answer, Trouble> {
         let mut s = self.0.lock().unwrap();
         s.asked += 1;
         if let Some(game) = &s.game {
@@ -221,8 +222,11 @@ mod tests {
 
     #[test]
     fn without_the_helper_there_is_no_light() {
-        // Nothing by that name is on this PC until the sitting, and this must not start or install anything.
-        let there = Service.there();
-        assert_eq!(Ram::new().is_some(), there);
+        struct Absent;
+        impl Link for Absent {
+            fn there(&self) -> bool { false }
+            fn ask(&self, _: &Ask) -> Result<Answer, Trouble> { panic!("no helper to ask") }
+        }
+        assert!(Ram::with(Box::new(Absent)).is_none());
     }
 }

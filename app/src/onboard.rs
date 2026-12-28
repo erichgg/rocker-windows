@@ -38,7 +38,7 @@ fn check_intact(sector: &[u8]) -> Result<()> {
     if intact(sector) {
         Ok(())
     } else {
-        Err(Error::Invalid("the profile read from the mouse doesn't match its own checksum, so nothing was changed".into()))
+        Err(Error::Invalid("Rocker couldn’t verify the profile on the mouse. Nothing was changed".into()))
     }
 }
 
@@ -224,6 +224,11 @@ pub fn button_number(name: &str) -> Result<usize> {
         .ok_or_else(|| Error::Invalid(format!("no button called \"{name}\"; there's {}", BUTTONS.join(", "))))
 }
 
+pub(crate) fn rate_message(rates: &[u16]) -> String {
+    let choices = rates.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+    format!("Choose a polling rate of {choices} Hz")
+}
+
 /// The sector with the change made and a fresh checksum.
 pub fn apply(sector: &[u8], change: &Change, limits: &Limits) -> Result<Vec<u8>> {
     check_intact(sector)?;
@@ -231,7 +236,7 @@ pub fn apply(sector: &[u8], change: &Change, limits: &Limits) -> Result<Vec<u8>>
     let mut out = sector.to_vec();
     if let Some(hz) = change.rate {
         if !limits.rates.contains(&hz) {
-            return Err(Error::Invalid(format!("the polling rate must be one of {:?}", limits.rates)));
+            return Err(Error::Invalid(rate_message(&limits.rates)));
         }
         out[0] = (1000 / hz) as u8;
     }
@@ -318,7 +323,7 @@ impl Choices {
         let mut out = sector.to_vec();
         if self.rate != was.rate {
             if !limits.rates.contains(&self.rate) {
-                return Err(Error::Invalid(format!("the polling rate must be one of {:?}", limits.rates)));
+                return Err(Error::Invalid(rate_message(&limits.rates)));
             }
             out[0] = (1000 / self.rate) as u8;
         }
@@ -384,7 +389,7 @@ pub fn one_speed(sector: &[u8], dpi: u16, rate: u16, limits: &Limits) -> Result<
     check_intact(sector)?;
     limits.check_dpi(dpi)?;
     if !limits.rates.contains(&rate) {
-        return Err(Error::Invalid(format!("the polling rate must be one of {:?}", limits.rates)));
+        return Err(Error::Invalid(rate_message(&limits.rates)));
     }
     let mut out = sector.to_vec();
     out[0] = (1000 / rate) as u8;

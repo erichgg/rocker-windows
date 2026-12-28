@@ -120,7 +120,8 @@ impl Basic {
 
     pub fn colours(look: &Look) -> [Rgb; 2] {
         let p = look.colours;
-        let body = look.mark(Tool::Rocker, p.dark)[1];
+        // Rocker's own mark doesn't follow the theme, so the body comes from a tool that does.
+        let body = look.mark(Tool::Search, p.dark)[1];
         [if p.dark { p.hot } else { p.hot_text }, body]
     }
 

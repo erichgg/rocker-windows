@@ -55,6 +55,8 @@ pub enum Ask {
     Press,
     /// Open the microphone panel.
     Open,
+    /// Open directly to the mic settings.
+    Settings(i32, i32),
 }
 
 /// The running icon. It can be copied and used from any thread, and does nothing once the icon has gone.
@@ -83,7 +85,25 @@ impl Handle {
     }
 
     pub fn ask(self, what: Ask) {
-        self.post(if what == Ask::Press { PRESS } else { OPEN }, 0);
+        let _ = self.try_ask(what);
+    }
+
+    pub(super) fn try_ask(self, what: Ask) -> bool {
+        if self == Handle::NONE { return false; }
+        let (message, mode, point) = match what {
+            Ask::Press => (PRESS, 0, 0),
+            Ask::Open => (OPEN, 0, 0),
+            Ask::Settings(x, y) => (OPEN, 2, (x as u16 as isize) | ((y as u16 as isize) << 16)),
+        };
+        // SAFETY: the same signed screen coordinates as a tray event. `owner` is written during the call and lives here.
+        // The panel belongs to the tray, and Windows only lets it take the keyboard if whoever was just clicked allows it.
+        // Without the keyboard, Escape and a click elsewhere wouldn't close it.
+        unsafe {
+            let mut owner = 0;
+            GetWindowThreadProcessId(HWND(self.window as *mut _), Some(&mut owner));
+            let _ = AllowSetForegroundWindow(owner);
+            PostMessageW(Some(HWND(self.window as *mut _)), message, WPARAM(mode), LPARAM(point)).is_ok()
+        }
     }
 
     /// Mute everywhere, or unmute when it's muted everywhere already.
@@ -102,6 +122,20 @@ impl Handle {
 
     pub fn open_panel(self) {
         self.post(OPEN, 0);
+    }
+
+    /// This position is outside the range of a Windows icon click.
+    /// Rocker's volume panel and the microphone use the same anchor.
+    pub const DOCK: (i32, i32) = (i32::MIN, i32::MIN);
+
+    pub fn open_from_dock(self) {
+        self.post(OPEN, 1);
+    }
+
+    pub fn above_dock([left, top, right, bottom]: [i32; 4], scale: f32, [w, h]: [i32; 2]) -> (i32, i32) {
+        let edge = (14.0 * scale).round() as i32;
+        let above = ((14.0 + 68.0 + 8.0) * scale).round() as i32;
+        ((right - w - edge).max(left), (bottom - h - above).max(top))
     }
 
     pub(super) fn refresh(self) {
@@ -227,7 +261,12 @@ impl Icon {
             PRESS => self.mute(!self.now.as_ref().is_some_and(words::muted)),
             MUTE => self.mute(w != 0),
             LOOK => self.mics.look(),
-            OPEN => self.open(None),
+            OPEN if w == 2 => {
+                self.mics.look();
+                let at = (l as i16 as i32, (l >> 16) as i16 as i32);
+                panel::toggle(self.handle, self.view(), at, self.made.clone(), self.log.clone(), panel::Source::Settings);
+            }
+            OPEN => self.open((w == 1).then_some(Handle::DOCK)),
             REFRESH => {
                 self.mics.look();
                 self.fill();
@@ -309,8 +348,13 @@ impl Icon {
 
     fn open(&mut self, at: Option<(i32, i32)>) {
         self.mics.look();
+        let source = match at {
+            Some(Handle::DOCK) => panel::Source::Dock,
+            Some(_) => panel::Source::Icon,
+            None => panel::Source::Shortcut,
+        };
         let at = at.or_else(|| self.place()).unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) });
-        panel::toggle(self.handle, self.view(), at, self.made.clone(), self.log.clone());
+        panel::toggle(self.handle, self.view(), at, self.made.clone(), self.log.clone(), source);
     }
 
     /// Where the taskbar has put the icon: the middle of its top edge.

@@ -3,15 +3,18 @@
 use rocker_theme::{Look, Rgb, Tool};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::platform::windows::{Color, CornerPreference, WindowAttributesExtWindows, WindowExtWindows};
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::winit::window::{Icon, Theme};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, PlatformError, SharedPixelBuffer};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{Desk, DeskWindow, Volume};
+use desk_mic::screens::Handle as PanelAnchor;
 
 /// The space kept between the panel and the taskbar or the edge of the screen.
 const GAP: f32 = 10.0;
@@ -122,11 +125,12 @@ fn screen((x, y): (i32, i32)) -> ([i32; 4], f32) {
     let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dpi, mut same) = (96, 96);
     unsafe {
-        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let point = if (x, y) == PanelAnchor::DOCK { POINT::default() } else { POINT { x, y } };
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(monitor, &mut screen);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
     }
-    let work = screen.rcWork;
+    let work = if (x, y) == PanelAnchor::DOCK { screen.rcMonitor } else { screen.rcWork };
     ([work.left, work.top, work.right, work.bottom], dpi as f32 / 96.0)
 }
 
@@ -134,7 +138,7 @@ fn screen((x, y): (i32, i32)) -> ([i32; 4], f32) {
 pub fn room(ui: &DeskWindow, icon: (i32, i32)) -> f32 {
     ui.global::<Desk>().set_panel_only(true);
     let ([_, top, _, bottom], scale) = screen(icon);
-    (bottom - top) as f32 / scale - 2.0 * GAP
+    (bottom - top) as f32 / scale - if icon == PanelAnchor::DOCK { 90.0 + GAP } else { 2.0 * GAP }
 }
 
 /// Make what's in it fit a panel at most this tall, and give the volume what the rest leaves. It counts what's really there,
@@ -143,7 +147,12 @@ pub fn measure(ui: &DeskWindow, all: f32) {
     let (desk, volume) = (ui.global::<Desk>(), ui.global::<Volume>());
     let normal = |length: f32| length / ui.global::<crate::T>().get_rem() * 14.0;
     // Half a pixel to spare, so a panel that fits exactly is never a rounding away from needing Back and Next.
-    let (most, low) = fit(all - 0.5, normal(ui.get_panel_least()), normal(desk.get_panel_looks()));
+    volume.set_folded(false);
+    let looks = normal(desk.get_panel_looks());
+    let least = normal(ui.get_panel_least());
+    let fold = desk.get_mic() && ui.global::<crate::Mic>().get_expanded() && least - looks > all - 0.5;
+    volume.set_folded(fold);
+    let (most, low) = fit(all - 0.5, normal(ui.get_panel_least()), looks);
     ui.set_panel_most(most);
     desk.set_panel_low(low);
     ui.invoke_scale();
@@ -202,13 +211,113 @@ pub fn first_size(ui: &DeskWindow) {
     }
 }
 
-/// Put the panel by the icon, on the icon's own screen and clear of the taskbar, wherever that is.
+/// Put the panel by the icon, on the icon's own screen and clear of the taskbar, wherever that is. Once he's dragged it away, it
+/// stays where he put it, and only moves as far as it has to when it grows past the edge of that screen.
 pub fn place(ui: &DeskWindow, icon: (i32, i32)) {
-    let (work, scale) = screen(icon);
+    thread_local!(static PUT: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) });
+    let at = ui.window().position();
+    let moved = PUT.get().is_some_and(|put| put != (at.x, at.y));
+    let (work, scale) = screen(if moved { (at.x, at.y) } else { icon });
     let size = [ui.get_panel_wide(), ui.get_panel_tall()].map(|v| (v * scale).round() as i32);
-    let (x, y) = beside(icon, size, work, (GAP * scale) as i32);
+    let (x, y) = if moved {
+        within((at.x, at.y), size, work)
+    } else if icon == PanelAnchor::DOCK {
+        PanelAnchor::above_dock(work, scale, size)
+    } else {
+        beside(icon, size, work, (GAP * scale) as i32)
+    };
     ui.window().set_size(PhysicalSize::new(size[0] as u32, size[1] as u32));
     ui.window().set_position(PhysicalPosition::new(x, y));
+    // Where he left it still counts as moved the next time.
+    if !moved {
+        PUT.set(Some((x, y)));
+    }
+}
+
+/// As near to where it is as it can be with all of it on the screen, and its top left corner first when it's too big for that.
+fn within((x, y): (i32, i32), [w, h]: [i32; 2], [left, top, right, bottom]: [i32; 4]) -> (i32, i32) {
+    (x.min(right - w).max(left), y.min(bottom - h).max(top))
+}
+
+// Winit reports both clicks separately. After opening a list, the second press
+// can land on the list itself, so catch that pair before Slint dispatches it.
+// Keep ordinary repeated presses (including sliders) and keyboard input intact.
+#[derive(Default)]
+pub(crate) struct Clicks {
+    pointer: Option<(i32, i32)>,
+    last: Option<(std::time::Instant, (i32, i32), [bool; 4])>,
+    skip_up: bool,
+}
+
+impl Clicks {
+    fn down(&mut self, at: (i32, i32), layers: [bool; 4], now: std::time::Instant) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+        let limit = std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+        let repeat = self.last.take().is_some_and(|(when, (x, y), was)| {
+            was != layers && now.duration_since(when) <= limit
+                && (at.0 - x).abs() * 2 <= unsafe { GetSystemMetrics(SM_CXDOUBLECLK) }
+                && (at.1 - y).abs() * 2 <= unsafe { GetSystemMetrics(SM_CYDOUBLECLK) }
+        });
+        if !repeat { self.last = Some((now, at, layers)); }
+        self.skip_up = repeat;
+        repeat
+    }
+
+    fn cancel_pair(&mut self) {
+        // winit filters out WM_MOUSEMOVE at the same position. A key or a focus
+        // change ends a click pair, but the next press still needs that position.
+        self.last = None;
+        self.skip_up = false;
+    }
+
+    pub(crate) fn repeat(&mut self, ui: &DeskWindow, event: &WindowEvent) -> bool {
+        use slint::winit_030::winit::event::{ElementState, MouseButton};
+        match event {
+            WindowEvent::CursorMoved { position, .. } => self.pointer = Some((position.x as i32, position.y as i32)),
+            WindowEvent::MouseInput { button: MouseButton::Left, state, .. } => {
+                if *state == ElementState::Released { return std::mem::take(&mut self.skip_up); }
+                if let Some((x, y)) = self.pointer {
+                    let origin = ui.window().position();
+                    let d = ui.global::<Desk>();
+                    let layers = [d.get_panel() == "setup", d.get_panel_only() && ui.global::<crate::Mic>().get_expanded(),
+                                  ui.global::<Volume>().get_choosing(), ui.global::<crate::Waiting>().get_choosing()];
+                    return self.down((origin.x + x, origin.y + y), layers, std::time::Instant::now());
+                }
+            }
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(false) | WindowEvent::MouseInput { .. } => self.cancel_pair(),
+            _ => {}
+        }
+        false
+    }
+}
+
+#[test]
+fn a_key_clears_the_click_pair_and_keeps_the_pointer() {
+    let (at, now) = ((1410, 335), std::time::Instant::now());
+    let mut clicks = Clicks { pointer: Some(at), ..Default::default() };
+    let setup = [true, false, false, false];
+    assert!(!clicks.down(at, setup, now));
+    clicks.cancel_pair(); // Escape closes Settings while the pointer stays over its gear.
+    assert!(clicks.last.is_none());
+    assert_eq!(clicks.pointer, Some(at));
+    assert!(!clicks.down(clicks.pointer.unwrap(), [false; 4], now));
+    assert!(clicks.down(clicks.pointer.unwrap(), setup, now));
+}
+
+#[test]
+fn double_click_only_counts_once_when_a_layer_changes() {
+    use std::time::{Instant, Duration};
+    for i in 0..4 {
+        let (mut clicks, now) = (Clicks::default(), Instant::now());
+        let mut opened = [false; 4];
+        opened[i] = true;
+        assert!(!clicks.down((24, 25), [false; 4], now));
+        assert!(clicks.down((24, 25), opened, now));
+        assert!(!clicks.down((24, 25), opened, now));
+        assert!(!clicks.down((24, 25), opened, now));
+        assert!(!clicks.down((240, 25), [false; 4], now));
+        assert!(!clicks.down((240, 25), opened, now + Duration::from_secs(6)));
+    }
 }
 
 /// It closes as soon as something else is clicked. The tray hears that it was that, and not Esc, because the click may have
@@ -216,9 +325,13 @@ pub fn place(ui: &DeskWindow, icon: (i32, i32)) {
 pub fn close_when_left(ui: &DeskWindow) {
     let mut had_it = false;
     let panel = ui.as_weak();
+    let mut clicks = Clicks::default();
     ui.window().on_winit_window_event(move |_, event| {
+        if let Some(p) = panel.upgrade() && clicks.repeat(&p, event) { return EventResult::PreventDefault; }
         if let WindowEvent::Focused(now) = event {
             if had_it && !now && let Some(p) = panel.upgrade() {
+                // Explorer can take focus while switching bars. That isn’t a click away.
+                if p.global::<Desk>().get_dock_busy() { return EventResult::Propagate; }
                 // It also loses the keyboard after Esc, when it's gone already.
                 if p.window().is_visible() {
                     crate::tray::ask("left");
@@ -228,6 +341,38 @@ pub fn close_when_left(ui: &DeskWindow) {
             had_it |= now;
         }
         EventResult::Propagate
+    });
+}
+
+/// Hand a press on an empty spot to Windows as one on the title bar, so it moves, snaps, and leaves full size as any window does.
+///
+/// winit has this too, but it keeps a note that it's dragging until Windows says the move has ended, and then ignores every
+/// other drag. Whether Windows says so after a press that moved nothing isn't written down anywhere, so this keeps no note.
+pub fn drag(ui: &DeskWindow) {
+    let ui = ui.as_weak();
+    // Not from inside the press itself, because the toolkit has to hear that it's over: Windows keeps the real end to itself.
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        let Some(ui) = ui.upgrade() else { return };
+        let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        let end = slint::platform::WindowEvent::PointerReleased { position: Default::default(), button: slint::platform::PointerEventButton::Left };
+        ui.window().dispatch_event(end);
+        // With the button up again already, the window would stick to the pointer.
+        let held = unsafe { GetAsyncKeyState(button as i32) } < 0;
+        // A hidden desktop has no real button, so there a test's word is enough.
+        #[cfg(not(feature = "released"))]
+        let held = held || desk_control::fake::on();
+        if !held {
+            return;
+        }
+        let window = ui.window().with_winit_window(|w| w.window_handle().ok().map(|h| h.as_raw())).flatten();
+        let Some(RawWindowHandle::Win32(window)) = window else { return };
+        let mut at = POINT::default();
+        // SAFETY: our own window, a point of our own, and plain numbers.
+        unsafe {
+            GetCursorPos(&mut at);
+            ReleaseCapture();
+            PostMessageW(window.hwnd.get() as _, WM_NCLBUTTONDOWN, HTCAPTION as usize, ((at.y as isize & 0xFFFF) << 16) | (at.x as isize & 0xFFFF));
+        }
     });
 }
 
@@ -276,5 +421,14 @@ mod tests {
         assert_eq!(beside((2300, 1300), size, below, 10), (2139, 956), "over one under the ^ arrow");
         assert_eq!(beside((2300, 20), size, [0, 48, 2560, 1440], 10), (2139, 58), "with the taskbar at the top");
         assert_eq!(beside((-100, 1416), size, [-1920, 0, 0, 1392], 10), (-332, 1048), "on a second screen to the left");
+    }
+
+    #[test]
+    fn one_he_moved_only_moves_as_far_as_it_has_to() {
+        let (size, work) = ([322, 334], [0, 0, 2560, 1392]);
+        assert_eq!(within((400, 300), size, work), (400, 300), "it grew, and still fits");
+        assert_eq!(within((400, 1200), size, work), (400, 1058), "it grew past the taskbar");
+        assert_eq!(within((-2000, 40), size, [-1920, 0, 0, 1392]), (-1920, 40), "on a second screen to the left");
+        assert_eq!(within((400, 300), [322, 1500], work), (400, 0), "taller than the screen");
     }
 }

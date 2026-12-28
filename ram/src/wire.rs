@@ -55,6 +55,8 @@ pub enum Answer {
     /// A game with an anti-cheat is running, so the wires were left alone. It holds the program's name.
     Game(String),
     No(String),
+    /// The helper couldn't open the wires yet. No transfer was attempted.
+    Busy(String),
 }
 
 impl Ask {
@@ -112,6 +114,7 @@ impl Answer {
             }
             Answer::Game(name) => words(&mut m, 3, name),
             Answer::No(why) => words(&mut m, 4, why),
+            Answer::Busy(why) => words(&mut m, 5, why),
         }
         m
     }
@@ -130,6 +133,7 @@ impl Answer {
             })),
             3 => Answer::Game(words()),
             4 => Answer::No(words()),
+            5 => Answer::Busy(words()),
             _ => return None,
         })
     }
@@ -154,7 +158,7 @@ mod tests {
         every_kind().into_iter().for_each(|a| assert_eq!(Ask::read(&a.pack()), Some(a)));
         let seen = Seen { direct: true, effect: 5, colours: [[1, 2, 3]; 8] };
         let found = [seen, Seen { direct: false, ..seen }];
-        for a in [Answer::Done, Answer::Found(found), Answer::Game("FC27.exe".into()), Answer::No("why".into())] {
+        for a in [Answer::Done, Answer::Found(found), Answer::Game("FC27.exe".into()), Answer::No("why".into()), Answer::Busy("later".into())] {
             assert_eq!(Answer::read(&a.pack()), Some(a));
         }
         assert!(Answer::No("é".repeat(600)).pack().len() <= ANSWER_SIZE);

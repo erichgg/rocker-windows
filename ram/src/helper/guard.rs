@@ -4,6 +4,8 @@
 //! Decision: Keep the address and register allowlist fixed. Require a reviewed hardware receipt for additions, and never
 //! accept an address or register from outside this program.
 
+use std::time::{Duration, Instant};
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// Where a light chip may be. There's no other address in this program.
@@ -26,9 +28,13 @@ impl Place {
         }
     }
 
-    /// The memory slot of the stick that goes here. 0x70 plus the slot is where they went in 2023.
+    /// The two populated sockets on this board. An assigned address doesn't determine the slot.
     fn slot(self) -> Option<u8> {
-        (self != Place::Start).then(|| self.address() - 0x70)
+        match self {
+            Place::First => Some(1),
+            Place::Second => Some(3),
+            Place::Start => None,
+        }
     }
 }
 
@@ -85,6 +91,8 @@ pub trait Wires {
     fn identity_is_protected(&mut self) -> Result<bool>;
     /// None when nobody answered.
     fn transfer(&mut self, t: Transfer) -> Result<Option<u8>>;
+    fn now(&self) -> Instant { Instant::now() }
+    fn wait(&mut self, time: Duration) { std::thread::sleep(time); }
 }
 
 /// May these bytes go to this register? The whole list of what may be written.
@@ -218,21 +226,66 @@ impl<W: Wires> Guard<W> {
         self.must(at, What::Read(0x81))
     }
 
-    /// Give each stick its own address, which lasts until the power's been off. Only when nothing is at either yet, and the
-    /// chip at the start has shown what it is.
-    pub fn move_sticks(&mut self) -> Result<()> {
-        for to in Place::STICKS {
-            if !self.is_light_chip(Place::Start)? {
-                return Err("only one stick has light chips that answer. Shut the PC down, switch it off at the back for a minute, and try again".into());
-            }
-            self.check_name(Place::Start)?;
+    fn identify(&mut self, at: Place) -> Result<()> {
+        if !self.is_light_chip(at)? {
+            return Err(format!("no light chip answers at {:#04X}, so the memory lights stopped", at.address()));
+        }
+        self.check_name(at)
+    }
+
+    /// The address write may take effect before the chip can answer again. The 200 ms is
+    /// our limit. Repeat only the receive-byte probe, only on no response, never on a bus error.
+    fn wait_for_move(&mut self, to: Place) -> Result<()> {
+        let until = self.wires.now() + Duration::from_millis(200);
+        loop {
             if self.anyone_at(to)? {
-                return Err(format!("something is already at {:#04X}, so the sticks weren't moved", to.address()));
+                self.count(to)?;
+                return self.check_name(to);
+            }
+            let left = until.saturating_duration_since(self.wires.now());
+            if left.is_zero() {
+                return Err(format!("the memory light didn't answer at {:#04X} after the move", to.address()));
+            }
+            self.wires.wait(left.min(Duration::from_millis(5)));
+        }
+    }
+
+    /// Return true if the old colours can no longer be trusted. Only one interrupted state is ours:
+    /// the first stick at its own address and the second still at the shared address.
+    pub fn prove_sticks(&mut self) -> Result<bool> {
+        let first = self.anyone_at(Place::First)?;
+        let second = self.anyone_at(Place::Second)?;
+        if second {
+            if !first {
+                return Err("only the second memory light answers at its own address, so neither was moved".into());
+            }
+            for at in Place::STICKS {
+                self.identify(at)?;
+            }
+            return Ok(false);
+        }
+        // A different arrangement invalidates every name from an earlier command.
+        self.named.clear();
+        self.counted.clear();
+        for to in Place::STICKS {
+            if first && to == Place::First {
+                self.identify(to)?;
+                continue;
+            }
+            self.identify(Place::Start)?;
+            if self.anyone_at(to)? {
+                return Err(format!("something answered at {:#04X} before the move, so the memory lights stopped", to.address()));
             }
             self.write(Place::Start, SLOT, &[to.slot().expect("a stick has a slot")])?;
-            self.write(Place::Start, MOVE_TO, &[to.address() << 1])?;
+            let moved = self.write(Place::Start, MOVE_TO, &[to.address() << 1]);
+            // Even a lost reply can mean the address changed. A shared answer can't identify either
+            // individual chip. Prove the new address before doing anything else on the bus.
+            self.named.retain(|&p| p != Place::Start && p != to);
+            self.counted.retain(|&p| p != Place::Start && p != to);
+            moved?;
+            self.wait_for_move(to)?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

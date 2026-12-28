@@ -8,11 +8,14 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+#[cfg(not(feature = "released"))]
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, hex, unhex};
 use crate::hid::{FeaturePort, HidInfo, ReportPort};
+#[cfg(not(feature = "released"))]
 use crate::memory::Memory;
 
 struct Fake {
@@ -35,8 +38,10 @@ struct State {
     writing: Option<(u16, Vec<u8>)>,
 }
 
+#[cfg(not(feature = "released"))]
 static FAKE: OnceLock<Option<Fake>> = OnceLock::new();
 
+#[cfg(not(feature = "released"))]
 fn make(folder: PathBuf) -> Fake {
     let mut state = State { dpi: 1250, rate_ms: 1, mode: 2, ..State::default() };
     for (name, zone) in [("keyboard", 5), ("mousemat", 4)] {
@@ -50,7 +55,6 @@ fn make(folder: PathBuf) -> Fake {
                 memory.profiles.iter().for_each(|p| drop(state.sectors.insert(p.sector, p.bytes().unwrap_or_default())));
             }
         }
-        #[cfg(not(feature = "released"))]
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => state.sectors = mouse_sectors(),
         Err(_) => {}
     }
@@ -85,6 +89,7 @@ pub fn start(folder: &Path) {
     assert!(set || on(), "a real device could already have been opened");
 }
 
+#[cfg(not(feature = "released"))]
 fn fake() -> Option<&'static Fake> {
     FAKE.get_or_init(|| asked().map(make)).as_ref()
 }
@@ -95,10 +100,10 @@ pub(crate) fn asked() -> Option<PathBuf> {
     std::env::var_os("DESK_CONTROL_FAKE").map(PathBuf::from)
 }
 
-/// Decision (26 Dec 2026): the build that's given out has no test switch. Nothing a program of his sets can put the real
-/// one on made-up devices and another folder. See `released` in Cargo.toml.
+/// The installed build has no switch or store for stand-ins. Returning here lets the
+/// compiler discard callers' test branches without reading a OnceLock at runtime.
 #[cfg(feature = "released")]
-fn asked() -> Option<PathBuf> {
+fn fake() -> Option<&'static Fake> {
     None
 }
 
@@ -147,12 +152,22 @@ pub fn enumerate() -> Option<Vec<HidInfo>> {
 pub struct Sticks;
 
 impl desk_ram::Link for Sticks {
-    fn ask(&self, ask: &desk_ram::wire::Ask) -> std::result::Result<desk_ram::wire::Answer, String> {
+    fn ask(&self, ask: &desk_ram::wire::Ask) -> std::result::Result<desk_ram::wire::Answer, desk_ram::Trouble> {
+        use desk_ram::Trouble;
         use desk_ram::wire::{Answer, Ask};
         let fake = fake().expect("only made when the stand-ins are on");
-        if gone("ram") { return Err("the made-up memory light disappeared".into()); }
+        if gone("ram") { return Err(Trouble::Failed("the made-up memory light disappeared".into())); }
+        let fault = fs::read_to_string(fake.folder.join("ram-fault.txt")).unwrap_or_default();
+        if fault == "starting" { return Err(Trouble::Busy("the helper is starting".into())); }
+        if fault == "busy" {
+            note(&fake.folder, "ram-busy");
+            return Ok(Answer::Busy("the controller is busy".into()));
+        }
         if let Ask::Show(show) = ask {
             note(&fake.folder, &format!("{} ram {show:?}", fake.start.elapsed().as_millis()));
+            if fault == "send" { return Ok(Answer::No("the wires failed on send".into())); }
+        } else if fault == "read" {
+            return Ok(Answer::No("the wires failed on readback".into()));
         }
         fake.ram.game(fs::read_to_string(fake.folder.join("game.txt")).ok().as_deref());
         let state = fake.folder.join("ram-show.bin");
@@ -162,9 +177,13 @@ impl desk_ram::Link for Sticks {
         {
             fake.ram.ask(&previous)?;
         }
-        let answer = fake.ram.ask(ask)?;
+        let mut answer = fake.ram.ask(ask)?;
+        if let Answer::Found(seen) = &mut answer && fault == "mismatch" {
+            seen[1].colours[7][2] ^= 1;
+        }
         if matches!(ask, Ask::Show(_)) && answer == Answer::Done {
-            fs::write(state, ask.pack()).map_err(|e| e.to_string())?;
+            fs::write(state, ask.pack()).map_err(|e| Trouble::Failed(e.to_string()))?;
+            if fault == "lost" { return Err(Trouble::Failed("the helper lost its reply".into())); }
         }
         Ok(answer)
     }

@@ -56,8 +56,8 @@ impl Default for Options {
     }
 }
 
-// Every timer the dock has. The clock is the only one that comes round again, once a minute and only while the dock
-// shows. Each of the others is one wait that something he or Windows did started.
+// Every timer the dock has. Two come round again: the clock, once a minute and only while the dock shows, and the
+// check of the open windows. Each of the others is one wait that something he or Windows did started.
 const CLOCK: usize = 1;
 /// Only for measuring: hide, wait a second, come back, and write down how long coming back took.
 const COME_BACK: usize = 2;
@@ -72,10 +72,16 @@ const SLIDE: usize = 7;
 const LOOK: usize = 8;
 /// The screen changed, or Explorer started again. As `LOOK`, and the bar is made again.
 const SCREEN: usize = 9;
+/// Compare the cells with the windows that are really open, so news that never arrived isn't lost for good.
+const RECHECK: usize = 12;
+const RECHECK_MS: u32 = 4000;
 
 /// A screen reader pressed a cell. wParam is the cell's number.
 const WM_PRESS: u32 = WM_APP + 26;
+#[cfg(not(feature = "released"))]
 const WM_FIXTURE_FREEZE: u32 = WM_APP + 29;
+/// An app he pressed didn't start.
+pub(crate) const WM_NOT_STARTED: u32 = WM_APP + 31;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The left, right, and middle buttons, as a mouse message's wParam names them.
 const BUTTONS: usize = 0x0001 | 0x0002 | 0x0010;
@@ -121,7 +127,7 @@ struct Live {
     hide: Hide,
     says: Says,
     waiting: Waiting,
-    /// His "Always show the dock" setting.
+    /// His "Always show Rocker’s taskbar" setting.
     always: bool,
     /// The one clear row along the bottom that listens for the pointer while the dock is behind a window.
     edge: Option<Glass>,
@@ -150,8 +156,15 @@ struct Dock {
     down: i32,
     /// The window of ours that Windows will tell when the pointer leaves it.
     tracked: isize,
+    sound_listening: bool,
+    sound_delta: i32,
     popup: Option<Popup>,
     sent_frame: bool,
+    handed_over: bool,
+    watcher: HWND,
+    marker: Option<crate::taskbar::Marker>,
+    #[cfg(not(feature = "released"))]
+    fixture_edge: Option<Instant>,
     last_presence: usize,
 }
 
@@ -160,12 +173,23 @@ thread_local! {
     /// The numbers Windows gave for the shell's messages and for "Explorer started again". They aren't fixed.
     static NUMBERS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static HOST_MESSAGE: Cell<u32> = const { Cell::new(0) };
+    /// News came while the dock was in the middle of something, so it was never heard.
+    static MISSED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run something on the dock, unless it's already in the middle of something: Windows sometimes sends a message
 /// while an earlier one is still being answered.
 fn with<R>(job: impl FnOnce(&mut Dock) -> R) -> Option<R> {
     DOCK.with(|d| d.try_borrow_mut().ok().and_then(|mut d| d.as_mut().map(job)))
+}
+
+/// The same for Windows' news about other windows. Unheard news brings the next check forward.
+fn news(window: HWND, job: impl FnOnce(&mut Dock)) {
+    if with(job).is_none() {
+        MISSED.set(true);
+        // Safety: one wait on our own window. Setting it again replaces it.
+        unsafe { SetTimer(Some(window), RECHECK, 100, None) };
+    }
 }
 
 /// The name every dock window's class has. A test's copy gets names of its own, so it can run beside the real one.
@@ -183,7 +207,7 @@ pub fn windows_is_light() -> bool {
 }
 
 /// The main screen's scaling now. What Windows gives for the whole system stays as it was when he signed in.
-fn main_scale() -> f32 {
+pub(crate) fn main_scale() -> f32 {
     let (mut dpi, mut same) = (96, 96);
     // Safety: writes to two numbers of ours. If it fails they stay at 96, which is no scaling.
     unsafe {
@@ -252,8 +276,39 @@ impl Dock {
         }
         (self.view.look, self.view.scale, self.view.text) = (look, scale, text);
         self.monitor = main_screen();
-        self.screen = Rect::new(self.monitor.x, self.monitor.y, self.monitor.w, watch::floor(self.monitor) - self.monitor.y);
+        self.screen = Rect::new(self.monitor.x, self.monitor.y, self.monitor.w, if self.options.host.is_some() || self.options.made_up.is_some() || std::env::var_os("ROCKER_DOCK_FRAME_EVENT").is_some() { self.monitor.h } else { watch::floor(self.monitor) - self.monitor.y });
         self.rebuild();
+    }
+
+    // Integration point for the other apps' icon host. On return, stop
+    // it synchronously before acknowledging the watcher.
+    fn handover(&mut self, active: bool) -> bool {
+        if active && self.live.is_some() && self.cover() == Cover::Full { return false; }
+        self.handed_over = active;
+        if active {
+            // A prepared frame or a usable one-pixel edge must still
+            // exist when Windows gives us the bottom of the screen.
+            let edge = self.live.as_ref().and_then(|l| l.edge);
+            if !self.shown.ready() && edge.is_none() { return false; }
+            self.shown.reveal();
+            if let Some(edge) = edge {
+                edge.show();
+                if !unsafe { IsWindowVisible(edge.hwnd()) }.as_bool() { return false; }
+            } else if !self.shown.visible() { return false; }
+            self.tell_presence();
+            // The watcher owns the strip, so it can release it if this
+            // process is killed. Keep these surfaces until read-back.
+        }
+        true
+    }
+
+    fn returned(&mut self) {
+        self.handed_over = false;
+        self.timer(CLOCK, None);
+        self.edge(false);
+        self.away();
+        self.shown.prepared = true;
+        if let Some(bar) = self.live.as_mut().and_then(|l| l.bar.take()) { bar.leave(); }
     }
 
     fn draw(&mut self) {
@@ -267,15 +322,28 @@ impl Dock {
     }
 
     fn tell_presence(&mut self) {
-        if !self.sent_frame { return; }
+        if !self.sent_frame || !self.handed_over { return; }
         let place = self.live.as_ref().map(|live| live.hide.place());
         let presence = match place {
             Some(hide::Place::Gone) => host::DOCK_FULLSCREEN,
             _ if self.shown.is_up() => host::DOCK_VISIBLE,
             _ => host::DOCK_HIDDEN,
         };
+        if presence == host::DOCK_FULLSCREEN && presence != self.last_presence {
+            self.ask_watcher(host::END_PEEK);
+        } else if self.last_presence == host::DOCK_FULLSCREEN && presence != self.last_presence {
+            self.ask_watcher(host::GAME_LEFT);
+            // Don't leave a missed window for the slow check games get.
+            if self.live.is_some() { self.timer(RECHECK, Some(100)); }
+        }
         if presence != self.last_presence && self.host(presence) {
             self.last_presence = presence;
+        }
+    }
+
+    fn ask_watcher(&self, message: u32) -> bool {
+        self.handed_over && !self.watcher.is_invalid() && unsafe {
+            PostMessageW(Some(self.watcher), message, WPARAM(0), LPARAM(self.heart.0 as isize)).is_ok()
         }
     }
 
@@ -289,6 +357,7 @@ impl Dock {
 
     /// Set the clock's words and ask to be woken when the minute turns. One wake-up a minute, and only while shown.
     fn tick(&mut self) {
+        log(|| "clock".into());
         let until_next = self.clock_words();
         // Safety: a timer on our own hidden window. Setting it again replaces the old one.
         unsafe { SetTimer(Some(self.heart), CLOCK, until_next, None) };
@@ -348,13 +417,39 @@ impl Dock {
     fn hear(&mut self, news: News) {
         let Some(live) = self.live.as_mut() else { return };
         log(|| format!("heard {news:?}"));
+        let background = matches!(news, News::Made(_) | News::Changed(_) | News::Wants(_));
+        if background && live.hide.place() == hide::Place::Gone {
+            return live.waiting.defer(news);
+        }
         let wait = live.waiting.add(news, live.began.elapsed().as_millis() as u64);
         self.timer(QUIET, Some(wait));
+    }
+
+    /// Hear about any window the news left out.
+    fn recheck(&mut self) {
+        // A game never pays for it more than twice a minute.
+        let full = self.foreground_full();
+        self.timer(RECHECK, Some(if full { 30_000 } else { RECHECK_MS }));
+        if full { return; }
+        let Some(live) = self.live.as_ref() else { return };
+        let mut missed = live.list.missed(&Real);
+        // The news that a game ended can be lost as well.
+        let still_gone = live.hide.place() == hide::Place::Gone;
+        if MISSED.take() || still_gone { missed.push(News::Sized); }
+        for one in missed { self.hear(one); }
     }
 
     /// Windows has gone quiet: take in everything it said, once, and see what has the screen now.
     fn settle(&mut self) {
         self.timer(QUIET, None);
+        // Recheck only the foreground on a possible exit. Don't
+        // enumerate apps or decode icons while the game keeps focus.
+        if self.foreground_full() {
+            self.event(Event::Cover(Cover::Full));
+            self.away();
+            self.timer(CLOCK, None);
+            return;
+        }
         let Some(live) = self.live.as_mut() else { return };
         let (mut changed, mut front) = (false, false);
         for news in live.waiting.take() {
@@ -365,6 +460,18 @@ impl Dock {
             self.rebuild();
         }
         let cover = self.cover();
+        if cover == Cover::Full {
+            // The edge may already be up while a previous slide is
+            // finishing. A change from Away to Gone emits no Hide.
+            self.event(Event::Cover(Cover::Full));
+            self.away();
+            self.timer(CLOCK, None);
+        } else if cover == Cover::Window && !self.sent_frame && self.options.host.is_some() {
+            // Gone -> Away only creates the edge. Prepare both pieces
+            // off screen before handing over to that edge.
+            self.come(false);
+            self.away();
+        }
         let Some(live) = self.live.as_mut() else { return };
         let mut orders = Vec::new();
         if front {
@@ -380,6 +487,7 @@ impl Dock {
 
     /// What has the screen now: nothing, a window that wants the dock's room, or a full-screen app.
     fn cover(&mut self) -> Cover {
+        if self.foreground_full() { return Cover::Full; }
         let laid = scene::lay_out(&self.view, self.screen, &self.shown.words);
         let Some(live) = self.live.as_mut() else { return Cover::Clear };
         // Front first, with the desktop's own window among them: what's behind that can't be seen.
@@ -400,6 +508,18 @@ impl Dock {
         cover::cover(&on, self.monitor, &[laid.apps.at, laid.status.at], live.always, live.says.game_here(here))
     }
 
+    // A full-screen window can be absent from Alt+Tab or not yet on
+    // the app list. Inspect the foreground before showing anything.
+    fn foreground_full(&self) -> bool {
+        let Some(live) = &self.live else { return false; };
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_invalid() { return live.says.bar; }
+        let Some(on) = watch::on_main_screen(front.0 as isize) else { return false; };
+        if !cover::covers(on.at, self.monitor, &on.class) { return false; }
+        let game = live.says.bar || watch::windows_says_full_screen();
+        cover::cover(&[on], self.monitor, &[], live.always, game) == Cover::Full
+    }
+
     fn event(&mut self, event: Event) {
         let Some(live) = self.live.as_mut() else { return };
         let orders = live.hide.on(event);
@@ -417,7 +537,8 @@ impl Dock {
                 Order::Edge(on) => self.edge(on),
                 Order::Start(wait, ms) => self.timer(timer_of(wait), Some(ms)),
                 Order::Stop(wait) => self.timer(timer_of(wait), None),
-                Order::Clock(true) => self.timer(CLOCK, Some(times::now().until_next)),
+                Order::Clock(true) if self.shown.is_up() => self.timer(CLOCK, Some(times::now().until_next)),
+                Order::Clock(true) => self.timer(CLOCK, None),
                 Order::Clock(false) => self.timer(CLOCK, None),
             }
         }
@@ -430,6 +551,10 @@ impl Dock {
     }
 
     fn come(&mut self, slide: bool) {
+        if self.foreground_full() {
+            self.event(Event::Cover(Cover::Full));
+            return;
+        }
         self.clock_words();
         if slide && watch::animations_on() {
             // From where it is, if it was on its way down, and from under the screen otherwise.
@@ -444,6 +569,13 @@ impl Dock {
             self.shown.slide(0);
             self.down = 0;
             self.draw();
+            if slide { self.check_pointer(); }
+        }
+    }
+
+    fn check_pointer(&mut self) {
+        if self.live.as_ref().is_some_and(|l| l.hide.over()) && !watch::pointer_is_over(&class()) {
+            self.event(Event::Over(false));
         }
     }
 
@@ -458,6 +590,7 @@ impl Dock {
 
     /// Off the screen now: the dock's windows are destroyed, and nothing of it is left to draw.
     fn away(&mut self) {
+        self.stop_sound();
         self.stop_slide();
         self.close_card();
         self.timer(input::HOVER, None);
@@ -490,6 +623,7 @@ impl Dock {
                 self.away();
             } else {
                 self.stop_slide();
+                self.check_pointer();
             }
         }
     }
@@ -506,12 +640,22 @@ impl Dock {
             }
             edge.destroy();
         }
-        if on && let Some(edge) = Glass::make(&class, "Rocker dock: edge", false) {
+        if on {
+            let Some(edge) = Glass::make(&class, "Rocker dock: edge", false) else {
+                // Losing the only way to reveal the bar is a failure,
+                // never a user request to forget their choice.
+                unsafe { PostQuitMessage(1); }
+                return;
+            };
             // As near to clear as Windows will still count as there, so the pointer lands on it and not under it.
             let mut row_of = Canvas::new(monitor.w, 1);
             row_of.px.fill(0x0100_0000);
-            edge.present(&row_of, monitor.x, row);
-            edge.show();
+            if !edge.present(&row_of, monitor.x, row) {
+                edge.destroy();
+                unsafe { PostQuitMessage(1); }
+                return;
+            }
+            if !self.shown.prepared { edge.show(); }
             live.edge = Some(edge);
         }
     }
@@ -539,6 +683,11 @@ impl Dock {
             self.event(Event::EdgeMove { button: buttons });
         } else {
             let cell = self.shown.laid().and_then(|l| l.cell_at(at.0, at.1)).map(|c| c.id);
+            if self.handed_over && cell == Some(CellId::Sound) {
+                self.listen_sound(true);
+            } else {
+                self.stop_sound();
+            }
             if self.view.pointer != cell {
                 self.view.pointer = cell;
                 self.draw();
@@ -556,6 +705,7 @@ impl Dock {
     /// The pointer left one of the dock's windows.
     fn left(&mut self, window: HWND) {
         if self.tracked == window.0 as isize {
+            self.stop_sound();
             self.tracked = 0;
         }
         if self.is_edge(window) {
@@ -594,6 +744,7 @@ impl Dock {
         let cell = self.shown.laid().and_then(|l| l.cell_at(at.0, at.1)).map(|c| c.id);
         match message {
             WM_LBUTTONDOWN => {
+                if cell == Some(CellId::Sound) { self.host(host::SOUND_DOWN); }
                 self.view.pressed = cell;
                 self.draw();
             }
@@ -618,6 +769,12 @@ impl Dock {
     /// One wait ran out.
     fn done(&mut self, wait: Wait) {
         self.timer(timer_of(wait), None);
+        #[cfg(not(feature = "released"))]
+        if wait == Wait::Rest && let Some(started) = self.fixture_edge.take() {
+            self.event(Event::Done(wait, true));
+            if self.shown.visible() { log(|| format!("edge to frame {:.2}", started.elapsed().as_secs_f64() * 1000.0)); }
+            return;
+        }
         let (x, y) = watch::pointer();
         let on_row = y == self.screen.bottom() - 1 && x >= self.monitor.x && x < self.monitor.right();
         self.event(Event::Done(wait, on_row));
@@ -631,23 +788,23 @@ impl Dock {
         if let Some(live) = self.live.as_mut() {
             if screen_too && let Some(bar) = &live.bar {
                 // What Windows kept for the old screen is given back, and asked for again on the new one.
-                bar.ask(bar::Ask::Again(live.always.then_some(strip)));
+                bar.ask(bar::Ask::Again((live.always && self.options.host.is_none()).then_some(strip)));
             }
             if live.edge.is_some() {
                 self.edge(true);
             }
         }
         self.close_card();
-        if self.shown.is_up() { self.draw(); }
+        if self.shown.is_up() && self.cover() != Cover::Full { self.draw(); }
         self.hear(News::Sized);
     }
 
 }
 
-/// His one setting, from the dock's own file: `{"always": true}` in `dock.json`. Off when there's no file.
-fn always(data: Option<&Path>) -> bool {
+/// His one setting, from the dock's own file: `{"always": true}` in `dock.json`. On unless he turned it off.
+pub(crate) fn always(data: Option<&Path>) -> bool {
     let text = data.and_then(|folder| std::fs::read_to_string(folder.join("dock.json")).ok());
-    text.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("always")?.as_bool()).unwrap_or(false)
+    text.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("always")?.as_bool()).unwrap_or(true)
 }
 
 /// The status piece before anything has told the dock about the mic, the network, or the sound. The mic reads as
@@ -692,6 +849,41 @@ fn place_of(window: HWND, lparam: LPARAM) -> (i32, i32) {
 
 unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        host::REHIDDEN => {
+            // The tray icon host can outrank Explorer again here.
+            return LRESULT(0);
+        }
+        host::PEEK_FAILED => {
+            with(|d| {
+                if window == d.heart && d.handed_over && d.watcher.0 as isize == lparam.0 {
+                    d.peek_failed();
+                }
+            });
+            return LRESULT(0);
+        }
+        host::PING | host::ARMED | host::HANDOVER | host::RETURN => {
+            let ok = with(|d| {
+                if window != d.heart || !d.sent_frame || d.options.host.is_none()
+                    || watch::class_of(lparam.0) != "Rocker.Taskbar.Watcher" { return false; }
+                match message {
+                    host::PING if wparam.0 == 0 => true,
+                    host::PING => d.watcher.0 as isize == lparam.0 && unsafe {
+                        PostMessageW(Some(d.watcher), host::DOCK_PONG, wparam, LPARAM(window.0 as isize)).is_ok()
+                    },
+                    host::ARMED if d.marker.is_none() => {
+                        d.watcher = HWND(lparam.0 as _);
+                        d.marker = d.options.data.as_ref()
+                            .and_then(|home| crate::taskbar::Marker::read(&home.join(host::MARKER)));
+                        d.marker.is_some()
+                    }
+                    host::ARMED => false,
+                    host::HANDOVER => d.marker.is_some() && d.watcher.0 as isize == lparam.0 && d.handover(true),
+                    _ if wparam.0 == 1 => d.handover(false),
+                    _ => { d.returned(); true },
+                }
+            });
+            return LRESULT(ok.unwrap_or(false) as isize);
+        }
         WM_GETOBJECT => {
             if let Some(answer) = show::sheet_of(window.0 as isize).and_then(|sheet| names::answer(&sheet, wparam, lparam)) {
                 return answer;
@@ -723,6 +915,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 SLIDE => d.slide_step(),
                 LOOK => d.look_again(false),
                 SCREEN => d.look_again(true),
+                RECHECK => d.recheck(),
                 input::HOVER => d.hover_card(),
                 input::CARD_LEAVE => {
                     d.timer(input::CARD_LEAVE, None);
@@ -742,33 +935,64 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
         }
         // The shell's own news: a window was made, closed, came to the front, was renamed, or is flashing.
         m if m != 0 && m == NUMBERS.get().0 => {
-            if let Some(news) = list::shell_news(wparam.0, lparam.0) {
-                with(|d| d.hear(news));
+            if let Some(said) = list::shell_news(wparam.0, lparam.0) {
+                news(window, |d| {
+                    if matches!(said, News::Front(_)) && d.foreground_full() {
+                        d.event(Event::Cover(Cover::Full));
+                        d.away();
+                    }
+                    d.hear(said);
+                });
             }
             return LRESULT(0);
         }
         watch::WM_WINDOW => {
-            let news = if lparam.0 == watch::CLOAK { News::Changed(wparam.0 as isize) } else { News::Sized };
-            with(|d| d.hear(news));
+            let said = if lparam.0 == watch::CLOAK { News::Changed(wparam.0 as isize) } else { News::Sized };
+            news(window, |d| d.hear(said));
+            return LRESULT(0);
+        }
+        WM_NOT_STARTED => {
+            with(Dock::action_failed);
             return LRESULT(0);
         }
         bar::WM_FULL => {
-            with(|d| {
+            news(window, |d| {
+                #[cfg(not(feature = "released"))]
+                if d.options.made_up.is_some() && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
+                    if wparam.0 == 0 {
+                        d.tick();
+                        d.tell_presence();
+                    } else if d.handed_over {
+                        d.timer(CLOCK, None);
+                        d.away();
+                        if wparam.0 == 1 {
+                            d.ask_watcher(host::END_PEEK);
+                            d.host(host::DOCK_FULLSCREEN);
+                            d.last_presence = host::DOCK_FULLSCREEN;
+                        }
+                    }
+                    return;
+                }
                 if let Some(live) = d.live.as_mut() {
                     live.says.bar = wparam.0 != 0;
+                }
+                if wparam.0 != 0 && d.foreground_full() {
+                    d.event(Event::Cover(Cover::Full));
+                    d.away();
                 }
                 d.hear(News::Sized);
             });
             return LRESULT(0);
         }
         // These come in bursts, and some arrive in the middle of other work. One short wait gathers them.
-        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => {
             // Safety: one wait on our own window. Setting it again replaces it.
             unsafe { SetTimer(Some(window), if message == WM_SETTINGCHANGE { LOOK } else { SCREEN }, 100, None) };
         }
         m if m != 0 && m == NUMBERS.get().1 => {
-            // Safety: as above.
-            unsafe { SetTimer(Some(window), SCREEN, 100, None) };
+            // The watcher checks the Explorer PID and HWND before
+            // asking a hosted dock to rebuild the reservation.
+            with(|d| { if !d.handed_over { d.timer(SCREEN, Some(100)); } });
         }
         WM_MOUSEMOVE => {
             with(|d| d.moved(window, place_of(window, lparam), wparam.0 & BUTTONS != 0));
@@ -798,10 +1022,21 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             });
             return LRESULT(0);
         }
+        #[cfg(not(feature = "released"))]
+        m if m == WM_APP + 98 && std::env::var_os("ROCKER_DOCK_FRAME_EVENT").is_some() => {
+            with(|dock| {
+                if dock.is_edge(window) {
+                    dock.fixture_edge = Some(Instant::now());
+                    dock.event(Event::EdgeMove { button: false });
+                }
+            });
+            return LRESULT(0);
+        }
+        #[cfg(not(feature = "released"))]
         WM_FIXTURE_FREEZE => {
             with(|d| {
-                if d.options.made_up.is_some() && std::env::var("DESK_TEST_NAME").as_deref() == Ok("soldock") {
-                    std::thread::sleep(Duration::from_secs(5));
+                if d.options.made_up.is_some() && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
+                    std::thread::sleep(Duration::from_secs(match wparam.0 { 65 => 65, 7 => 7, 3 => 3, _ => 5 }));
                 }
             });
             return LRESULT(0);
@@ -814,9 +1049,19 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             with(|d| { if d.is_popup(window) { d.popup_key(wparam.0); } });
             return LRESULT(0);
         }
+        WM_INPUT => {
+            with(|d| d.sound_raw(lparam));
+            // DefWindowProc releases the Windows input packet.
+        }
         WM_MOUSEWHEEL => {
             with(|d| {
-                let slices = (wparam.0 >> 16) as i16 as i32 / 120;
+                let delta = (wparam.0 >> 16) as i16;
+                // Without raw input (including the stand-in), use the
+                // screen point Windows supplied. Never count both.
+                if !d.sound_listening && d.over_sound(window, lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32) {
+                    d.turn_sound(delta);
+                }
+                let slices = i32::from(delta) / 120;
                 if d.is_popup(window) && d.popup.as_mut().is_some_and(|p| p.scroll(-slices * 3)) {
                     d.draw_card();
                 }
@@ -833,6 +1078,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                         host::START_OPENED => d.start_open(true),
                         host::START_CLOSED => d.start_open(false),
                         host::STOP => unsafe { PostQuitMessage(0) },
+                        host::SHOW_RETURN_ERROR | host::SHOW_SAVE_ERROR | host::SHOW_VISIBILITY_ERROR => d.switch_error(wparam.0),
                         host::THEME => d.look_again(false),
                         host::APPLY_ALWAYS_ON => d.apply_always(true),
                         host::APPLY_ALWAYS_OFF => d.apply_always(false),
@@ -907,6 +1153,13 @@ fn watch_tray(host: host::Host, heart: HWND) -> bool {
     true
 }
 
+pub(crate) fn game_in_front() -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() { return false; }
+    let Some(on) = watch::on_main_screen(front.0 as isize) else { return false };
+    cover::cover(&[on], main_screen(), &[], false, watch::windows_says_full_screen()) == Cover::Full
+}
+
 /// Returns the program's exit code.
 pub fn run(options: Options) -> i32 {
     // Safety: said once, before any window exists, so sizes are in real pixels.
@@ -924,6 +1177,9 @@ pub fn run(options: Options) -> i32 {
         return 1;
     };
     let mut shown = Shown::new(&class);
+    // Prepare the actual layered windows at their final coordinates.
+    // Reveal the prepared windows before the watcher hides Windows.
+    shown.prepared = options.host.is_some();
     let to = heart.0 as isize;
     // A screen reader's press arrives in the middle of its own call, so it's posted and done in turn.
     shown.on_press(Rc::new(move |cell| {
@@ -948,8 +1204,15 @@ pub fn run(options: Options) -> i32 {
         slide: None,
         down: 0,
         tracked: 0,
+        sound_listening: false,
+        sound_delta: 0,
         popup: None,
         sent_frame: false,
+        handed_over: false,
+        watcher: HWND::default(),
+        marker: None,
+        #[cfg(not(feature = "released"))]
+        fixture_edge: None,
         last_presence: 0,
     };
     if dock.options.host.is_some_and(|host| !watch_tray(host, heart)) {
@@ -977,28 +1240,42 @@ pub fn run(options: Options) -> i32 {
         });
     }
     dock.refresh();
+    if dock.live.is_some() { dock.timer(RECHECK, Some(RECHECK_MS)); }
     if let Some(folder) = dock.options.pictures.clone() {
         return match pictures(&dock, &folder) {
             Ok(()) => 0,
             Err(_) => 1,
         };
     }
+    let mut deferred = false;
     if real {
         let strip = bar::strip(dock.monitor, dock.view.scale);
         if let Some(live) = &dock.live
             && let Some(bar) = &live.bar
         {
             // In both modes Windows is told the dock is a bar, which is what makes it say when a full-screen app
-            // opens. Only "Always show the dock" keeps a strip of the screen.
-            bar.ask(bar::Ask::Set(live.always.then_some(strip)));
+            // opens. Only "Always show Rocker’s taskbar" keeps a strip of the screen.
+            bar.ask(bar::Ask::Set((live.always && dock.options.host.is_none()).then_some(strip)));
         }
         let cover = dock.cover();
+        if dock.options.host.is_some() {
+            // A maximized app already has the screen. Draw both pieces
+            // before hiding them and leave a working edge. Never draw
+            // over a full-screen app to manufacture a readiness signal.
+            if cover == Cover::Full { deferred = dock.host(host::DEFER); }
+            if cover == Cover::Window { dock.come(false); }
+        }
         let orders = dock.live.as_mut().map(|l| l.hide.on(Event::Cover(cover))).unwrap_or_default();
         // With nothing in the way the rules have nothing to order: the dock is simply out.
         dock.carry(if cover == Cover::Clear { vec![Order::Show { slide: false }, Order::Clock(true)] } else { orders });
     } else {
-        dock.tick();
+        #[cfg(not(feature = "released"))]
+        if dock.options.made_up.is_some() && dock.options.data.as_ref().is_some_and(|p| p.join("fullscreen-fixture.txt").is_file()) {
+            deferred = dock.host(host::DEFER);
+        }
+        if !deferred { dock.tick(); }
     }
+    if dock.options.host.is_some() && !dock.sent_frame && !deferred { return 1; }
     if dock.come_back.is_some() {
         // Safety: a timer on our own window, only when a bench asked for it.
         unsafe { SetTimer(Some(heart), COME_BACK, 1000, None) };
@@ -1006,12 +1283,28 @@ pub fn run(options: Options) -> i32 {
     DOCK.with(|d| *d.borrow_mut() = Some(dock));
 
     let mut message = MSG::default();
-    // Safety: the usual loop. It sleeps inside GetMessageW until Windows has something for one of our windows.
-    unsafe {
-        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+    let mut recovering = false;
+    loop {
+        unsafe {
+            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
+        let Some((home, marker)) = with(|d| d.options.data.clone().zip(d.marker)).flatten() else { break };
+        if crate::taskbar::given_back(&home, marker) { break; }
+        if recovering { continue; }
+        // Both owners may have died. Keep pumping the usable bar while
+        // a worker competes for the recovery lock, never for ownership.
+        recovering = true;
+        with(|d| { d.ask_watcher(host::SWITCH_OFF); });
+        std::thread::spawn(move || {
+            let heart = HWND(to as _);
+            while !crate::taskbar::rescue_for(&home, Some(marker), 2000) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            unsafe { let _ = PostMessageW(Some(heart), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        });
     }
     let ended = DOCK.with(|d| d.borrow_mut().take());
     if let Some(mut dock) = ended {

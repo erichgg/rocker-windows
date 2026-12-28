@@ -58,7 +58,7 @@ fn title_of(id: isize) -> String {
 
 /// A program's whole path in small letters, and its Store name if it has one. Both empty when it won't say, as a
 /// program run as administrator won't.
-fn process(pid: u32) -> (String, String) {
+pub(crate) fn process(pid: u32) -> (String, String) {
     // Safety: opens the process only to ask its name, into buffers of the sizes given, and closes it again.
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return Default::default() };
@@ -186,7 +186,7 @@ pub fn floor(monitor: Rect) -> i32 {
     let mut r = RECT::default();
     // Safety: finds Windows' own taskbar by its class and asks where it is. Nothing of it is changed.
     unsafe {
-        let Ok(bar) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return monitor.bottom() };
+        let Some((bar, _)) = crate::taskbar::explorer_tray(0) else { return monitor.bottom() };
         if !IsWindowVisible(bar).as_bool() || GetWindowRect(bar, &mut r).is_err() {
             return monitor.bottom();
         }

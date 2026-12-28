@@ -34,6 +34,12 @@ impl Waiting {
         left.clamp(1, QUIET_MS) as u32
     }
 
+    // While a game is in front we don't need to process each title
+    // change. Remember the latest request to refresh each window once.
+    pub fn defer(&mut self, news: News) {
+        if !self.news.contains(&news) { self.news.push(news); }
+    }
+
     pub fn take(&mut self) -> Vec<News> {
         self.since = None;
         std::mem::take(&mut self.news)

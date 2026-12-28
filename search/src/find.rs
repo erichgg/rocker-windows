@@ -27,6 +27,8 @@ pub enum Kind {
     T3,
     Sum,
     Web,
+    Direct,
+    Window,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +72,7 @@ pub enum Does {
     Switch(isize, String),
     /// One of Desk Control's own, by its id.
     Thing(String),
+    Power(crate::start::Power),
     Forget,
 }
 
@@ -83,7 +86,8 @@ impl Found {
 
     /// Only things worth looking at get something beside the list.
     pub fn seen(&self) -> bool {
-        self.memory || self.path().is_some()
+        // Don't open or preview a path (possibly on a network drive) as he types.
+        self.memory || (self.kind != Kind::Direct && self.path().is_some())
     }
 }
 
@@ -94,6 +98,7 @@ pub struct Items {
     /// The front window of each app that's open.
     pub open: HashMap<String, isize>,
     pub open_counts: HashMap<String, u32>,
+    pub titles: Vec<(isize, String)>,
     pub things: Vec<Thing>,
     pub projects: Vec<Project>,
     /// Where T3 Code itself is, for a project with no chat.
@@ -110,15 +115,22 @@ pub struct Results {
 /// As far as the arrows go. Nobody arrows past this, and each row costs a little.
 const MOST: usize = 300;
 /// What "Forget what I've opened" answers to.
-const FORGET: &str = "Forget what I've opened";
+const FORGET: &str = "Clear search history";
 
 pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path, now: u64) -> Results {
+    let target = direct(typed.trim(), items);
     let Some(q) = Query::new(typed) else { return lately(names, items, used, home, now) };
+    // A pick only moves up if it still matches. Hash the query once per keystroke.
+    let preferred = used.preferred(typed);
+    let boost = |key: &str| used.boost(key, now) + if Some(key) == preferred { 100.0 } else { 0.0 };
+    let power = crate::start::Power::matching(typed);
     let mut scored: Vec<(f32, Found)> = Vec::new();
     let mut add = |fit: f32, more: f32, found: Found| {
         if fit > 0.0 {
-            let boost = used.boost(&found.key, now);
-            scored.push((fit + more + boost, found));
+            // A past visit to Windows Update mustn't put it ahead of "restart".
+            let setting = found.kind == Kind::Page && matches!(power, Some((_, true)));
+            let history = if setting { 0.0 } else { boost(&found.key) };
+            scored.push((fit + more + history, found));
         }
     };
     for a in &items.apps {
@@ -135,16 +147,32 @@ pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path,
             true if !a.name.to_lowercase().starts_with(&typed.trim().to_lowercase()) => fit + 6.0,
             _ => fit,
         };
+        if fit == 0.0 { continue; }
         // Windows' own tools are in the list whether or not anybody ever opens them, unless he typed the very one. The
         // rest he chose to have.
         let tool = if comes_with_windows(&a.exe) && !program { -6.0 } else { 0.0 };
         add(fit, 10.0 + open + tool + remover, app(a, items));
     }
+    if let Some((action, exact)) = power {
+        let icon = Icon::Shape(icons::shape("power"), None);
+        let row = plain(Kind::Own, action.name(), "Power", "Choose", icon, Does::Power(action), String::new());
+        // An exact app name still beats a partial power command.
+        add(if exact { score::EXACT } else { score::RUNS }, 8.0, row);
+    }
+    for (window, title) in &items.titles {
+        let fit = q.fit(title, "", Care::Short);
+        if fit > 0.0 {
+            let action = Does::Deed(Deed::SwitchTo(*window));
+            let icon = Icon::Shape(icons::shape("monitor"), None);
+            add(fit, 3.0, plain(Kind::Window, title, "Window", "Switch to", icon, action, String::new()));
+        }
+    }
     if !items.apps.iter().any(|app| app.name.eq_ignore_ascii_case("Recycle Bin")) {
         add(q.fit("Recycle Bin", "trash deleted files", Care::Typos), 6.0, crate::start::recycle_bin());
     }
     for (i, p) in PAGES.iter().enumerate() {
-        add(q.fit(p.name, &format!("{} settings", p.words), Care::Typos), 5.0, page(i));
+        let fit = q.fit(p.name, &format!("{} settings", p.words), Care::Typos);
+        if fit > 0.0 { add(fit, 5.0, page(i)); }
     }
     for t in &items.things {
         add(q.fit(&t.name, &t.words.to_lowercase(), Care::Typos), 8.0, thing(t));
@@ -153,16 +181,22 @@ pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path,
         add(q.fit(&p.name, "t3 project", Care::Typos), 4.0, project(p, items));
     }
     // It can't be undone, so it's never the best guess for a stray word.
-    add(q.fit(FORGET, "clear search history", Care::Strict), -30.0, forget());
+    add(q.fit(FORGET, "forget what I've opened", Care::Strict), -30.0, forget());
 
-    let (files, count) = files(&q, names, used, now, scored.len());
+    // The drive and folders above an indexed root aren't searchable words.
+    // Match the final component without asking the disk or a network share.
+    let leaf = target.as_ref().and_then(|row| match row.path() {
+        Some(path) => path.file_name()?.to_str(),
+        None => row.name.split_once("://").map(|(_, rest)| rest),
+    }).and_then(Query::new);
+    let (files, count) = files(leaf.as_ref().unwrap_or(&q), names, used, now, scored.len(), boost);
     let count = count + scored.len();
     let mut all: Vec<(f32, Result<Found, u32>)> = scored.into_iter().map(|(s, f)| (s, Ok(f))).collect();
     all.extend(files.into_iter().map(|(s, id)| (s, Err(id))));
     // The rest stay in the order they were listed in, which has the page he's likelier to mean first.
     let tie = |f: &Result<Found, u32>| match f {
-        Ok(f) => (f.name.len(), String::new()),
-        Err(id) => (names.name(*id).len(), names.name(*id).to_owned()),
+        Ok(f) => (f.name.len(), ""),
+        Err(id) => (names.name(*id).len(), names.name(*id)),
     };
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| tie(&a.1).cmp(&tie(&b.1))));
     let best = all.first().map_or(0.0, |a| a.0);
@@ -176,7 +210,29 @@ pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path,
         rows.insert(if best > 90.0 { 1 } else { 0 }, sum(s));
         count += 1;
     }
+    if let Some(row) = target {
+        add_direct(&mut rows, row);
+        count += 1;
+    }
     Results { rows, count }
+}
+
+/// A bare domain can be a file name. Explicit addresses and paths always open first.
+fn add_direct(rows: &mut Vec<Found>, target: Found) {
+    let name = &target.name;
+    let explicit = target.path().is_some() || name.contains("://") || www(name);
+    let at = if !explicit && let Some(i) = rows.iter().position(|r| r.kind == Kind::File && r.name.eq_ignore_ascii_case(name)) {
+        rows[..=i].rotate_right(1);
+        1
+    } else {
+        0
+    };
+    rows.insert(at, target);
+    rows.truncate(MOST);
+}
+
+fn www(text: &str) -> bool {
+    text.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www."))
 }
 
 /// 2026-12 or 2026-12-26, which are also subtractions.
@@ -187,7 +243,7 @@ fn looks_like_a_date(typed: &str) -> bool {
 }
 
 /// The best files and folders, with their scores, and how many fit.
-fn files(q: &Query, names: &Names, used: &Used, now: u64, others: usize) -> (Vec<(f32, u32)>, usize) {
+fn files(q: &Query, names: &Names, used: &Used, now: u64, others: usize, boost: impl Fn(&str) -> f32) -> (Vec<(f32, u32)>, usize) {
     // There are a few hundred apps and settings, and half a million names have something for nearly any word.
     let less = if q.dotted { 0.0 } else { 16.0 };
     let mut found = look(q, names, now, Care::Short);
@@ -198,10 +254,11 @@ fn files(q: &Query, names: &Names, used: &Used, now: u64, others: usize) -> (Vec
     }
     let (mut best, count) = found;
     let mut have: HashSet<u32> = best.iter().map(|b| b.1).collect();
+    let history = used.has_files();
     for (s, id) in &mut best {
         *s -= less;
-        if used.has_files() {
-            *s += used.boost(&key(&names.path(*id)), now);
+        if history {
+            *s += boost(&key(&names.path(*id)));
         }
     }
     // What he's opened before may be too far down to have been kept.
@@ -210,7 +267,7 @@ fn files(q: &Query, names: &Names, used: &Used, now: u64, others: usize) -> (Vec
             let s = alone(q, names, id, now);
             if s > 0.0 {
                 have.insert(id);
-                best.push((s - less + used.boost(&format!("file:{path}"), now), id));
+                best.push((s - less + boost(&format!("file:{path}")), id));
             }
         }
     }
@@ -519,7 +576,7 @@ pub(crate) fn app(a: &App, items: &Items) -> Found {
 fn page(i: usize) -> Found {
     let p = &PAGES[i];
     let link = Deed::Link(format!("ms-settings:{}", p.link));
-    plain(Kind::Page, p.name, "Settings", "Open", Icon::Shape(icons::shape(p.icon), None), Does::Deed(link), format!("page:{}", p.link))
+    plain(Kind::Page, p.name, "Windows settings", "Open", Icon::Shape(icons::shape(p.icon), None), Does::Deed(link), format!("page:{}", p.link))
 }
 
 fn thing(t: &Thing) -> Found {
@@ -544,6 +601,43 @@ fn forget() -> Found {
 fn sum(s: sums::Sum) -> Found {
     let icon = Icon::Shape(icons::shape(if s.unit { "ruler" } else { "calculator" }), None);
     plain(Kind::Sum, &s.answer, &s.asked, "Copy", icon, Does::Deed(Deed::Copy(s.answer.clone())), String::new())
+}
+
+fn direct(typed: &str, items: &Items) -> Option<Found> {
+    if typed.is_empty() || typed.contains(char::is_control) { return None; }
+    let path = typed.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(typed);
+    if Path::new(path).is_absolute() && !path.starts_with(r"\\?\") && !path.starts_with(r"\\.\") && !path.contains('"') {
+        return Some(plain(Kind::Direct, path, "Path", "Open", Icon::Basic(Basic::File), Does::Deed(Deed::File(path.into())), String::new()));
+    }
+    let url = address(typed)?;
+    Some(plain(Kind::Direct, typed, items.browser, "Open", Icon::Shape(icons::shape("globe"), None), Does::Deed(Deed::Link(url)), String::new()))
+}
+
+/// Only web addresses. A name like notes.txt still looks for a file.
+fn address(text: &str) -> Option<String> {
+    if !text.contains(['.', ':']) || text.contains(char::is_whitespace) || text.contains(['\\', '"']) { return None; }
+    let rest = match text.split_once("://") {
+        Some((s, rest)) if s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http") => rest,
+        Some(_) => return None,
+        None => text,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = if let Some(ip) = authority.strip_prefix('[') {
+        let (ip, port) = ip.split_once(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        if !port.is_empty() { port.strip_prefix(':')?.parse::<u16>().ok()?; }
+        ip
+    } else {
+        let (host, port) = authority.split_once(':').map_or((authority, None), |(h, p)| (h, Some(p)));
+        if let Some(port) = port { port.parse::<u16>().ok()?; }
+        if host.split('.').any(|s| s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || c == '-')) { return None; }
+        host
+    };
+    if rest != text { return Some(text.into()); }
+    let local = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok();
+    let domain = www(host) || host.rsplit_once('.').is_some_and(|(_, suffix)| matches!(suffix.to_ascii_lowercase().as_str(),
+        "com" | "org" | "net" | "edu" | "gov" | "uk" | "io" | "ai" | "dev" | "app" | "co" | "me" | "info" | "test" | "de" | "fr" | "ca" | "au" | "xyz"));
+    (local || domain).then(|| format!("{}://{text}", if local { "http" } else { "https" }))
 }
 
 pub fn web(typed: &str, items: &Items) -> Found {

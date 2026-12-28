@@ -216,6 +216,7 @@ component List inherits Columns {
 }
 
 component Chosen inherits Rectangle {
+    callback windows-startup();
     AppPicture { x: 0; y: T.rem * 0.4; one: Apps.one; }
     title := Title { y: 0; width: 100%; before: T.rem * 1.85; text: Apps.one.name; }
     if !Apps.uninstalling: HorizontalLayout {
@@ -225,9 +226,9 @@ component Chosen inherits Rectangle {
         spacing: T.rem * 0.5;
         alignment: start;
         if Apps.sure: Txt { text: "This one may not ask first. Uninstall it?"; }
-        if Apps.sure: Btn { go: true; text: "Uninstall"; clicked => { Apps.go-ahead(); } }
+        if Apps.sure: Btn { about: Apps.one.id; go: true; text: "Uninstall"; clicked => { Apps.go-ahead(); } }
         if Apps.sure: Btn { text: "Keep it"; clicked => { Apps.keep(); } }
-        if !Apps.sure && Apps.can-uninstall: Btn { icon: I.bin; text: "Uninstall"; tip: Apps.uninstall-tip; clicked => { Apps.uninstall(); } }
+        if !Apps.sure && Apps.can-uninstall: Btn { about: Apps.one.id; icon: I.bin; text: "Uninstall"; tip: Apps.uninstall-tip; clicked => { Apps.uninstall(); } }
         if !Apps.sure && Apps.can-open: Btn { icon: ToolIcons.folder; text: "Open folder"; clicked => { Apps.open-folder(); } }
     }
     if Apps.uninstalling: Txt {
@@ -256,9 +257,15 @@ component Chosen inherits Rectangle {
         }
         Rectangle { height: T.rem * 0.35; }
         if Apps.can-start: WideSwitch {
+            about: Apps.one.id;
             text: "Starts with Windows";
             on: Apps.one.starts;
             clicked => { Apps.starts-picked(!Apps.one.starts); }
+        }
+        // Windows has a switch for it too, for when there's none here or this one didn't work.
+        if Apps.tab == 3 && (!Apps.can-start || Apps.said-bad): HorizontalLayout {
+            alignment: start;
+            Btn { text: "Windows' own startup page"; tip: "Opens Windows Settings"; clicked => { root.windows-startup(); } }
         }
         // What went wrong is beside the app it's about, where there's room for all of it.
         if Apps.said-bad: Txt {
@@ -341,7 +348,7 @@ component PriorityPage inherits Rectangle {
             rule: one.enabled ? "Enabled" : "Off"; active: one.enabled;
         }
     }
-    if root.all == 0 && !Apps.priority-unavailable: Soft { x: T.rem * 0.6; y: T.rem * 4.8; text: "No batch programs added"; }
+    if root.all == 0 && !Apps.priority-unavailable: Soft { x: T.rem * 0.6; y: T.rem * 4.8; text: "Nothing added yet"; }
     Rectangle {
         x: root.table-width + T.rem * 0.9;
         y: T.rem * 2.65;
@@ -372,7 +379,7 @@ component PriorityPage inherits Rectangle {
                 accessible-label: self.text; accessible-role: text;
             }
             Soft {
-                text: "For Windows Robocopy, Sort, Find and Findstr. Verified scheduled starts can be picked up on the next minute’s reading. Use rocker-cli priority for a Robocopy backup or Sort started by Rocker.";
+                text: "For big file jobs that run on a schedule, such as a nightly backup. Rocker lets everything else go first, so the PC stays quick while they run. If you don't have any, there's nothing to do here.\n\nIt works with four of Windows' own programs: Robocopy, which copies and backs up folders, and Sort, Find, and Findstr, which work through text files. Rocker looks for them once a minute, so it can miss a very short one.";
                 wrap: word-wrap; overflow: clip;
             }
             if Apps.priority-edit == 1 && Apps.priority-example != "": HorizontalLayout {
@@ -400,6 +407,7 @@ component PriorityPage inherits Rectangle {
 }
 
 export component AppsPage inherits Rectangle {
+    callback windows-startup();
     property <length> under: root.height - T.rem * 3;
     property <length> room: root.width - T.rem * (1 + 1.2 + 2);
     background: T.panel;
@@ -413,7 +421,7 @@ export component AppsPage inherits Rectangle {
             width: self.preferred-width;
             height: T.rem * 2.55;
             spacing: T.rem * 0.25;
-            for name[i] in ["All", "Not opened in 60 days", "Windows can't say", "Starts with Windows"]: StripTab {
+            for name[i] in ["All", "Not opened in 60 days", "Windows can't say", "Startup apps"]: StripTab {
                 name: name;
                 value: Apps.counts[i];
                 on: Apps.tab == i;
@@ -457,5 +465,6 @@ export component AppsPage inherits Rectangle {
         y: T.rem * 3.55;
         width: root.room / 2.45;
         height: root.under - T.rem * 1.3;
+        windows-startup => { root.windows-startup(); }
     }
 }

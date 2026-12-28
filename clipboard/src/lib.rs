@@ -17,6 +17,7 @@ pub mod window;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::board::{Copied, Why};
 use crate::keep::{Keeper, lock};
@@ -26,12 +27,15 @@ use crate::win::{Back, Hears, Listener, Station};
 pub trait Host: Send + Sync {
     /// One line in Desk Control's log. It's never anything he copied.
     fn log(&self, line: &str);
+    /// The tray may have a shortcut that depends on clipboard history being on.
+    fn history_changed(&self) {}
 }
 
 /// What Enter does. The tests have a stand-in.
 pub trait Doer: Send + Sync {
     fn put(&self, back: Back) -> Result<(), String>;
     fn paste(&self, window: isize) -> Result<(), String>;
+    fn keep_firefox(&self, _sequence: u32) -> Result<(), String> { Err("That copy is gone.".into()) }
     fn turn(&self, on: bool);
     fn stop(&self) {}
 }
@@ -52,6 +56,7 @@ impl Core {
         if on {
             self.doer.turn(true);
         }
+        self.host.history_changed();
     }
 }
 
@@ -61,11 +66,23 @@ struct Real {
 }
 
 struct Ear {
+    ready: Arc<AtomicBool>,
     keeper: Arc<Keeper>,
     host: Arc<dyn Host>,
 }
 
+impl Drop for Ear {
+    fn drop(&mut self) {
+        self.listening(false);
+    }
+}
+
 impl Hears for Ear {
+    fn listening(&self, ready: bool) {
+        if self.ready.swap(ready, Ordering::AcqRel) != ready {
+            self.host.history_changed();
+        }
+    }
     fn copied(&self, c: Copied) {
         self.keeper.copied(c);
     }
@@ -81,6 +98,9 @@ impl Hears for Ear {
 }
 
 impl Doer for Real {
+    fn keep_firefox(&self, sequence: u32) -> Result<(), String> {
+        lock(&self.listener).as_ref().ok_or("That copy is gone.")?.keep_firefox(sequence)
+    }
     fn put(&self, back: Back) -> Result<(), String> {
         lock(&self.listener).as_ref().ok_or("Clipboard history didn't start. Rocker's log says why.")?.put(back)
     }
@@ -100,6 +120,7 @@ impl Doer for Real {
 /// Clipboard history, running. Call [`Clipboard::stop`] before the program ends.
 pub struct Clipboard {
     core: Arc<Core>,
+    ready: Arc<AtomicBool>,
 }
 
 impl Clipboard {
@@ -107,7 +128,8 @@ impl Clipboard {
     /// No Windows clipboard listener is created on this path.
     pub fn with_doer(folder: &Path, host: Arc<dyn Host>, doer: Arc<dyn Doer>) -> Clipboard {
         let keeper = Keeper::start(folder, win::now, host.clone());
-        Clipboard { core: Arc::new(Core { keeper, host, doer }) }
+        let ready = Arc::new(AtomicBool::new(true));
+        Clipboard { core: Arc::new(Core { keeper, host, doer }), ready }
     }
 
     /// Returns at once. `folder` is its own, and nothing else goes in it.
@@ -118,11 +140,12 @@ impl Clipboard {
     /// The same on another clipboard than his, for the self-check and measuring.
     pub fn start_in(folder: &Path, host: Arc<dyn Host>, inside: Option<Station>) -> Clipboard {
         let keeper = Keeper::start(folder, win::now, host.clone());
-        let ear = Arc::new(Ear { keeper: keeper.clone(), host: host.clone() });
+        let ready = Arc::new(AtomicBool::new(false));
+        let ear = Arc::new(Ear { ready: ready.clone(), keeper: keeper.clone(), host: host.clone() });
         let listener = Listener::start(ear, inside).inspect_err(|e| host.log(&format!("clipboard: FAILED to start listening: {e}"))).ok();
         let doer = Arc::new(Real { listener: Mutex::new(listener) });
         doer.turn(keeper.settings().on);
-        Clipboard { core: Arc::new(Core { keeper, host, doer }) }
+        Clipboard { core: Arc::new(Core { keeper, host, doer }), ready }
     }
 
     /// The shortcut was pressed: open the window, or close it when it's open. Call it as soon as the shortcut comes,
@@ -130,6 +153,8 @@ impl Clipboard {
     pub fn open(&self) {
         window::toggle(&self.core, win::in_front());
     }
+
+    pub fn ready(&self) -> bool { self.ready.load(Ordering::Acquire) }
 
     pub fn is_on(&self) -> bool {
         self.core.keeper.settings().on

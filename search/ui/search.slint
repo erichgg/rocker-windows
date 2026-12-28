@@ -157,6 +157,8 @@ export component SearchWindow inherits Window {
     in property <int> key-target;
     in property <bool> app-detail;
     in property <string> app-pin;
+    in property <bool> can-admin;
+    in property <bool> can-locate;
     in property <image> app-icon;
     in property <string> app-state;
     in property <[RecentFile]> app-files;
@@ -340,11 +342,19 @@ export component SearchWindow inherits Window {
                 verb-size := Bold { visible: false; text: root.verb; accessible-role: none; }
                 enter-size := Txt { visible: false; text: "Enter"; font-size: max(14px, T.rem * 0.9); accessible-role: none; }
             }
-            if root.app-detail: Rectangle {
+            if root.app-detail: Flickable {
                 x: T.rem * 1.1;
                 y: T.rem;
                 width: parent.width - T.rem * 2.2;
                 height: parent.height - T.rem * 2;
+                content-width: self.width;
+                content-height: max(self.height, actions.y + actions.height);
+                // On a short screen keep the selected button or file in view.
+                property <int> target: root.key-target;
+                property <length> offset: self.target >= 7 ? min(0px, self.height - T.rem * (10 + (self.target - 7) * 2))
+                    : self.target >= 3 ? self.height - self.content-height : 0px;
+                changed target => { self.content-y = self.offset; }
+                changed offset => { self.content-y = self.offset; }
                 Rectangle {
                     x: 0;
                     y: 0;
@@ -363,7 +373,7 @@ export component SearchWindow inherits Window {
                     width: parent.width;
                     height: T.rem * 1.9;
                     border-radius: T.rem * 0.35;
-                    border-width: root.key-target == 5 + i ? 2px : 0px;
+                    border-width: root.key-target == 7 + i ? 2px : 0px;
                     border-color: T.ink;
                     background: recent-touch.has-hover ? T.ctl-hover : transparent;
                     accessible-role: button;
@@ -375,12 +385,31 @@ export component SearchWindow inherits Window {
                 }
                 actions := Rectangle {
                     property <bool> stacked: new-window.width + pin.width + T.rem * 0.5 > self.width;
+                    property <bool> wrap-location: root.can-admin && admin.width + location.width + T.rem * 0.5 > self.width;
                     x: 0;
                     y: T.rem * (root.app-files.length == 0 ? 6.6 : 8.35 + root.app-files.length * 2);
                     width: parent.width;
-                    height: T.rem * (self.stacked ? 4.8 : 2.15);
+                    height: root.can-locate ? location.y + location.height : pin.y + pin.height;
                     new-window := KeyBtn { x: 0; y: 0; text: "New window"; border-width: root.key-target == 3 ? 2px : 0px; border-color: T.ink; clicked => { root.app-action("new"); } }
                     pin := KeyBtn { x: actions.stacked ? 0px : new-window.width + T.rem * 0.5; y: actions.stacked ? T.rem * 2.6 : 0px; text: root.app-pin; border-width: root.key-target == 4 ? 2px : 0px; border-color: T.ink; clicked => { root.app-action("pin"); } }
+                    admin := KeyBtn {
+                        visible: root.can-admin;
+                        x: 0;
+                        y: pin.y + T.rem * 2.6;
+                        text: "Run as administrator";
+                        border-width: root.key-target == 5 ? 2px : 0px;
+                        border-color: T.ink;
+                        clicked => { root.app-action("admin"); }
+                    }
+                    location := KeyBtn {
+                        visible: root.can-locate;
+                        x: !root.can-admin || actions.wrap-location ? 0px : admin.width + T.rem * 0.5;
+                        y: admin.y + (actions.wrap-location ? T.rem * 2.6 : 0px);
+                        text: "Open file location";
+                        border-width: root.key-target == 6 ? 2px : 0px;
+                        border-color: T.ink;
+                        clicked => { root.app-action("location"); }
+                    }
                 }
             }
         }

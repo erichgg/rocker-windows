@@ -35,7 +35,7 @@ Options:
   --max-wakes N    fail if Windows woke it more than N times while watched
   --max-mb N       fail if its private memory at rest is over N MB
   --json           print the figures as one JSON object
-  --also LINE      don't measure: once the program's first picture is up, start this command line beside it on the
+  --also LINE      after the first frame (measure unless --look is given), start this command line beside it on the
                    hidden desktop, and look at the program at each --look time. For a script of made-up windows
   --look MS        with --also: this long after starting it, list the program's windows and what a screen reader
                    hears in them. May be given more than once
@@ -333,6 +333,7 @@ fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
     }
+    let mut companion = None;
     if let Some(also) = &asked.also {
         let (mut line, mut desktop) = (wide(also), wide(&desktop_name));
         let start = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
@@ -343,38 +344,51 @@ fn main() -> ExitCode {
             stop();
             return ExitCode::from(1);
         }
-        let from = Instant::now();
-        let mut looks = asked.looks.clone();
-        looks.sort();
-        let mut out = Vec::new();
-        for at in looks {
-            std::thread::sleep(Duration::from_millis(at).saturating_sub(from.elapsed()));
-            let windows: Vec<String> = windows_of(pid).into_iter().map(|(_, t)| t).collect();
-            let others: Vec<String> = windows_of(other.dwProcessId).into_iter().map(|(_, t)| t).collect();
-            let cells: Vec<String> = names(pid).unwrap_or_default().into_iter().flat_map(|(_, inside)| inside).collect();
+        if asked.looks.is_empty() {
+            companion = Some(other);
+        } else {
+            let from = Instant::now();
+            let mut looks = asked.looks.clone();
+            looks.sort();
+            let mut out = Vec::new();
+            for at in looks {
+                std::thread::sleep(Duration::from_millis(at).saturating_sub(from.elapsed()));
+                let windows: Vec<String> = windows_of(pid).into_iter().map(|(_, t)| t).collect();
+                let others: Vec<String> = windows_of(other.dwProcessId).into_iter().map(|(_, t)| t).collect();
+                let cells: Vec<String> = names(pid).unwrap_or_default().into_iter().flat_map(|(_, inside)| inside).collect();
+                if asked.json {
+                    let list = |all: &[String]| all.iter().map(|w| quoted(w)).collect::<Vec<_>>().join(",");
+                    out.push(format!("{{\"at_ms\":{at},\"windows\":[{}],\"cells\":[{}],\"beside\":[{}]}}", list(&windows), list(&cells), list(&others)));
+                } else {
+                    println!("at {at} ms: windows {}", if windows.is_empty() { "none".into() } else { windows.join(" | ") });
+                    println!("  cells: {}", if cells.is_empty() { "none".into() } else { cells.join(" | ") });
+                    println!("  the other program's windows: {}", if others.is_empty() { "none".into() } else { others.join(" | ") });
+                }
+            }
+            let alive = still_running();
+            // Safety: both are processes this program started.
+            unsafe {
+                let _ = TerminateProcess(other.hProcess, 1);
+                let _ = CloseHandle(other.hThread);
+            }
+            stop();
             if asked.json {
-                let list = |all: &[String]| all.iter().map(|w| quoted(w)).collect::<Vec<_>>().join(",");
-                out.push(format!("{{\"at_ms\":{at},\"windows\":[{}],\"cells\":[{}],\"beside\":[{}]}}", list(&windows), list(&cells), list(&others)));
-            } else {
-                println!("at {at} ms: windows {}", if windows.is_empty() { "none".into() } else { windows.join(" | ") });
-                println!("  cells: {}", if cells.is_empty() { "none".into() } else { cells.join(" | ") });
-                println!("  the other program's windows: {}", if others.is_empty() { "none".into() } else { others.join(" | ") });
+                println!("{{\"program\":{},\"first_frame_ms\":{},\"still_running\":{alive},\"looks\":[{}]}}", quoted(&exe), first_frame.map_or("null".into(), |f| format!("{f:.1}")), out.join(","));
+            } else if !alive {
+                println!("FAIL the program ended by itself");
+            }
+            return if alive { ExitCode::SUCCESS } else { ExitCode::from(1) };
+        }
+    }
+    struct Companion(Option<PROCESS_INFORMATION>);
+    impl Drop for Companion {
+        fn drop(&mut self) {
+            if let Some(p) = &self.0 {
+                unsafe { let _ = TerminateProcess(p.hProcess, 0); let _ = CloseHandle(p.hProcess); let _ = CloseHandle(p.hThread); }
             }
         }
-        let alive = still_running();
-        // Safety: both are processes this program started.
-        unsafe {
-            let _ = TerminateProcess(other.hProcess, 1);
-            let _ = CloseHandle(other.hThread);
-        }
-        stop();
-        if asked.json {
-            println!("{{\"program\":{},\"first_frame_ms\":{},\"still_running\":{alive},\"looks\":[{}]}}", quoted(&exe), first_frame.map_or("null".into(), |f| format!("{f:.1}")), out.join(","));
-        } else if !alive {
-            println!("FAIL the program ended by itself");
-        }
-        return if alive { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
+    let _companion = Companion(companion);
     std::thread::sleep(Duration::from_secs(asked.rest));
     let (Some(rest), true) = (read(process, pid), still_running()) else {
         eprintln!("{exe} ended before it could be measured");

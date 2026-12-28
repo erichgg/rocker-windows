@@ -75,8 +75,8 @@ fn view(now: &Now) -> View {
     let switch = |id: &str, text: &str, on| Switch { id: id.into(), text: text.into(), on };
     View {
         words: words(now, SystemTime::now(), &|_| "14:02".into()),
-        keys: "Ctrl Alt M".into(),
-        switches: vec![switch("shortcut", "Ctrl Alt M mutes and unmutes", true), switch("sign", "Show a sign when it changes", true), switch("sound", "Make a sound when it changes", false), switch("talk", "Push to talk", false), switch("keep", "Stay muted after a restart", true)],
+        keys: "Ctrl+Alt+M".into(),
+        switches: vec![switch("shortcut", "Ctrl+Alt+M mutes and unmutes", true), switch("sign", "Show mute changes on screen", true), switch("sound", "Play a quiet sound when mute changes", false), switch("talk", "Push to talk", false), switch("keep", "Stay muted after a restart", true)],
     }
 }
 

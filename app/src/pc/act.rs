@@ -37,6 +37,30 @@ pub struct Ended {
     pub failed: Vec<(Key, String)>,
 }
 
+impl Ended {
+    /// None of them was running any more.
+    pub fn is_empty(&self) -> bool {
+        self.ended.is_empty() && self.admin.is_empty() && self.failed.is_empty()
+    }
+
+    /// Every process it set out to end.
+    pub fn all(&self) -> Vec<Key> {
+        self.ended.iter().chain(&self.admin).copied().chain(self.failed.iter().map(|f| f.0)).collect()
+    }
+}
+
+/// Why one didn't end, in words.
+fn why(code: u32) -> String {
+    match code {
+        ERROR_TIMEOUT => "It didn't end within 5 seconds".into(),
+        ERROR_NOT_SUPPORTED => "Windows stops the whole PC if it ends".into(),
+        _ => {
+            let text = std::io::Error::from_raw_os_error(code as i32).to_string();
+            text.split(" (os error").next().unwrap_or_default().trim_end_matches('.').into()
+        }
+    }
+}
+
 /// What each running process is, right now. Never what the screen showed a moment ago.
 struct Now {
     list: HashMap<Key, One>,
@@ -86,42 +110,84 @@ impl Now {
 /// With the stand-ins on, nothing on this PC is touched. What would have happened is written down instead.
 fn pretend(what: &str, keys: &[Key]) -> bool {
     let Some(folder) = fake::folder() else { return false };
-    let ids: Vec<String> = keys.iter().map(|k| k.id.to_string()).collect();
+    let ids: Vec<String> = keys.iter().map(|k| format!("{}:{}", k.id, k.born)).collect();
     fake::note(&folder, &format!("pc {what} {}", ids.join(" ")));
     true
 }
 
+/// What a test says goes wrong, in refuse.txt: `admin 12:34` for a process that wants an administrator, `failed 12:34 why` for
+/// one that won't end, `closed 12:34` for one that has gone, and `open why` when nothing opens. `any` in place of the numbers
+/// is all of them. Everything else goes well.
+fn refuses(word: &str, keys: &[Key]) -> Vec<(Key, String)> {
+    let text = fake::folder().and_then(|f| std::fs::read_to_string(f.join("refuse.txt")).ok()).unwrap_or_default();
+    let some = |line: &str| {
+        let (which, why) = line.strip_prefix(word)?.strip_prefix(' ').map(|l| l.split_once(' ').unwrap_or((l, "")))?;
+        let which = if which == "any" { keys.to_vec() } else { from_words(which)? };
+        Some(which.into_iter().map(|k| (k, why.to_string())).collect::<Vec<_>>())
+    };
+    text.lines().filter_map(some).flatten().collect()
+}
+
+fn pretended(keys: &[Key]) -> Ended {
+    let mut done = Ended::default();
+    let (admin, failed, closed) = (refuses("admin", keys), refuses("failed", keys), refuses("closed", keys));
+    for k in keys.iter().filter(|k| !closed.iter().any(|c| c.0 == **k)) {
+        match failed.iter().find(|f| f.0 == *k) {
+            Some((_, why)) => done.failed.push((*k, why.clone())),
+            None if admin.iter().any(|a| a.0 == *k) => done.admin.push(*k),
+            None => done.ended.push(*k),
+        }
+    }
+    done
+}
+
 /// Ask an app to close, the way its own X does, so it can still ask him to save. Returns how many windows were asked.
-/// None means it has no window, only an icon by the clock or nothing at all.
-pub fn close(keys: &[Key]) -> Result<usize> {
+/// None at all when it had already closed, and none of them when it has no window, only an icon by the clock.
+pub fn close(keys: &[Key]) -> Result<Option<usize>> {
     if pretend("close", keys) {
-        return Ok(1);
+        return Ok((!pretended(keys).is_empty()).then_some(1));
     }
     let here = Now::look()?.allow(keys)?;
+    if here.is_empty() {
+        return Ok(None);
+    }
     let windows = windows_of(&here);
     for w in &windows {
         unsafe { PostMessageW(*w as HWND, WM_CLOSE, 0, 0) };
     }
-    Ok(windows.len())
+    Ok(Some(windows.len()))
 }
 
 /// Which of these are still running.
 pub fn still_running(keys: &[Key]) -> Result<Vec<Key>> {
+    if fake::on() {
+        let left = pretended(keys);
+        return Ok(keys.iter().copied().filter(|k| left.admin.contains(k) || left.failed.iter().any(|f| f.0 == *k)).collect());
+    }
     let here: HashSet<Key> = read::processes()?.processes.iter().map(|p| p.key).collect();
     Ok(keys.iter().copied().filter(|k| here.contains(k)).collect())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Front {
+    Shown,
+    NoWindow,
+    Closed,
+}
+
 /// Bring the app's window to the front, for one that's asking him something.
-pub fn show(keys: &[Key]) -> bool {
+pub fn show(keys: &[Key]) -> Front {
     if pretend("show", keys) {
-        return true;
+        return if pretended(keys).is_empty() { Front::Closed } else { Front::Shown };
     }
-    let Some(w) = windows_of(keys).first().copied() else { return false };
+    let Some(w) = windows_of(keys).first().copied() else {
+        return if still_running(keys).is_ok_and(|k| k.is_empty()) { Front::Closed } else { Front::NoWindow };
+    };
     unsafe {
         if IsIconic(w as HWND) != 0 {
             ShowWindow(w as HWND, SW_RESTORE);
         }
-        SetForegroundWindow(w as HWND) != 0
+        if SetForegroundWindow(w as HWND) != 0 { Front::Shown } else { Front::NoWindow }
     }
 }
 
@@ -129,7 +195,7 @@ pub fn show(keys: &[Key]) -> bool {
 fn windows_of(keys: &[Key]) -> Vec<isize> {
     struct Search {
         ids: HashSet<u32>,
-        found: Vec<isize>,
+        found: Vec<(u32, isize)>,
     }
     unsafe extern "system" fn each(w: HWND, search: LPARAM) -> i32 {
         let search = unsafe { &mut *(search as *mut Search) };
@@ -137,19 +203,26 @@ fn windows_of(keys: &[Key]) -> Vec<isize> {
         unsafe { GetWindowThreadProcessId(w, &mut id) };
         // The ones with an owner are its boxes, and they close with it.
         if search.ids.contains(&id) && unsafe { IsWindowVisible(w) != 0 && GetWindow(w, GW_OWNER).is_null() } {
-            search.found.push(w as isize);
+            search.found.push((id, w as isize));
         }
         1
     }
     let mut search = Search { ids: keys.iter().map(|k| k.id).collect(), found: Vec::new() };
     unsafe { EnumWindows(Some(each), &raw mut search as LPARAM) };
-    search.found
+    // Asked afterwards: one that's still running now had its number the whole time, so the window is its own.
+    let here = if search.found.is_empty() { Vec::new() } else { still_running(keys).unwrap_or_default() };
+    only_theirs(search.found, &here)
+}
+
+/// Leaves out the windows of a stranger that has the number of one that ended.
+fn only_theirs(found: Vec<(u32, isize)>, here: &[Key]) -> Vec<isize> {
+    found.into_iter().filter(|(id, _)| here.iter().any(|k| k.id == *id)).map(|(_, w)| w).collect()
 }
 
 /// End these at once. What they started since, and would leave behind, goes with them.
 pub fn end(keys: &[Key]) -> Result<Ended> {
     if pretend("end", keys) {
-        return Ok(Ended { ended: keys.to_vec(), ..Ended::default() });
+        return Ok(pretended(keys));
     }
     end_these(Now::look()?.allow(keys)?)
 }
@@ -157,8 +230,17 @@ pub fn end(keys: &[Key]) -> Result<Ended> {
 /// Stop one job: the first program of it, and everything that has started since. The chat it's for and the app the chat is in
 /// go on, and so does any other app that's open on the screen because of it. None when the job has finished by itself.
 pub fn stop_job(root: Key) -> Result<Option<Ended>> {
-    if pretend("stop job", &[root]) {
-        return Ok(Some(Ended { ended: vec![root], ..Ended::default() }));
+    if let Some(folder) = fake::folder() {
+        fake::note(&folder, &format!("pc stop job {} {}", root.id, root.born));
+        let outcome = std::fs::read_to_string(folder.join("stop-result.txt")).unwrap_or_default();
+        let mut done = Ended::default();
+        match outcome.trim() {
+            "finished" => return Ok(None),
+            "admin" => done.admin.push(root),
+            "failed" => done.failed.push((root, "test".into())),
+            _ => done = pretended(&[root]),
+        }
+        return Ok((!done.is_empty()).then_some(done));
     }
     let now = Now::look()?;
     let Some(first) = now.list.get(&root) else { return Ok(None) };
@@ -172,7 +254,7 @@ pub fn stop_job(root: Key) -> Result<Option<Ended>> {
         let above = Some(tree[at]);
         for (k, one) in now.list.iter().filter(|(_, one)| one.above == above) {
             let opened = one.kind == Kind::App && one.main && one.app != first.app && !windows_of(&[*k]).is_empty();
-            if one.kind.can_end() && !(one.kind == Kind::Agents && one.main && !one.agent) && !opened && !tree.contains(k) {
+            if one.kind.can_end() && !itself(one) && !opened && !tree.contains(k) {
                 tree.push(*k);
             }
         }
@@ -181,9 +263,16 @@ pub fn stop_job(root: Key) -> Result<Option<Ended>> {
     end_these(tree).map(Some)
 }
 
+// A parent number on its own can lead to the children of a later, unrelated
+// process. Only follow late helpers born during the verified parent's life.
+fn within_lifetime(child: Key, start: i64, exit: i64) -> bool {
+    start <= child.born && child.born < exit
+}
+
 fn end_these(mut next: Vec<Key>) -> Result<Ended> {
     let mut done = Ended::default();
     let mut tried: HashSet<Key> = HashSet::new();
+    let mut ended = HashMap::new();
     // An app that's still starting things gets three rounds, and then it's told what's left.
     for _ in 0..3 {
         // The oldest first, because it's the one that would start the others again.
@@ -191,15 +280,20 @@ fn end_these(mut next: Vec<Key>) -> Result<Ended> {
         for k in std::mem::take(&mut next) {
             tried.insert(k);
             match end_one(k) {
-                Ok(()) => done.ended.push(k),
+                Ok(exit) => {
+                    done.ended.push(k);
+                    if let Some(exit) = exit {
+                        ended.insert(k.id, (k.born, exit));
+                    }
+                }
                 Err(ERROR_ACCESS_DENIED) => done.admin.push(k),
-                Err(code) => done.failed.push((k, std::io::Error::from_raw_os_error(code as i32).to_string())),
+                Err(code) => done.failed.push((k, why(code))),
             }
         }
-        let ended: HashMap<u32, i64> = done.ended.iter().map(|k| (k.id, k.born)).collect();
         // Only helpers it left behind. An app he opened from it is its own app, and stays.
         let left = |k: &Key, one: &One| {
-            matches!(one.kind, Kind::Left | Kind::Agents) && !tried.contains(k) && ended.get(&one.parent).is_some_and(|born| *born <= k.born)
+            matches!(one.kind, Kind::Left | Kind::Agents) && !one.agent && !(one.kind == Kind::Agents && one.main)
+                && !tried.contains(k) && ended.get(&one.parent).is_some_and(|&(start, exit)| within_lifetime(*k, start, exit))
         };
         next = Now::look()?.list.iter().filter(|(k, one)| left(k, one)).map(|(k, _)| *k).collect();
         if next.is_empty() {
@@ -209,18 +303,18 @@ fn end_these(mut next: Vec<Key>) -> Result<Ended> {
     Ok(done)
 }
 
-fn end_one(k: Key) -> std::result::Result<(), u32> {
+fn end_one(k: Key) -> std::result::Result<Option<i64>, u32> {
     unsafe {
         let p = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, k.id);
         if p.is_null() {
             return match GetLastError() {
-                ERROR_INVALID_PARAMETER => Ok(()), // it ended by itself
+                ERROR_INVALID_PARAMETER => Ok(None), // it ended by itself
                 code => Err(code),
             };
         }
         let result = (|| {
-            if born(p) != Some(k.born) {
-                return Ok(()); // the one he meant has gone, and this is another
+            if lifetime(p).map(|t| t.0) != Some(k.born) {
+                return Ok(None); // the one he meant has gone, and this is another
             }
             let mut critical = 0;
             let asked = IsProcessCritical(p, &mut critical) != 0;
@@ -230,39 +324,49 @@ fn end_one(k: Key) -> std::result::Result<(), u32> {
             // Both calls refuse one that's ending by itself just then, such as the console of a program that has just ended.
             if !asked || TerminateProcess(p, 1) == 0 {
                 let code = GetLastError();
-                return if WaitForSingleObject(p, 1000) == WAIT_OBJECT_0 { Ok(()) } else { Err(code) };
+                return if WaitForSingleObject(p, 1000) == WAIT_OBJECT_0 { Ok(lifetime(p).map(|t| t.1)) } else { Err(code) };
             }
-            if WaitForSingleObject(p, 5000) == WAIT_OBJECT_0 { Ok(()) } else { Err(ERROR_TIMEOUT) }
+            if WaitForSingleObject(p, 5000) == WAIT_OBJECT_0 { Ok(lifetime(p).map(|t| t.1)) } else { Err(ERROR_TIMEOUT) }
         })();
         CloseHandle(p);
         result
     }
 }
 
-fn born(process: HANDLE) -> Option<i64> {
+fn lifetime(process: HANDLE) -> Option<(i64, i64)> {
     unsafe {
         let (mut from, mut a, mut b, mut c): (FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
         let good = GetProcessTimes(process, &mut from, &mut a, &mut b, &mut c) != 0;
-        good.then_some((from.dwHighDateTime as i64) << 32 | from.dwLowDateTime as i64)
+        let ticks = |t: FILETIME| (t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64;
+        good.then_some((ticks(from), ticks(a)))
+    }
+}
+
+#[test]
+fn job_does_not_claim_a_later_parents_children() {
+    let child = |born| Key { id: 9, born };
+    assert!(within_lifetime(child(15), 10, 20));
+    for time in [9, 20, 21] {
+        assert!(!within_lifetime(child(time), 10, 20));
     }
 }
 
 /// What to open to get this app back. Ask before ending it.
 pub fn again(program: Option<&str>, keys: &[Key]) -> Option<Again> {
     if program.is_some_and(|p| p.to_lowercase().contains("\\windowsapps\\")) {
-        return keys.iter().find_map(|k| store_name(k.id)).map(Again::Store);
+        return keys.iter().find_map(|k| store_name(*k)).map(Again::Store);
     }
     program.map(|p| Again::Program(p.into()))
 }
 
-fn store_name(id: u32) -> Option<String> {
+fn store_name(k: Key) -> Option<String> {
     unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, k.id);
         if p.is_null() {
             return None;
         }
         let (mut text, mut length) = ([0u16; 256], 256);
-        let good = GetApplicationUserModelId(p, &mut length, text.as_mut_ptr()) == 0;
+        let good = lifetime(p).map(|t| t.0) == Some(k.born) && GetApplicationUserModelId(p, &mut length, text.as_mut_ptr()) == 0;
         CloseHandle(p);
         good.then(|| String::from_utf16_lossy(&text[..(length as usize).saturating_sub(1)]))
     }
@@ -315,7 +419,13 @@ pub(super) fn expand(text: &str) -> String {
 pub fn open(what: &str, words: &str, folder: Option<&str>, admin: bool) -> Result<()> {
     if let Some(home) = fake::folder() {
         fake::note(&home, &format!("pc open {what} | {words}{}", if admin { " | as administrator" } else { "" }));
-        return Ok(());
+        let refuse = std::fs::read_to_string(home.join("refuse.txt")).unwrap_or_default();
+        if admin && !refuse.is_empty() {
+            // An administrator can end those.
+            let left: String = refuse.lines().filter(|l| !l.starts_with("admin ")).map(|l| format!("{l}\n")).collect();
+            let _ = std::fs::write(home.join("refuse.txt"), left);
+        }
+        return refuse.lines().find_map(|l| l.strip_prefix("open ")).map_or(Ok(()), |why| Err(Error::NotFound(why.into())));
     }
     let (what, words, folder) = (wide(what), wide(words), folder.map(wide));
     let verb = wide("runas");
@@ -385,6 +495,31 @@ mod tests {
         assert!(now.allow(&[Key { id: 1, born: 1 }, system]).is_err());
         assert_eq!(now.allow(&[Key { id: 1, born: 1 }]).unwrap(), []);
         assert!(!Kind::Windows.can_end() && !Kind::Shared.can_end() && !Kind::Own.can_end());
+    }
+
+    #[test]
+    fn a_number_that_is_used_again_is_a_stranger() {
+        let id = std::process::id();
+        let me = read::processes().unwrap().processes.iter().find(|p| p.key.id == id).unwrap().key;
+        let before = Key { born: me.born - 1, ..me };
+        let drives = read::drives();
+        assert!(read::program_of(me, &drives).is_some());
+        assert_eq!(read::program_of(before, &drives), None);
+        assert_eq!(still_running(&[before, me]).unwrap(), [me]);
+        // Its window goes to nobody once the one he meant has gone.
+        assert_eq!(only_theirs(vec![(id, 7)], &still_running(&[before]).unwrap()), Vec::<isize>::new());
+        assert_eq!(only_theirs(vec![(id, 7)], &still_running(&[me]).unwrap()), [7]);
+        assert_eq!(show(&[before]), Front::Closed);
+        assert_eq!(close(&[before]).unwrap(), None);
+        assert!(end(&[before]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn why_one_did_not_end_is_in_words() {
+        for (code, has) in [(ERROR_TIMEOUT, "within 5 seconds"), (ERROR_NOT_SUPPORTED, "whole PC"), (ERROR_NOT_ENOUGH_MEMORY, "")] {
+            let text = why(code);
+            assert!(text.contains(has) && !text.is_empty() && !text.contains("os error") && !text.ends_with('.'), "{text}");
+        }
     }
 
     #[test]

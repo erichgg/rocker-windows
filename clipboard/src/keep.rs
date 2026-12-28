@@ -86,6 +86,8 @@ pub(crate) struct Stamp {
 }
 
 struct Policy {
+    // Only a sequence number, never the skipped text or a fingerprint of it.
+    firefox: u32,
     settings: Settings,
     unsaved: bool,
     cleared_at: Option<u64>,
@@ -157,6 +159,7 @@ impl Keeper {
         let file = folder.join("settings.txt");
         let keeper = Arc::new(Keeper {
             policy: Mutex::new(Policy {
+                firefox: 0,
                 settings: Settings::load(&file),
                 unsaved: file.with_extension("off").exists(),
                 cleared_at: None,
@@ -261,6 +264,13 @@ impl Keeper {
         self.ask(Ask::New(Pending { copy: c, stamp, apps }));
     }
 
+    pub(crate) fn offer(&self, stamp: Stamp, number: u32) {
+        let mut p = lock(&self.policy);
+        if p.settings.on && p.session == stamp.session && p.removed.len() == stamp.removed { p.firefox = number; }
+    }
+
+    pub(crate) fn firefox(&self) -> u32 { lock(&self.policy).firefox }
+
     pub fn skipped(&self, why: Why) {
         self.ask(Ask::Skipped(why));
     }
@@ -349,6 +359,7 @@ impl Keeper {
         let before = p.settings.clone();
         how(&mut p.settings);
         let changed = before.on != p.settings.on || before.ignore != p.settings.ignore;
+        if changed { p.firefox = 0; }
         if before.on && !p.settings.on {
             p.session += 1;
             p.removed.clear();
@@ -387,6 +398,7 @@ impl Keeper {
         let mut waiting = lock(&self.waiting);
         {
             let mut policy = lock(&self.policy);
+            policy.firefox = 0;
             policy.session += 1;
             policy.cleared_at = Some(win::uptime());
             policy.removed.clear();
@@ -403,11 +415,25 @@ impl Keeper {
         self.clear(|s| s.clear(false))
     }
 
+    fn retained(&self) -> impl Fn(&State) -> bool + use<> {
+        let (now, keep) = ((self.clock)(), lock(&self.policy).settings.keep as u64 * DAY);
+        move |s| s.pinned || s.since.saturating_add(keep) > now
+    }
+
+    /// Pin and time are enough to put the rows in order before unlocking any.
+    pub(crate) fn index(&self) -> io::Result<Vec<(u64, State)>> {
+        let retained = self.retained();
+        let mut all = self.with(|store| Ok(store.index()))?;
+        all.retain(|(_, s)| retained(s));
+        self.look();
+        Ok(all)
+    }
+
     /// Everything that isn't due to go. Forgetting is the other thread's work, so this never waits for it.
     pub fn read(&self) -> io::Result<Vec<(u64, State, Head)>> {
-        let (now, keep) = ((self.clock)(), lock(&self.policy).settings.keep as u64 * DAY);
+        let retained = self.retained();
         let mut all = self.with(Store::read)?;
-        all.retain(|(_, s, _)| s.pinned || s.since + keep > now);
+        all.retain(|(_, s, _)| retained(s));
         self.look();
         Ok(all)
     }
@@ -445,10 +471,15 @@ impl Keeper {
 
     /// Everything needed to put it back the way it was copied.
     pub fn back(&self, id: u64, head: &Head) -> Result<Back, String> {
+        self.restore(id, head, false)
+    }
+
+    pub(crate) fn restore(&self, id: u64, head: &Head, plain: bool) -> Result<Back, String> {
         let part = |p| self.with(|s| Ok(s.part(id, p))).ok().flatten();
         let whole = || if head.cut { part(Part::Text).and_then(|b| String::from_utf8(b).ok()) } else { Some(head.text.clone()) };
         let gone = |what: &str| format!("The rest of this {what} was damaged on the disk, so it can't be pasted.");
         Ok(match head.kind {
+            Kind::Text if plain => Back { text: Some(whole().ok_or_else(|| gone("text"))?), ..Back::default() },
             Kind::Text => Back { text: Some(whole().ok_or_else(|| gone("text"))?), html: part(Part::Html), rtf: part(Part::Rtf), ..Back::default() },
             Kind::Files => {
                 let files = whole().ok_or_else(|| gone("list"))?;

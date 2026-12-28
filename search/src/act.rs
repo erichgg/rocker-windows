@@ -21,6 +21,8 @@ use crate::wide;
 pub enum Deed {
     /// An app, by the Start menu's name for it.
     App(String),
+    /// Windows handles consent.
+    Admin(String),
     /// A window that's already open.
     SwitchTo(isize),
     File(PathBuf),
@@ -33,9 +35,11 @@ pub enum Deed {
     Copy(String),
 }
 
+pub use crate::apps::Windows;
+
 /// Everything that reaches out to Windows, so a test can stand in for it.
 pub trait Doer: Send + Sync {
-    /// What went wrong comes back in words for him.
+    /// An empty error means he declined the Windows prompt.
     fn run(&self, deed: &Deed) -> Result<(), String>;
     /// Whether a window is still there to switch to.
     fn still_open(&self, window: isize) -> bool;
@@ -43,8 +47,9 @@ pub trait Doer: Send + Sync {
     fn apps(&self) -> Result<Vec<App>, String>;
     /// The front window of each app that's open, by the app's id.
     fn open_now(&self, apps: &[App]) -> HashMap<String, isize>;
-    fn open_windows(&self, apps: &[App]) -> HashMap<String, (isize, u32)> {
-        self.open_now(apps).into_iter().map(|(id, hwnd)| (id, (hwnd, 1))).collect()
+    fn open_windows(&self, apps: &[App]) -> Windows {
+        let apps = self.open_now(apps).into_iter().map(|(id, hwnd)| (id, (hwnd, 1))).collect();
+        Windows { apps, titles: Vec::new() }
     }
     fn icon(&self, app: &str, px: u32) -> Option<Picture>;
     fn recent_files(&self, _app: &str) -> Vec<PathBuf> { Vec::new() }
@@ -98,10 +103,16 @@ pub(crate) fn power(action: crate::start::Power) -> Result<(), String> {
     }
 }
 
+/// The Start entry includes the shortcut's arguments. Several can share one exe.
+pub(crate) fn app_target(id: &str) -> String {
+    format!(r"shell:AppsFolder\{id}")
+}
+
 pub fn run(deed: &Deed) -> Result<(), String> {
     let _com = Com::new();
     match deed {
-        Deed::App(id) => launch(&format!(r"shell:AppsFolder\{id}")),
+        Deed::App(id) => launch(&app_target(id)),
+        Deed::Admin(target) => launch_as(target, true),
         Deed::SwitchTo(window) => switch_to(*window),
         Deed::File(path) => launch(&path.to_string_lossy()),
         Deed::ShowInFolder(path) => show(path),
@@ -116,6 +127,10 @@ pub fn still_open(window: isize) -> bool {
 }
 
 fn launch(what: &str) -> Result<(), String> {
+    launch_as(what, false)
+}
+
+fn launch_as(what: &str, admin: bool) -> Result<(), String> {
     let file = wide(what);
     let go = |verb: PCWSTR| unsafe {
         let mut ask = SHELLEXECUTEINFOW {
@@ -129,6 +144,10 @@ fn launch(what: &str) -> Result<(), String> {
         };
         ShellExecuteExW(&mut ask)
     };
+    if admin {
+        // No means stay in search without a message, a fallback launch, or a remembered pick.
+        return go(w!("runas")).map_err(admin_error);
+    }
     let result = match go(PCWSTR::null()) {
         // Nothing opens this kind of file yet, so ask which app should, as File Explorer does.
         Err(e) if e.code() == ERROR_NO_ASSOCIATION.to_hresult() => go(w!("openas")),
@@ -139,6 +158,10 @@ fn launch(what: &str) -> Result<(), String> {
         Err(e) if e.code() != ERROR_CANCELLED.to_hresult() => Err(said(&e)),
         _ => Ok(()),
     }
+}
+
+fn admin_error(e: windows::core::Error) -> String {
+    if e.code() == ERROR_CANCELLED.to_hresult() { String::new() } else { said(&e) }
 }
 
 /// Windows' own words, without the full stop.
@@ -250,6 +273,12 @@ unsafe fn put(text: &[u16]) -> windows::core::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declining_elevation_is_quiet_but_other_errors_are_reported() {
+        assert!(admin_error(ERROR_CANCELLED.to_hresult().into()).is_empty());
+        assert!(!admin_error(ERROR_ACCESS_DENIED.to_hresult().into()).is_empty());
+    }
 
     #[test]
     fn words_for_a_web_address_are_safe() {

@@ -196,6 +196,7 @@ fn multiplied(px: &mut [u8]) {
 /// An open window, in front-to-back order.
 pub struct Open {
     pub window: isize,
+    pub title: String,
     app_id: String,
     exe: String,
     explorer: bool,
@@ -215,7 +216,7 @@ pub fn open_now() -> Vec<Open> {
         let ours = GetCurrentProcessId();
         all.into_iter().filter_map(|w| {
             let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
-            let hidden = !IsWindowVisible(w).as_bool() || (style & WS_EX_TOOLWINDOW.0 != 0 && style & WS_EX_APPWINDOW.0 == 0) || GetWindowTextLengthW(w) == 0;
+            let hidden = !IsWindowVisible(w).as_bool() || (style & WS_EX_TOOLWINDOW.0 != 0 && style & WS_EX_APPWINDOW.0 == 0);
             let owned = GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid()) && style & WS_EX_APPWINDOW.0 == 0;
             if hidden || owned {
                 return None;
@@ -228,6 +229,12 @@ pub fn open_now() -> Vec<Open> {
             if cloaked != 0 || pid == ours {
                 return None;
             }
+            let length = GetWindowTextLengthW(w);
+            if length <= 0 { return None; }
+            let mut text = vec![0; (length as usize + 1).min(32768)];
+            let copied = GetWindowTextW(w, &mut text);
+            if copied == 0 { return None; }
+            let title = String::from_utf16_lossy(&text[..copied as usize]);
             let (exe, package) = known.entry(pid).or_insert_with(|| process(pid)).clone();
             let own = window_id(w);
             let mut class = [0u16; 32];
@@ -236,7 +243,7 @@ pub fn open_now() -> Vec<Open> {
             if explorer && String::from_utf16_lossy(&class[..n]) != "CabinetWClass" {
                 return None;
             }
-            Some(Open { window: w.0 as isize, app_id: if own.is_empty() { package } else { own }, exe, explorer })
+            Some(Open { window: w.0 as isize, title, app_id: if own.is_empty() { package } else { own }, exe, explorer })
         }).collect()
     }
 }
@@ -262,6 +269,19 @@ fn process(pid: u32) -> (String, String) {
         let _ = CloseHandle(p);
         (exe, if package { String::from_utf16_lossy(&id[..n.saturating_sub(1) as usize]) } else { String::new() })
     }
+}
+
+/// Two views of the same enumeration. Titles never go in the saved app list.
+pub struct Windows {
+    pub apps: HashMap<String, (isize, u32)>,
+    pub titles: Vec<(isize, String)>,
+}
+
+/// Keep every caption, including windows without a Start menu entry.
+pub fn window_list(apps: &[App], open: Vec<Open>) -> Windows {
+    let apps = match_windows(apps, &open);
+    let titles = open.into_iter().map(|w| (w.window, w.title)).collect();
+    Windows { apps, titles }
 }
 
 /// The front window of each app that has one, by the app's id.
@@ -326,7 +346,16 @@ mod tests {
     }
 
     fn open(window: isize, id: &str, exe: &str) -> Open {
-        Open { window, app_id: id.into(), exe: exe.into(), explorer: exe.ends_with("explorer.exe") }
+        Open { window, title: format!("Window {window}"), app_id: id.into(), exe: exe.into(), explorer: exe.ends_with("explorer.exe") }
+    }
+
+    #[test]
+    fn the_app_keeps_its_front_window_and_all_titles_are_searchable() {
+        let apps = [app("Paint", r"C:\Made\Paint.exe")];
+        let open = vec![open(1, "", r"c:\made\paint.exe"), open(2, "", r"c:\made\paint.exe"), open(3, "", "")];
+        let seen = window_list(&apps, open);
+        assert_eq!(seen.apps["Made.Paint"], (1, 2));
+        assert_eq!(seen.titles, [(1, "Window 1".into()), (2, "Window 2".into()), (3, "Window 3".into())]);
     }
 
     #[test]

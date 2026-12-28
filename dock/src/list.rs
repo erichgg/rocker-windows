@@ -1,4 +1,5 @@
-//! The list of open windows, kept right by what Windows tells us. Nothing here asks on a timer.
+//! The list of open windows, kept right by what Windows tells us, and checked against the desk every few seconds in
+//! case Windows' news never arrived.
 //!
 //! Windows says a window was made, closed, came to the front, changed its title, or is flashing (the shell's own
 //! messages), and that one was hidden or shown without being closed (one hook, for "cloaked"). Each piece of news names
@@ -85,6 +86,13 @@ impl List {
         }
         list.front = all.iter().copied().find(|id| list.has(*id));
         list
+    }
+
+    /// What the news left out: windows that count and have no cell, and cells whose window no longer counts.
+    pub fn missed(&self, desk: &dyn Desk) -> Vec<News> {
+        let counted: Vec<isize> = desk.all().into_iter().filter(|id| desk.facts(*id).as_ref().is_some_and(counts)).collect();
+        let made = counted.iter().rev().filter(|id| !self.has(**id)).map(|id| News::Made(*id));
+        made.chain(self.windows.iter().filter(|w| !counted.contains(&w.id)).map(|w| News::Changed(w.id))).collect()
     }
 
     pub fn windows(&self) -> &[Seen] {
@@ -250,6 +258,26 @@ pub mod tests {
         desk.open(1, "c:\\made\\paint.exe", "Paint");
         assert!(list.hear(News::Changed(1), &desk));
         assert_eq!(list.windows()[0].exe, "c:\\made\\paint.exe");
+    }
+
+    #[test]
+    fn a_check_finds_what_the_news_left_out_and_nothing_else() {
+        let desk = Made::default();
+        desk.open(1, "c:\\made\\notes.exe", "Notes");
+        desk.open(2, "c:\\made\\paint.exe", "Paint");
+        let mut list = List::read(&desk);
+        assert_eq!(list.missed(&desk), []);
+        // One closed, two opened, and one that has no cell, all without a word.
+        desk.close(1);
+        desk.open(3, "c:\\made\\atlas.exe", "Atlas");
+        desk.open(4, "c:\\made\\atlas.exe", "Atlas 2");
+        desk.open(5, "c:\\made\\hidden.exe", "Hidden");
+        desk.change(5, |f, _| f.visible = false);
+        let missed = list.missed(&desk);
+        assert_eq!(missed, [News::Made(3), News::Made(4), News::Changed(1)]);
+        for news in missed { assert!(list.hear(news, &desk)); }
+        assert_eq!(ids(&list), [2, 3, 4]);
+        assert_eq!(list.missed(&desk), []);
     }
 
     #[test]

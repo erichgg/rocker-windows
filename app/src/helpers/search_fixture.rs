@@ -57,7 +57,7 @@ fn config(folder: PathBuf) -> Config {
 
 pub(super) fn start(folder: PathBuf, host: Arc<dyn Host>) -> Search {
     let fixture = config(folder);
-    let dock = std::env::var("DESK_TEST_NAME").as_deref() == Ok("soldock");
+    let dock = fixture.folder.join("dock-fixture.txt").is_file();
     let root = fixture.folder.join("search-fixtures");
     if dock {
         for file in DESKTOP_FILES.into_iter().chain(["notch-test.png", "note-standing.txt", "notched brackets.txt"]) {

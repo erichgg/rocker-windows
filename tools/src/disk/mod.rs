@@ -83,6 +83,8 @@ pub enum Then {
     New,
     /// It was there, or could have been, and too small to list.
     Small,
+    /// There's no scan to compare with, or that one didn't look where this folder is.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -272,6 +274,50 @@ impl Page {
         rows
     }
 
+    /// Every folder the latest scan lists that fits what he typed, whether it changed or not, and what `changes` found that
+    /// isn't in it any more. A name that fits comes before a folder that's only inside one, and then the biggest is first.
+    pub fn find(&self, typed: &str, from: Option<usize>, changes: &[Row]) -> Vec<Row> {
+        let typed = typed.trim().to_lowercase();
+        let Some(is) = self.latest().filter(|_| !typed.is_empty()) else { return vec![] };
+        let was = from.filter(|f| !self.different_measurement(*f)).and_then(|f| self.scans.get(f));
+        let mut rows: Vec<Row> = changes.iter().filter(|r| r.loose || !matches!(r.now, After::Size(_))).cloned().collect();
+        let mut seen = HashSet::new();
+        for f in is.sections.values().flat_map(|s| &s.folders) {
+            let key = key(&f.path);
+            let then = match was {
+                Some(was) => match was.size(&key) {
+                    Some(gb) => Then::Size(gb),
+                    None if f.made.is_some_and(|d| d > was.day) => Then::New,
+                    None if was.section(scan::parent(&key)).is_some() => Then::Small,
+                    None => Then::Unknown,
+                },
+                None => Then::Unknown,
+            };
+            if seen.insert(key) {
+                rows.push(Row {
+                    name: f.path.rsplit('\\').next().unwrap_or(&f.path).to_string(),
+                    place: self.place(&f.path),
+                    path: f.path.clone(),
+                    loose: false,
+                    then,
+                    now: After::Size(f.gb),
+                    change: match then {
+                        Then::Size(gb) => f.gb - gb,
+                        Then::New | Then::Small => f.gb,
+                        Then::Unknown => 0.0,
+                    },
+                });
+            }
+        }
+        // The picture has names of its own for some of them, such as "Your files and app data".
+        let drawn = |r: &Row| !r.loose && self.parts.iter().any(|p| !p.key.is_empty() && p.key == key(&r.path) && p.name.to_lowercase().contains(&typed));
+        let named = |r: &Row| r.name.to_lowercase().contains(&typed) || drawn(r);
+        let size = |r: &Row| if let After::Size(gb) = r.now { gb } else { 0.0 };
+        rows.retain(|r| named(r) || r.path.to_lowercase().contains(&typed));
+        rows.sort_by(|a, b| named(b).cmp(&named(a)).then_with(|| size(b).total_cmp(&size(a))).then_with(|| (&a.path, a.loose).cmp(&(&b.path, b.loose))));
+        rows
+    }
+
     /// The folder this one is in, as the page shows it.
     pub fn place(&self, path: &str) -> String {
         let place = path.rsplit_once('\\').map_or("", |(place, _)| place);
@@ -362,7 +408,7 @@ fn parts(latest: &Scan) -> Vec<Part> {
     parts.sort_by(|a, b| size(&b.key).total_cmp(&size(&a.key)));
     parts.push(Part { key: "c:\\windows".into(), name: "Windows".into(), tint: Tint::Windows });
     parts.push(Part { key: String::new(), name: "Everything else".into(), tint: Tint::Rest });
-    parts.push(Part { key: String::new(), name: "Not found by the scan".into(), tint: Tint::Missing });
+    parts.push(Part { key: String::new(), name: "Unaccounted space".into(), tint: Tint::Missing });
     parts
 }
 
@@ -470,7 +516,7 @@ mod tests {
         assert_eq!(page.sentence(Some(0), false, &rows), "591 GB free. Nothing shrank by half a GB since 19 Dec.");
         assert_eq!(page.when(), "Scanned 26 Dec at 03:04");
         // 200 less 60 free is 140 used, and the scan found 104.
-        assert_eq!((page.parts.last().unwrap().name.as_str(), *page.columns[1].sizes.last().unwrap()), ("Not found by the scan", 36.0));
+        assert_eq!((page.parts.last().unwrap().name.as_str(), *page.columns[1].sizes.last().unwrap()), ("Unaccounted space", 36.0));
         assert_eq!(page.columns[1].sizes.iter().sum::<f64>(), 140.0);
         assert_eq!(*page.columns[0].sizes.last().unwrap(), 0.0, "a scan that didn't note the space has no such part");
     }
@@ -517,6 +563,37 @@ mod tests {
         let mixed = page(vec![scan("", 5.0, "2026-12-19"), scan("smaller folders 4.0 GB, ", 5.6, "2026-12-26")]);
         let rows = mixed.changes(0);
         assert!(rows.len() == 1 && rows[0].name == LOOSE && (rows[0].change - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn finding_a_folder_covers_the_whole_scan() {
+        let was = scan("2026-12-19", &[("C:\\", &[("C:\\Sample media", 44.0, "2024-01-01"), ("C:\\Users", 90.0, "2024-01-01"), ("C:\\Old media", 9.0, "2024-01-01")])], None);
+        let is = scan(
+            "2026-12-26",
+            &[
+                ("C:\\", &[("C:\\Sample media", 43.0, "2024-01-01"), ("C:\\Users", 90.0, "2024-01-01"), ("C:\\Media kit", 2.0, "2026-12-24")]),
+                ("C:\\Sample media", &[("C:\\Sample media\\Clips", 30.0, "2024-01-01")]),
+            ],
+            None,
+        );
+        let page = page(vec![was, is]);
+        let changes = page.changes(0);
+        let find = |typed: &str| page.find(typed, Some(0), &changes).into_iter().map(|r| (r.name, r.then, r.now, r.change)).collect::<Vec<_>>();
+        // One that shrank, a new one, and one that's gone, and then what's only inside one of them.
+        assert_eq!(find(" MEDIA "), [
+            ("Sample media".to_string(), Then::Size(44.0), After::Size(43.0), -1.0),
+            ("Media kit".to_string(), Then::New, After::Size(2.0), 2.0),
+            ("Old media".to_string(), Then::Size(9.0), After::Gone, -9.0),
+            ("Clips".to_string(), Then::Unknown, After::Size(30.0), 0.0),
+        ]);
+        // One that didn't change, by its own name and by the picture's name for it.
+        for typed in ["users", "your files"] {
+            assert_eq!(find(typed), [("Users".to_string(), Then::Size(90.0), After::Size(90.0), 0.0)], "{typed}");
+        }
+        assert!(find("nothing like this").is_empty() && find("  ").is_empty());
+        // One scan is enough to find a folder in.
+        let one = Page::new(vec![page.scans[1].clone()], vec![], None, page.today, "C:\\Users\\Public");
+        assert_eq!(one.find("kit", None, &[]).iter().map(|r| (r.name.as_str(), r.then)).collect::<Vec<_>>(), [("Media kit", Then::Unknown)]);
     }
 
     #[test]

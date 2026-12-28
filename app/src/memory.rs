@@ -96,7 +96,7 @@ impl Mouse {
     pub fn read_memory(&self) -> Result<Memory> {
         let (slots, button_count, sector_size) = self.memory_shape()?;
         if button_count as usize != onboard::BUTTONS.len() || sector_size < 64 {
-            return Err(Error::Invalid("this mouse lays out its memory in a way this program doesn't know".into()));
+            return Err(Error::Invalid("Rocker doesn’t support this mouse profile format".into()));
         }
         let directory = self.read_sector(0, sector_size)?;
         let mut profiles = Vec::new();
@@ -221,7 +221,7 @@ pub fn store(mouse: &Mouse, plan: &Plan, backups: &Path, stamp: &str, log: &dyn 
             return Err(Error::Invalid("the mouse's memory changed since this was worked out, so nothing was written".into()));
         }
         if c.after.len() != c.before.len() || !onboard::intact(&c.after) {
-            return Err(Error::Invalid("the new profile's checksum is wrong, so nothing was written".into()));
+            return Err(Error::Invalid("Rocker couldn’t verify the new profile. Nothing was written".into()));
         }
     }
     let was = (mouse.mode()?, mouse.dpi()?, mouse.rate()?);
@@ -251,9 +251,9 @@ pub fn store(mouse: &Mouse, plan: &Plan, backups: &Path, stamp: &str, log: &dyn 
         let after = if broken.is_empty() {
             "The old settings are back, checked byte for byte.".to_string()
         } else {
-            format!("Profile {} could NOT be put back; the copy is {}.", broken.join(" and "), copy.display())
+            format!("Couldn’t restore profile {}. The backup is in {}.", broken.join(" and "), copy.display())
         };
-        return Err(Error::Refused(format!("storing failed: {why}. {after}")));
+        return Err(Error::Refused(format!("Couldn’t save the mouse settings. {}. {after}", why.to_string().trim_end_matches('.'))));
     }
     Ok(copy)
 }

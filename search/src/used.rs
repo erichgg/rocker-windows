@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
+use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCryptHash, BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 use windows::core::PCWSTR;
 
 /// The file it's kept in.
@@ -56,7 +57,54 @@ fn unlock(locked: &[u8]) -> Option<Vec<u8>> {
 const HALF: f32 = 21.0 * 86400.0;
 const MOST: usize = 400;
 
+// Keep this in the same file so Forget and uninstall remove it too. Older versions
+// skip this object because it isn't a pair of numbers. Even rollback to a plain
+// history leaves the random key locked.
+const PICKS: &str = "picks";
+const LIMIT: usize = 128;
+type Tag = [u64; 2];
+
+struct Picks {
+    secret: [u8; 32],
+    wrapped: Vec<u8>,
+    recent: Vec<(Tag, String)>,
+}
+
+impl Picks {
+    fn new() -> io::Result<Self> {
+        let mut secret = [0; 32];
+        // SAFETY: Windows fills the whole array with the system generator.
+        unsafe { BCryptGenRandom(None, &mut secret, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
+        Ok(Self { secret, wrapped: lock(&secret)?, recent: Vec::new() })
+    }
+
+    fn load(value: &Value) -> Option<Self> {
+        let wrapped = serde_json::from_value::<Vec<u8>>(value.get("key")?.clone()).ok()?;
+        let secret = unlock(&wrapped)?.try_into().ok()?;
+        let mut recent = serde_json::from_value::<Vec<(Tag, String)>>(value.get("recent")?.clone()).ok()?;
+        recent.truncate(LIMIT);
+        Some(Self { secret, wrapped, recent })
+    }
+
+    fn tag(&self, typed: &str) -> Option<Tag> {
+        let mut hash = [0u8; 32];
+        let words = typed.trim().to_lowercase();
+        // SAFETY: The key and input live through the call. SHA-256 writes 32 bytes.
+        unsafe { BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, Some(&self.secret), words.as_bytes(), &mut hash) }.ok().ok()?;
+        Some([u64::from_le_bytes(hash[..8].try_into().ok()?), u64::from_le_bytes(hash[8..16].try_into().ok()?)])
+    }
+
+    fn remember(&mut self, typed: &str, key: &str) {
+        if let Some(tag) = self.tag(typed) {
+            self.recent.retain(|(t, _)| *t != tag);
+            self.recent.insert(0, (tag, key.into()));
+            self.recent.truncate(LIMIT);
+        }
+    }
+}
+
 pub struct Used {
+    picks: Option<Picks>,
     file: PathBuf,
     /// Points, and when it was last opened.
     seen: HashMap<String, (f32, u64)>,
@@ -81,7 +129,8 @@ impl Used {
         let read = bytes.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         let seen = read.as_ref().and_then(Value::as_object).into_iter().flatten();
         let seen = seen.filter_map(|(k, v)| Some((k.clone(), (v.get(0)?.as_f64()? as f32, v.get(1)?.as_u64()?)))).collect();
-        let used = Used { file, seen };
+        let picks = read.as_ref().and_then(|v| v.get(PICKS)).and_then(Picks::load);
+        let used = Used { file, seen, picks };
         if old && plain.exists() && used.save().is_ok() {
             let _ = fs::remove_file(&plain);
         }
@@ -89,17 +138,41 @@ impl Used {
     }
 
     pub fn opened(&mut self, key: &str, now: u64) -> io::Result<()> {
+        self.picked("", key, now)
+    }
+
+    pub fn preferred(&self, typed: &str) -> Option<&str> {
+        let picks = self.picks.as_ref()?;
+        let tag = picks.tag(typed)?;
+        picks.recent.iter().find(|(t, _)| *t == tag).map(|(_, k)| k.as_str())
+    }
+
+    pub fn picked(&mut self, typed: &str, key: &str, now: u64) -> io::Result<()> {
         let was = self.seen.get(key).map_or(0.0, |s| faded(*s, now));
         self.seen.insert(key.into(), (was + 1.0, now));
         if self.seen.len() > MOST {
             let least = self.seen.iter().min_by(|a, b| faded(*a.1, now).total_cmp(&faded(*b.1, now))).map(|(k, _)| k.clone());
             least.and_then(|k| self.seen.remove(&k));
         }
+        if !typed.trim().is_empty() {
+            if self.picks.is_none() {
+                self.picks = Some(Picks::new()?);
+            }
+            if let Some(picks) = &mut self.picks {
+                picks.remember(typed, key);
+            }
+        }
+        if let Some(picks) = &mut self.picks {
+            picks.recent.retain(|(_, k)| self.seen.contains_key(k));
+        }
         self.save()
     }
 
     fn save(&self) -> io::Result<()> {
-        let all: serde_json::Map<String, Value> = self.seen.iter().map(|(k, (p, t))| (k.clone(), json!([p, t]))).collect();
+        let mut all: serde_json::Map<String, Value> = self.seen.iter().map(|(k, (p, t))| (k.clone(), json!([p, t]))).collect();
+        if let Some(picks) = &self.picks {
+            all.insert(PICKS.into(), json!({"key": picks.wrapped, "recent": picks.recent}));
+        }
         let part = self.file.with_extension("part");
         fs::write(&part, lock(Value::Object(all).to_string().as_bytes())?)?;
         fs::rename(&part, &self.file)
@@ -107,12 +180,16 @@ impl Used {
 
     pub fn forget(&mut self, key: &str) {
         if self.seen.remove(key).is_some() {
+            if let Some(picks) = &mut self.picks {
+                picks.recent.retain(|(_, k)| k != key);
+            }
             let _ = self.save(); // it's tried again the next time something is opened
         }
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
         self.seen.clear();
+        self.picks = None;
         match fs::remove_file(&self.file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -157,6 +234,27 @@ impl Used {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_word_is_absent_even_after_unlocking_and_the_list_is_bounded() {
+        let folder = std::env::temp_dir().join(format!("desk-search-picks-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(FILE);
+        let mut u = Used::load(file.clone());
+        u.picked("Juniper", "app:one", now()).unwrap();
+        let plain = unlock(&fs::read(&file).unwrap()).unwrap();
+        assert!(!String::from_utf8(plain).unwrap().to_lowercase().contains("juniper"));
+        let mut u = Used::load(file.clone());
+        assert_eq!(u.preferred(" juniper "), Some("app:one"));
+        assert_eq!(u.preferred("junip"), None);
+        let p = u.picks.as_mut().unwrap();
+        for i in 0..LIMIT { p.remember(&i.to_string(), "app:one"); }
+        assert_eq!(p.recent.len(), LIMIT);
+        assert_eq!(u.preferred("juniper"), None);
+        u.forget("app:one");
+        assert!(Used::load(file).preferred("1").is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn often_and_lately_moves_up_and_it_can_be_cleared() {

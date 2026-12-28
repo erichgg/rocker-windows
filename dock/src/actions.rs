@@ -14,7 +14,7 @@ pub enum Action {
     Sound,
     Network,
     Notifications,
-    TaskManager,
+    RunningNow,
     UseWindows,
     Always,
     Launch(String),
