@@ -1,0 +1,461 @@
+// The Apps tab: how big each one is, when it was last opened, and whether it starts itself. After the approved
+// design/tools/tools.html?s=apps. The Rust side only fills and reads the global below.
+
+import { T, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
+import { Pager, StripTab, Find, Line, Title, ToolIcons } from "shared.slint";
+
+export struct InstalledRow {
+    id: string,
+    name: string,
+    picture: image,
+    has-picture: bool,
+    size: string,
+    size-known: bool,
+    when: string,
+    when-known: bool,
+    starts: bool,
+}
+
+export struct AppFact {
+    label: string,
+    value: string,
+    note: string,
+}
+
+export struct PriorityRow {
+    name: string,
+    path: string,
+    enabled: bool,
+}
+
+export global Apps {
+    // The size of the words, which the pictures are drawn to fit.
+    out property <length> rem: T.rem;
+    // All, not opened in 60 days, Windows can't say, and starts with Windows.
+    in property <[string]> counts: ["", "", "", ""];
+    in-out property <int> tab;
+    callback tab-picked(int);
+    in property <string> said;
+    in property <bool> said-bad;
+    in-out property <string> find;
+    callback find-changed(string);
+    in-out property <int> asked;
+
+    in property <string> count;
+    in property <string> beside;
+    in property <string> beside-tip;
+    in property <[InstalledRow]> rows;
+    in property <string> none; // why the list is empty
+    in-out property <int> first;
+    in-out property <int> fit: 16;
+    // 0 is the name, 1 the size, and 2 when it was opened.
+    in property <int> sort: 1;
+    in property <bool> up;
+    callback sort-picked(int);
+    in property <string> chosen;
+    callback choose(string);
+    // Up or down the list, from the keyboard.
+    callback step(int);
+
+    in property <InstalledRow> one;
+    in property <[AppFact]> facts;
+    in property <bool> can-uninstall;
+    in property <bool> can-open;
+    in property <bool> can-start;
+    in property <string> uninstall-tip;
+    in property <bool> uninstalling;
+    // Its uninstaller may go straight ahead, so the page asks for it.
+    in property <bool> sure;
+    callback uninstall();
+    callback go-ahead();
+    callback keep();
+    callback open-folder();
+    callback starts-picked(bool);
+
+    in property <bool> has-priority;
+    in property <string> priority-example;
+    in property <string> priority-backup;
+    in property <[PriorityRow]> priority-rows;
+    in property <int> priority-chosen: -1;
+    in property <PriorityRow> priority-one;
+    in property <string> priority-note;
+    in property <bool> priority-bad;
+    in property <bool> priority-unavailable;
+    callback priority-refresh();
+    // 0 is viewing, 1 is adding, 2 is changing the selected path.
+    in property <int> priority-edit;
+    in-out property <string> priority-path;
+    callback priority-open();
+    callback priority-select(int);
+    callback priority-toggle();
+    callback priority-edit-picked(int);
+    callback priority-save(string);
+    callback priority-remove();
+}
+
+component AppPicture inherits Rectangle {
+    in property <InstalledRow> one;
+    width: T.rem * 1.35;
+    height: self.width;
+    if root.one.has-picture: Image { width: 100%; height: 100%; source: root.one.picture; }
+    if !root.one.has-picture: Rectangle {
+        border-radius: T.rem * 0.3;
+        background: T.ctl-hover;
+        Icon { shape: I.app; colour: T.soft; size: T.rem * 0.95; }
+    }
+}
+
+// Where each column is, for the heads and the rows alike.
+component Columns inherits Rectangle {
+    out property <length> starts-at: root.width - T.rem * 6.6;
+    out property <length> when-at: root.starts-at - T.rem * 10;
+    out property <length> size-at: root.when-at - T.rem * 6.8;
+}
+
+component SortHead inherits Press {
+    in property <string> text;
+    in property <int> which;
+    in property <bool> right: true;
+    property <bool> sorted: Apps.sort == root.which;
+    property <length> arrow-wide: root.sorted ? T.rem * 1.1 : 0px;
+    height: T.rem * 2;
+    corner: T.rem * 0.3;
+    label: "Sort by " + root.text;
+    on: root.sorted;
+    clicked => { Apps.sort-picked(root.which); }
+    words := Txt {
+        x: root.right ? root.width - self.width - root.arrow-wide : 0px;
+        text: root.text;
+        color: root.sorted || root.hover ? T.ink : T.soft;
+        font-weight: root.sorted ? 600 : 400;
+    }
+    if root.sorted: Icon { x: words.x + words.width + T.rem * 0.2; shape: Apps.up ? I.up : I.down; size: T.rem * 0.9; }
+}
+
+component AppLine inherits Columns {
+    in property <InstalledRow> one;
+    property <bool> on: Apps.chosen == root.one.id;
+    property <int> weight: root.on ? 600 : 400;
+    property <color> faint: T.faint;
+    height: T.rem * 2.1;
+    Line {
+        label: root.one.name + ", " + root.one.size + ", " + root.one.when + (root.one.starts ? ", starts itself" : "");
+        on: root.on;
+        clicked => { Apps.choose(root.one.id); }
+    }
+    AppPicture { x: T.rem * 0.6; one: root.one; }
+    Txt { x: T.rem * 2.5; width: root.size-at - T.rem * 3.3; text: root.one.name; font-weight: root.weight; }
+    Txt { x: root.size-at; width: T.rem * 6; horizontal-alignment: right; text: root.one.size; color: root.one.size-known ? T.ink : root.faint; font-weight: root.weight; }
+    Txt { x: root.when-at; width: T.rem * 9.2; horizontal-alignment: right; text: root.one.when; color: root.one.when-known ? T.ink : root.faint; font-weight: root.weight; }
+    Txt { x: root.starts-at; width: T.rem * 6; horizontal-alignment: right; text: root.one.starts ? "Yes" : "No"; color: root.one.starts ? T.ink : root.faint; font-weight: root.weight; }
+}
+
+component List inherits Columns {
+    in property <int> fits: 1;
+    property <int> all: Apps.rows.length;
+    changed fits => { root.keep(); }
+    init => { root.keep(); }
+    function keep() {
+        Apps.fit = root.fits;
+        Apps.first = clamp(Apps.first, 0, max(0, root.all - root.fits));
+    }
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Apps";
+    TouchArea {
+        scroll-event(e) => {
+            Apps.first = clamp(Apps.first + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, root.all - root.fits));
+            accept
+        }
+    }
+    HorizontalLayout {
+        y: 0;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.5;
+        Bold { text: Apps.count; }
+        aside := Soft {
+            text: Apps.beside;
+            property <bool> pointed: over.has-hover;
+            changed pointed => { if (!self.pointed) { Tip.text = ""; } }
+            over := TouchArea { enabled: Apps.beside-tip != ""; }
+            Timer {
+                interval: 350ms;
+                running: over.has-hover && Tip.text == "";
+                triggered => {
+                    Tip.at = aside.absolute-position;
+                    Tip.wide = aside.width;
+                    Tip.tall = aside.height;
+                    Tip.beside = false;
+                    Tip.text = Apps.beside-tip;
+                }
+            }
+        }
+        Pager {
+            horizontal-stretch: 1;
+            from: Apps.first;
+            fit: root.fits;
+            all: root.all;
+            moved(n) => { Apps.first = n; }
+        }
+    }
+    if root.all > 0: SortHead { x: T.rem * 0.6; y: T.rem * 2.15; width: T.rem * 4; right: false; text: "App"; which: 0; }
+    if root.all > 0: SortHead { x: root.size-at + T.rem * 1.5; y: T.rem * 2.15; width: T.rem * 4.5; text: "Size"; which: 1; }
+    if root.all > 0: SortHead { x: root.when-at + T.rem * 1.7; y: T.rem * 2.15; width: T.rem * 7.5; text: "Last opened"; which: 2; }
+    if root.all > 0: Soft { x: root.starts-at; y: T.rem * 2.15; width: T.rem * 6; height: T.rem * 2; horizontal-alignment: right; text: "At startup"; }
+    for i in max(0, min(root.fits, root.all - Apps.first)): AppLine {
+        y: T.rem * (4.15 + i * 2.1);
+        width: 100%;
+        one: Apps.rows[Apps.first + i];
+    }
+    if root.all == 0: Txt {
+        x: T.rem * 0.6;
+        y: T.rem * 2.15;
+        width: root.width - self.x;
+        height: T.rem * 2.1;
+        text: Apps.none;
+    }
+}
+
+component Chosen inherits Rectangle {
+    AppPicture { x: 0; y: T.rem * 0.4; one: Apps.one; }
+    title := Title { y: 0; width: 100%; before: T.rem * 1.85; text: Apps.one.name; }
+    if !Apps.uninstalling: HorizontalLayout {
+        y: T.rem * 2.25;
+        width: 100%;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.5;
+        alignment: start;
+        if Apps.sure: Txt { text: "This one may not ask first. Uninstall it?"; }
+        if Apps.sure: Btn { go: true; text: "Uninstall"; clicked => { Apps.go-ahead(); } }
+        if Apps.sure: Btn { text: "Keep it"; clicked => { Apps.keep(); } }
+        if !Apps.sure && Apps.can-uninstall: Btn { icon: I.bin; text: "Uninstall"; tip: Apps.uninstall-tip; clicked => { Apps.uninstall(); } }
+        if !Apps.sure && Apps.can-open: Btn { icon: ToolIcons.folder; text: "Open folder"; clicked => { Apps.open-folder(); } }
+    }
+    if Apps.uninstalling: Txt {
+        y: T.rem * 2.25;
+        width: 100%;
+        height: T.rem * 2.15;
+        text: "Its own uninstaller is open. This page updates when it finishes.";
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+        accessible-live-region: polite;
+    }
+    VerticalLayout {
+        y: T.rem * 5.25;
+        width: 100%;
+        alignment: start;
+        spacing: T.rem * 0.45;
+        // The whole name, when the line above is too short for it.
+        if title.cut: Soft { text: Apps.one.name; wrap: word-wrap; overflow: clip; }
+        for f in Apps.facts: HorizontalLayout {
+            Soft { width: T.rem * 6.65; text: f.label; vertical-alignment: top; }
+            VerticalLayout {
+                spacing: T.rem * 0.45;
+                Txt { text: f.value; vertical-alignment: top; horizontal-stretch: 1; accessible-role: AccessibleRole.text; accessible-label: f.label + ": " + f.value; }
+                if f.note != "": Soft { text: f.note; wrap: word-wrap; vertical-alignment: top; overflow: clip; max-width: T.rem * 25; }
+            }
+        }
+        Rectangle { height: T.rem * 0.35; }
+        if Apps.can-start: WideSwitch {
+            text: "Starts with Windows";
+            on: Apps.one.starts;
+            clicked => { Apps.starts-picked(!Apps.one.starts); }
+        }
+        // What went wrong is beside the app it's about, where there's room for all of it.
+        if Apps.said-bad: Txt {
+            text: Apps.said;
+            color: T.bad;
+            wrap: word-wrap;
+            overflow: clip;
+            accessible-role: AccessibleRole.text;
+            accessible-label: Apps.said;
+            accessible-live-region: polite;
+        }
+    }
+}
+
+component PriorityColumns inherits Rectangle {
+    in property <string> program;
+    in property <string> processor;
+    in property <string> disk;
+    in property <string> memory;
+    in property <string> rule;
+    in property <bool> header;
+    in property <bool> active;
+    height: T.rem * 2.15;
+    HorizontalLayout {
+        x: 0; y: 0; width: root.width; height: root.height;
+        padding-left: T.rem * 0.6;
+        padding-right: T.rem * 0.5;
+        spacing: T.rem * 0.35;
+        Txt { horizontal-stretch: 1; min-width: 0px; text: root.program; color: root.header ? T.soft : T.ink; }
+        Txt { width: T.rem * 6.25; text: root.processor; color: root.header ? T.soft : T.ink; }
+        Txt { width: T.rem * 2.5; text: root.disk; color: root.header ? T.soft : T.ink; }
+        Txt { width: T.rem * 3.8; text: root.memory; color: root.header ? T.soft : T.ink; }
+        Txt { width: T.rem * 4.4; text: root.rule; color: root.active ? T.good : T.soft; }
+    }
+}
+
+component PriorityPage inherits Rectangle {
+    in property <length> table-width;
+    property <int> first;
+    property <int> all: Apps.priority-rows.length;
+    property <int> fit: max(1, floor((root.height - T.rem * 5) / (T.rem * 2.15)));
+    HorizontalLayout {
+        x: 0; y: 0;
+        width: 100%; height: T.rem * 2.15;
+        Bold { text: Apps.priority-unavailable ? "Rules unavailable" : root.all + (root.all == 1 ? " program" : " programs"); }
+        Pager { horizontal-stretch: 1; from: root.first; fit: root.fit; all: root.all; moved(n) => { root.first = n; } }
+        Btn {
+            text: Apps.priority-unavailable ? "Retry" : "Add program";
+            go: true;
+            clicked => {
+                if Apps.priority-unavailable { Apps.priority-open(); }
+                else { Apps.priority-edit-picked(1); }
+            }
+        }
+    }
+    changed all => { root.first = min(root.first, max(0, root.all - root.fit)); }
+    changed fit => { root.first = min(root.first, max(0, root.all - root.fit)); }
+    PriorityColumns {
+        x: 0;
+        y: T.rem * 2.65;
+        width: root.table-width;
+        program: "Program"; processor: "Processor"; disk: "Disk"; memory: "Memory"; rule: "Rule"; header: true;
+    }
+    for i in max(0, min(root.fit, root.all - root.first)): Rectangle {
+        property <PriorityRow> one: Apps.priority-rows[root.first + i];
+        x: 0;
+        y: T.rem * (4.8 + i * 2.15);
+        width: root.table-width;
+        height: T.rem * 2.15;
+        Line {
+            x: 0; y: 0; width: 100%; height: 100%;
+            on: Apps.priority-chosen == root.first + i;
+            label: one.name + (one.enabled ? ", enabled" : ", off");
+            clicked => { Apps.priority-select(root.first + i); }
+        }
+        PriorityColumns {
+            x: 0; y: 0;
+            width: 100%;
+            program: one.name; processor: "Below normal"; disk: "Low"; memory: "Low";
+            rule: one.enabled ? "Enabled" : "Off"; active: one.enabled;
+        }
+    }
+    if root.all == 0 && !Apps.priority-unavailable: Soft { x: T.rem * 0.6; y: T.rem * 4.8; text: "No batch programs added"; }
+    Rectangle {
+        x: root.table-width + T.rem * 0.9;
+        y: T.rem * 2.65;
+        width: root.width - self.x;
+        height: root.height - self.y;
+        VerticalLayout {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            alignment: start;
+            spacing: T.rem * 0.5;
+            if Apps.priority-edit != 0: Title { text: Apps.priority-edit == 1 ? "Add program" : "Change file"; }
+            if Apps.priority-edit == 0 && Apps.priority-one.path != "": Title { text: Apps.priority-one.name; }
+            if Apps.priority-edit == 0 && Apps.priority-one.path != "": WideSwitch {
+                text: "Lower priority on start";
+                on: Apps.priority-one.enabled;
+                clicked => { Apps.priority-toggle(); }
+            }
+            if Apps.priority-edit != 0 || Apps.priority-one.path != "": Soft { text: "Program file"; }
+            if Apps.priority-edit != 0: Input {
+                label: "Full path to the program file";
+                hint: "Full path to the .exe";
+                text <=> Apps.priority-path;
+                init => { self.start(); }
+                accepted(path) => { Apps.priority-save(path); }
+            }
+            if Apps.priority-edit == 0 && Apps.priority-one.path != "": Txt {
+                text: Apps.priority-one.path;
+                wrap: word-wrap; overflow: clip;
+                accessible-label: self.text; accessible-role: text;
+            }
+            Soft {
+                text: "For Windows Robocopy, Sort, Find and Findstr. Verified scheduled starts can be picked up on the next minute’s reading. Use rocker-cli priority for a Robocopy backup or Sort started by Rocker.";
+                wrap: word-wrap; overflow: clip;
+            }
+            if Apps.priority-edit == 1 && Apps.priority-example != "": HorizontalLayout {
+                alignment: start; spacing: T.rem * 0.5;
+                Btn { text: "Use Robocopy"; clicked => { Apps.priority-path = Apps.priority-backup; } }
+                Btn { text: "Use Sort"; clicked => { Apps.priority-path = Apps.priority-example; } }
+            }
+            if Apps.priority-edit != 0: HorizontalLayout {
+                spacing: T.rem * 0.5; alignment: start;
+                Btn { text: "Save"; go: true; enabled: Apps.priority-path != ""; clicked => { Apps.priority-save(Apps.priority-path); } }
+                Btn { text: "Cancel"; clicked => { Apps.priority-edit-picked(0); } }
+            }
+            if Apps.priority-edit == 0 && Apps.priority-one.path != "": HorizontalLayout {
+                spacing: T.rem * 0.5; alignment: start;
+                Btn { text: "Change file"; clicked => { Apps.priority-edit-picked(2); } }
+                Btn { text: "Remove rule"; clicked => { Apps.priority-remove(); } }
+            }
+            if Apps.priority-note != "": Txt {
+                text: Apps.priority-note; color: Apps.priority-bad ? T.bad : T.good;
+                wrap: word-wrap; overflow: clip;
+                accessible-role: text; accessible-label: self.text; accessible-live-region: polite;
+            }
+        }
+    }
+}
+
+export component AppsPage inherits Rectangle {
+    property <length> under: root.height - T.rem * 3;
+    property <length> room: root.width - T.rem * (1 + 1.2 + 2);
+    background: T.panel;
+    Rectangle {
+        y: 0;
+        height: T.rem * 3;
+        background: T.strip;
+        HorizontalLayout {
+            x: T.rem;
+            y: T.rem * 0.45;
+            width: self.preferred-width;
+            height: T.rem * 2.55;
+            spacing: T.rem * 0.25;
+            for name[i] in ["All", "Not opened in 60 days", "Windows can't say", "Starts with Windows"]: StripTab {
+                name: name;
+                value: Apps.counts[i];
+                on: Apps.tab == i;
+                clicked => { Apps.tab-picked(i); }
+            }
+            if Apps.has-priority: StripTab {
+                name: "Background priority";
+                on: Apps.tab == 4;
+                clicked => { Apps.tab-picked(4); }
+            }
+        }
+        if Apps.tab != 4: Txt {
+            x: root.width - T.rem * 13.2 - self.width;
+            y: T.rem * 0.42;
+            width: min(self.preferred-width, root.width - T.rem * 60);
+            height: T.rem * 2.15;
+            text: Apps.said-bad ? "" : Apps.said;
+            color: T.good;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+        if Apps.tab != 4: Find { x: parent.width - self.width - T.rem * 1.2; hint: "Find an app"; text <=> Apps.find; asked: Apps.asked; changed-to(t) => { Apps.find-changed(t); } }
+    }
+    if Apps.tab == 4: PriorityPage {
+        x: T.rem;
+        y: T.rem * 3.55;
+        width: root.width - T.rem * 2;
+        height: root.under - T.rem * 1.3;
+        table-width: root.room * 1.45 / 2.45;
+    }
+    if Apps.tab != 4: List {
+        x: T.rem;
+        y: T.rem * 3.55;
+        width: root.room * 1.45 / 2.45;
+        height: root.under - T.rem * 1.3;
+        fits: max(1, floor((root.under - T.rem * 6) / (T.rem * 2.1)));
+    }
+    if Apps.tab != 4 && Apps.one.id != "": Chosen {
+        x: T.rem * 3 + root.room * 1.45 / 2.45;
+        y: T.rem * 3.55;
+        width: root.room / 2.45;
+        height: root.under - T.rem * 1.3;
+    }
+}

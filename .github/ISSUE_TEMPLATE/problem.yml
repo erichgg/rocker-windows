@@ -1,0 +1,44 @@
+name: Report a problem
+description: Tell us what happened in Rocker for Windows.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check open issues for the same problem first. Report security problems privately using SECURITY.md.
+        Leave out personal paths, clipboard contents, recordings, and account details.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem happen?
+      options:
+        - Running now
+        - Storage
+        - Installed apps
+        - Search
+        - Clipboard
+        - Quick controls (volume or microphone)
+        - Settings
+        - Tray icon
+        - Start menu shortcuts
+        - Build, install, update, or removal
+        - Command line
+        - Other
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include your Rocker and Windows versions, the steps you took, and what you expected. Say how you opened the tool.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Rocker status
+      description: Run .\rocker-cli.exe status --json in PowerShell from the folder that contains rocker-cli.exe. Review the result before sharing it. Omit anything private.
+      render: json

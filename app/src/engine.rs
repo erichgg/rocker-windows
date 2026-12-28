@@ -1,0 +1,465 @@
+//! The calls a window or the command line uses. Each one opens what it needs, does its job, and lets
+//! go, so nothing keeps running. One device failing never stops the others.
+
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use crate::error::{Error, Result};
+use crate::hid::{self, HidInfo};
+use crate::log::Log;
+use crate::look::{Effect, Light, LightId, Look};
+use crate::memory::{self, Memory, Plan, StoredProfile};
+use crate::mouse::{Mode, Mouse};
+use crate::onboard::{self, Change, Choices};
+use crate::razer::Razer;
+use crate::session::{Lock, Parts, Session, is_offered};
+use crate::settings::{self, Settings};
+
+/// What a light is doing now.
+#[derive(Debug, Clone)]
+pub struct LightState {
+    pub id: LightId,
+    pub firmware: String,
+    /// None when it can't be known: the board was never set, or another program set its own effect.
+    pub light: Option<Light>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MouseState {
+    pub dpi: u16,
+    pub rate: u16,
+    pub rates: Vec<u16>,
+    /// Lowest, highest, and step.
+    pub dpi_range: (u16, u16, u16),
+    pub mode: Mode,
+}
+
+/// How a write to the mouse's memory ended: where the copy of the old one is, and what it says now.
+#[derive(Debug, Clone)]
+pub struct Stored {
+    pub copy: PathBuf,
+    pub dpi: u16,
+    pub rate: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Done(String),
+    /// The device can't do this, so it was left as it was.
+    Skipped(String),
+    Failed(String),
+}
+
+impl Outcome {
+    pub fn text(&self) -> &str {
+        match self {
+            Outcome::Done(s) | Outcome::Skipped(s) | Outcome::Failed(s) => s,
+        }
+    }
+}
+
+pub struct Engine {
+    home: PathBuf,
+    log: Log,
+}
+
+impl Engine {
+    pub fn new(home: Option<PathBuf>) -> Engine {
+        let home = home.unwrap_or_else(settings::find_home);
+        let log = Log::new(&home);
+        // A panic in a program with no console would otherwise leave no trace.
+        let panic_log = Log::new(&home);
+        let show = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            panic_log.line(&format!("CRASH {info}"));
+            show(info);
+        }));
+        Engine { home, log }
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn log(&self) -> &Log {
+        &self.log
+    }
+
+    pub fn note(&self, who: &str, outcome: Outcome) -> Outcome {
+        let word = match outcome {
+            Outcome::Done(_) => "ok",
+            Outcome::Skipped(_) => "skipped",
+            Outcome::Failed(_) => "FAILED",
+        };
+        self.log.line(&format!("{word} {who}: {}", outcome.text()));
+        outcome
+    }
+
+    // ---- settings ----
+
+    pub fn settings(&self) -> Result<Settings> {
+        settings::load(&self.home)
+    }
+
+    /// Change the settings file. Nothing is written when nothing changed.
+    pub fn edit_settings(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+        let _lock = Lock::take("settings")?;
+        let before = self.settings()?;
+        let mut s = before.clone();
+        edit(&mut s);
+        if s == before {
+            return Ok(());
+        }
+        settings::save(&self.home, &s).inspect_err(|e| self.log.line(&format!("FAILED settings: {e}")))
+    }
+
+    pub fn save_look(&self, name: &str, look: Look) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("a look needs a name".into()));
+        }
+        self.edit_settings(|s| {
+            s.looks.put(name, look);
+            s.look = Some(name.to_string());
+        })?;
+        self.log.line(&format!("ok saved look \"{name}\""));
+        Ok(())
+    }
+
+    pub fn forget_look(&self, name: &str) -> Result<()> {
+        if self.settings()?.looks.get(name).is_none() {
+            return Err(Error::Invalid(format!("no look called \"{name}\"")));
+        }
+        self.edit_settings(|s| {
+            s.looks.remove(name);
+            if s.look.as_deref() == Some(name) {
+                s.look = None;
+            }
+        })?;
+        self.log.line(&format!("ok forgot look \"{name}\""));
+        Ok(())
+    }
+
+    /// Put a saved look on, and remember it as the one in use.
+    pub fn use_look(&self, name: &str) -> Result<Vec<(LightId, Outcome)>> {
+        let look = self.settings()?.looks.get(name).cloned();
+        let look = look.ok_or_else(|| Error::Invalid(format!("no look called \"{name}\"")))?;
+        let done = self.set_lights(&look);
+        self.edit_settings(|s| s.look = Some(name.to_string()))?;
+        Ok(done)
+    }
+
+    // ---- reading ----
+
+    /// All three lights and the mouse, each on its own: a missing one is an error in its own slot.
+    pub fn devices(&self) -> (Vec<(LightId, Result<LightState>)>, Result<MouseState>) {
+        let hids = hid::enumerate();
+        let settings = self.settings().unwrap_or_default();
+        let state = |id: LightId| {
+            let s = Session::open(id, &hids)?;
+            let (light, note) = s.read(settings.last.get(id), &settings.setup(id))?;
+            Ok(LightState { id, firmware: s.firmware, light, note })
+        };
+        (LightId::ALL.into_iter().filter(|&id| is_offered(id)).map(|id| (id, state(id))).collect(), self.mouse())
+    }
+
+    pub fn mouse(&self) -> Result<MouseState> {
+        let _lock = Lock::take("mouse")?;
+        mouse_state(&hid::enumerate())
+    }
+
+    /// What the mouse keeps in its own memory, from the profile it's on.
+    pub fn mouse_choices(&self) -> Result<Choices> {
+        self.with_mouse(|mouse| {
+            let memory = mouse.read_memory()?;
+            let on = mouse.current_profile().ok();
+            let find = |test: &dyn Fn(&StoredProfile) -> bool| memory.profiles.iter().find(|p| test(p));
+            let profile = find(&|p| Some(p.sector) == on).or_else(|| find(&|p| p.enabled));
+            let profile = profile.ok_or_else(|| Error::Invalid("the mouse has no stored profile".into()))?;
+            Ok(Choices::read(&profile.bytes()?))
+        })
+    }
+
+    /// PERMANENT. Save what he changed, after he pressed the button for it.
+    pub fn store_choices(&self, was: &Choices, now: &Choices) -> Result<Stored> {
+        let plan = self.with_mouse(|m| memory::plan_choices(m, was, now)).inspect_err(|e| self.log.line(&format!("FAILED mouse store: {e}")))?;
+        self.store_memory(&plan)
+    }
+
+    // ---- lights ----
+
+    /// Set every light the look names, once, and check it. Lights it doesn't name are left alone.
+    /// A window uses `live` instead, which holds the devices open.
+    pub fn set_lights(&self, look: &Look) -> Vec<(LightId, Outcome)> {
+        let wanted = LightId::ALL.into_iter().filter(|&id| is_offered(id)).filter_map(|id| Some((id, look.get(id)?)));
+        let (hids, mut set) = (hid::enumerate(), Vec::new());
+        let done = wanted
+            .map(|(id, light)| {
+                let outcome = self.set_light(id, light, Parts { effect: true, brightness: light.brightness.is_some() }, &hids, &mut set);
+                (id, self.note(id.name(), outcome.unwrap_or_else(|e| Outcome::Failed(e.to_string()))))
+            })
+            .collect();
+        self.keep(&set, done)
+    }
+
+    /// Save what was set, once every light has it: a save can wait seconds for a busy disk, and no light should wait with it.
+    fn keep(&self, set: &[(LightId, Light)], mut done: Vec<(LightId, Outcome)>) -> Vec<(LightId, Outcome)> {
+        if let Err(e) = self.edit_settings(|s| set.iter().for_each(|(id, light)| s.now_showing(*id, light.clone()))) {
+            for (_, outcome) in done.iter_mut().filter(|(id, _)| set.iter().any(|(i, _)| i == id)) {
+                *outcome = Outcome::Failed(e.to_string());
+            }
+        }
+        done
+    }
+
+    /// The lights with a cable that are plugged in. The board is always there.
+    pub fn lights_here(&self) -> Vec<LightId> {
+        let hids = hid::enumerate();
+        [LightId::Keyboard, LightId::Mousemat].into_iter().filter(|&id| Razer::is_here(id, &hids)).collect()
+    }
+
+    /// At sign-in, after sleep, and when a light is plugged back in: put back what was on. A device can be late, so it keeps trying for as
+    /// long as it's told to, or until something newer is wanted. A mouse running from its own memory is left alone, because it already
+    /// has what it needs. Returns false when something never came back.
+    pub fn put_back(&self, which: &[LightId], patience: Duration, overtaken: &dyn Fn() -> bool) -> bool {
+        let settings = match self.settings() {
+            Ok(s) => s,
+            Err(e) => {
+                self.log.line(&format!("FAILED putting back: {e}"));
+                return false;
+            }
+        };
+        let start = Instant::now();
+        let chosen = settings.look.as_ref().and_then(|n| settings.looks.get(n));
+        let light = |id| settings.last.get(id).or_else(|| chosen?.get(id));
+        let mut lights: Vec<_> = which.iter().filter(|&&id| is_offered(id)).filter_map(|&id| Some((id, light(id)?))).collect();
+        let mut mouse = settings.mouse.as_ref().filter(|_| which.len() == LightId::ALL.len());
+        loop {
+            let last_try = start.elapsed() >= patience;
+            // Quiet until it works or it's given up, so a slow start doesn't fill the log.
+            let settled = |who: &str, result: Result<Outcome>| {
+                let outcome = result.unwrap_or_else(|e| Outcome::Failed(e.to_string()));
+                let failed = matches!(outcome, Outcome::Failed(_));
+                if !failed || last_try {
+                    self.note(who, outcome);
+                }
+                !failed
+            };
+            let (hids, mut set) = (hid::enumerate(), Vec::new());
+            lights.retain(|(id, light)| {
+                let parts = Parts { effect: true, brightness: light.brightness.is_some() };
+                !settled(id.name(), self.set_light(*id, light, parts, &hids, &mut set))
+            });
+            self.keep(&set, Vec::new());
+            if let Some(m) = mouse
+                && settled("mouse", Lock::take("mouse").and_then(|_lock| change_mouse(Some(m.dpi), Some(m.rate), false)))
+            {
+                mouse = None;
+            }
+            let done = lights.is_empty() && mouse.is_none();
+            if done || last_try {
+                let took = start.elapsed().as_millis();
+                self.log.line(&format!("{} put back, {took} ms", if done { "ok" } else { "FAILED" }));
+                return done;
+            }
+            for _ in 0..20 {
+                if overtaken() {
+                    return false;
+                }
+                sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn set_light(&self, id: LightId, light: &Light, parts: Parts, hids: &[HidInfo], set: &mut Vec<(LightId, Light)>) -> Result<Outcome> {
+        let name = light.effect.name();
+        if !id.effects().contains(&name) {
+            return Ok(Outcome::Skipped(format!("can't do {name} by itself, so it was left as it was")));
+        }
+        let settings = self.settings()?;
+        let setup = settings.setup(id);
+        let mut light = light.clone();
+        if id.start_brightness().is_some() {
+            light.brightness = light.brightness.or(settings.last.get(id).and_then(|l| l.brightness)).or(id.start_brightness());
+        }
+        let mut session = Session::open(id, hids)?;
+        match session.send(&light, parts, &setup).and_then(|_| session.mismatch(&light, &setup)) {
+            Ok(None) => self.ram_waits(id, false)?,
+            Ok(Some(why)) => return Ok(Outcome::Failed(why)),
+            // Kept as what he wants, and the tray sends it once the game has closed.
+            Err(Error::Waiting(why)) => {
+                self.ram_waits(id, true)?;
+                set.push((id, light));
+                return Ok(Outcome::Skipped(why));
+            }
+            Err(e) => return Err(e),
+        }
+        let checked = if id == LightId::Board { "sent (the board never confirms)" } else { "read back the same" };
+        let done = format!("{light}, {checked}");
+        set.push((id, light));
+        Ok(Outcome::Done(done))
+    }
+
+    /// Whether the memory lights have a colour waiting for a game to close. Written only when that changes.
+    pub fn ram_waits(&self, id: LightId, waits: bool) -> Result<()> {
+        if id == LightId::Ram && self.settings()?.ram_waits != waits {
+            self.edit_settings(|s| s.ram_waits = waits)?;
+        }
+        Ok(())
+    }
+
+    /// Once a minute, from the tray. It reads his settings and nothing else, unless a colour is waiting.
+    pub fn send_waiting(&self) {
+        if self.settings().is_ok_and(|s| s.ram_waits) && (crate::fake::on() || desk_ram::games::running().is_none()) {
+            self.put_back(&[LightId::Ram], Duration::ZERO, &|| false);
+        }
+    }
+
+    /// Keep the colour he picked, so it can be shown again next time.
+    pub fn remember(&self, id: LightId, light: &Light) -> Result<()> {
+        self.edit_settings(|s| s.now_showing(id, light.clone()))
+    }
+
+    // ---- what the tray menu does ----
+
+    pub fn lights_off(&self) -> Result<Vec<(LightId, Outcome)>> {
+        Ok(self.set_lights(&Look::all(Light { effect: Effect::Off, brightness: None })))
+    }
+
+    /// Back to what each light was doing before it was switched off.
+    pub fn lights_on(&self) -> Result<Vec<(LightId, Outcome)>> {
+        Ok(self.set_lights(&self.settings()?.lights_on()))
+    }
+
+    /// The PC was locked: lights off if he wants that and they're on.
+    pub fn locked(&self) -> Result<()> {
+        let settings = self.settings()?;
+        if settings.lock_off && !settings.locked && !settings.all_off() {
+            self.edit_settings(|s| s.locked = true)?;
+            self.lights_off()?;
+        }
+        Ok(())
+    }
+
+    /// It was unlocked, or Windows started again: undo what locking did, if it did anything.
+    pub fn unlocked(&self) -> Result<()> {
+        if self.settings()?.locked {
+            self.lights_on()?;
+            self.edit_settings(|s| s.locked = false)?;
+        }
+        Ok(())
+    }
+
+    /// Change brightness only, keeping each light's effect.
+    pub fn set_brightness(&self, ids: &[LightId], brightness: u8) -> Vec<(LightId, Outcome)> {
+        let (hids, mut set) = (hid::enumerate(), Vec::new());
+        let mut one = |id: LightId| {
+            let settings = self.settings()?;
+            let session = Session::open(id, &hids)?;
+            let (now, _) = session.read(settings.last.get(id), &settings.setup(id))?;
+            drop(session);
+            let Some(now) = now else {
+                return Ok(Outcome::Skipped("its colour isn't known yet, so there's nothing to dim; set a colour first".into()));
+            };
+            let light = Light { brightness: Some(brightness), ..now };
+            self.set_light(id, &light, Parts { effect: false, brightness: true }, &hids, &mut set)
+        };
+        let done = ids.iter().filter(|&&id| is_offered(id)).map(|&id| (id, one(id).unwrap_or_else(|e: Error| Outcome::Failed(e.to_string()))));
+        let done = done.map(|(id, o)| (id, self.note(id.name(), o))).collect();
+        self.keep(&set, done)
+    }
+
+    // ---- mouse ----
+
+    /// Change only what differs. Lasts until the mouse loses power; its own memory isn't touched.
+    /// `take_over` allows switching it from its own memory to software mode, which a change needs.
+    pub fn set_mouse(&self, dpi: Option<u16>, rate: Option<u16>, take_over: bool) -> Outcome {
+        let result = Lock::take("mouse").and_then(|_lock| change_mouse(dpi, rate, take_over));
+        self.note("mouse", result.unwrap_or_else(|e| Outcome::Failed(e.to_string())))
+    }
+
+    // ---- the mouse's own memory ----
+
+    fn with_mouse<T>(&self, job: impl FnOnce(&Mouse) -> Result<T>) -> Result<T> {
+        let _lock = Lock::take("mouse")?;
+        job(&Mouse::open(&hid::enumerate())?)
+    }
+
+    pub fn read_memory(&self) -> Result<Memory> {
+        self.with_mouse(Mouse::read_memory)
+    }
+
+    pub fn plan_one_speed(&self, dpi: u16, rate: u16) -> Result<Plan> {
+        self.with_mouse(|m| memory::plan_one_speed(m, dpi, rate))
+    }
+
+    pub fn plan_change(&self, change: &Change) -> Result<Plan> {
+        self.with_mouse(|m| memory::plan_change(m, |now, limits| onboard::apply(now, change, limits)))
+    }
+
+    /// From this copy, or the newest one. Returns which it was.
+    pub fn plan_restore(&self, copy: Option<&Path>) -> Result<(PathBuf, Plan)> {
+        let (path, saved) = match copy {
+            Some(p) => (p.to_path_buf(), memory::read_copy(p)?),
+            None => memory::newest_copy(&self.home.join("backup"))?,
+        };
+        self.with_mouse(|m| memory::plan_restore(m, &saved)).map(|plan| (path, plan))
+    }
+
+    /// PERMANENT. Only after he's seen the plan and said yes.
+    pub fn store_memory(&self, plan: &Plan) -> Result<Stored> {
+        let done = self.with_mouse(|m| {
+            let copy = memory::store(m, plan, &self.home.join("backup"), &Log::stamp(), &|text| self.log.line(text))?;
+            Ok(Stored { copy, dpi: m.dpi()?, rate: m.rate()? })
+        });
+        match &done {
+            Ok(s) => self.log.line(&format!("ok mouse memory stored, {} DPI, {} Hz", s.dpi, s.rate)),
+            Err(e) => self.log.line(&format!("FAILED mouse store: {e}")),
+        }
+        done
+    }
+
+    /// Remember the mouse settings `apply` puts back.
+    pub fn remember_mouse(&self, dpi: u16, rate: u16) -> Result<()> {
+        self.edit_settings(|s| {
+            let software_mode = s.mouse.as_ref().is_some_and(|m| m.software_mode);
+            s.mouse = Some(settings::MouseSettings { dpi, rate, software_mode });
+        })
+    }
+}
+
+fn mouse_state(hids: &[HidInfo]) -> Result<MouseState> {
+    let m = Mouse::open(hids)?;
+    Ok(MouseState { dpi: m.dpi()?, rate: m.rate()?, rates: m.rates()?, dpi_range: m.dpi_range()?, mode: m.mode()? })
+}
+
+fn change_mouse(dpi: Option<u16>, rate: Option<u16>, take_over: bool) -> Result<Outcome> {
+    let m = Mouse::open(&hid::enumerate())?;
+    let (now_dpi, now_rate) = (m.dpi()?, m.rate()?);
+    let new_dpi = dpi.filter(|&d| d != now_dpi);
+    let new_rate = rate.filter(|&r| r != now_rate);
+    if new_dpi.is_none() && new_rate.is_none() {
+        return Ok(Outcome::Done(format!("already {now_dpi} DPI, {now_rate} Hz; nothing written")));
+    }
+    if m.mode()? != Mode::Software {
+        if !take_over {
+            return Ok(Outcome::Skipped(format!(
+                "left at {now_dpi} DPI, because it's running from its own memory. Store the DPI there with \
+                 onboard-dpi, or set software_mode to true in settings.json"
+            )));
+        }
+        m.set_mode(Mode::Software)?;
+    }
+    if let Some(r) = new_rate {
+        m.set_rate(r)?;
+    }
+    if let Some(d) = new_dpi {
+        m.set_dpi(d)?;
+    }
+    let (got_dpi, got_rate) = (m.dpi()?, m.rate()?);
+    let good = dpi.is_none_or(|d| d == got_dpi) && rate.is_none_or(|r| r == got_rate);
+    let text = format!("reads back {got_dpi} DPI, {got_rate} Hz");
+    Ok(if good { Outcome::Done(text) } else { Outcome::Failed(format!("{text}, which isn't what was asked")) })
+}

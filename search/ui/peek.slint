@@ -1,0 +1,43 @@
+// What Space in File Explorer opens: the search's own preview, by itself. It never has the keyboard, so there's nothing
+// in it to press. The Rust side decides how big it is and what's in it.
+
+import { T } from "frame.slint";
+import { Preview, Kid } from "preview.slint";
+
+export component PeekWindow inherits Window {
+    title: "Rocker preview";
+    no-frame: true;
+    always-on-top: true;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+
+    in property <string> name;
+    in property <string> kind;
+    in property <string> place;
+    in property <string> changed;
+    in property <string> text;
+    in property <image> picture;
+    in property <[Kid]> kids;
+    in property <int> more-kids;
+    in property <string> nothing;
+    in property <string> shape;
+
+    Preview {
+        x: T.rem * 1.2;
+        y: T.rem * 1.2;
+        width: parent.width - T.rem * 2.4;
+        height: parent.height - T.rem * 2.2;
+        alone: true;
+        name: root.name;
+        kind: root.kind;
+        place: root.place;
+        changed: root.changed;
+        text: root.text;
+        picture: root.picture;
+        kids: root.kids;
+        more-kids: root.more-kids;
+        nothing: root.nothing;
+        shape: root.shape;
+    }
+}

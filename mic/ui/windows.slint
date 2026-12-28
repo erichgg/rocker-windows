@@ -1,0 +1,46 @@
+// The panel over the icon.
+
+import "../../app/brand/font/Barlow-Regular.ttf";
+import "../../app/brand/font/Barlow-SemiBold.ttf";
+import { T } from "../../app/ui/parts.slint";
+import { Mic, MicPanel, MicLine, MicSwitch, MicRow } from "mic.slint";
+
+export { T, Mic, MicLine, MicSwitch }
+
+export component PanelWindow inherits Window {
+    title: "Rocker microphone";
+    no-frame: true;
+    always-on-top: true;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+    in property <length> room <=> panel.room;
+    out property <length> tall: panel.tall;
+    out property <length> wide: panel.wide;
+    callback resized();
+    callback start();
+    start => { keys.focus(); }
+    preferred-width: panel.wide;
+    preferred-height: panel.tall;
+    changed tall => { root.resized(); }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                if (Mic.more) { Mic.more = false; } else { Mic.close(); }
+                return accept;
+            }
+            reject
+        }
+        panel := MicPanel { x: 0; y: 0; }
+    }
+}
+
+// Only for pictures: the row on its own, as Desk Control's panel would show it.
+export component RowWindow inherits Window {
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+    width: T.rem * 370 / 14;
+    height: T.rem * 48 / 14;
+    MicRow { x: T.rem; width: parent.width - 2 * T.rem; }
+}

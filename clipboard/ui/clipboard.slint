@@ -1,0 +1,495 @@
+// What he's copied: tools.html, the clipboard. The frame, the box, the list, and the buttons are the search window's own.
+
+import { T, I, Txt, Soft, Bold, Icon, Shapes, Field, Go, Slot, KeyBtn, Buttons, Box, Rounded, Trouble } from "../../search/ui/frame.slint";
+import { Btn, Seg } from "../../app/ui/parts.slint";
+
+export { T }
+
+export struct Row {
+    // The first line of it, or what it is.
+    name: string,
+    // The app it came from, for a screen reader.
+    from: string,
+    when: string,
+    // "text", "link", "colour", "file", "folder", or "picture"
+    kind: string,
+    colour: color,
+    pinned: bool,
+}
+
+// Lucide icons (ISC licence), the ones in the mockup.
+global Marks {
+    out property <string> pin: "M12 17v5M9 10.76a2 2 0 0 1 -1.11 1.79l-1.78 0.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1 -1v-0.76a2 2 0 0 0 -1.11 -1.79l-1.78 -0.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1 -1 2 2 0 0 0 0 -4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z";
+    out property <string> text: "M6 22a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2h8a2.4 2.4 0 0 1 1.704 0.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1 -2 2zM14 2v5a1 1 0 0 0 1 1h5M10 9H8M16 13H8M16 17H8";
+    out property <string> link: "M10 13a5 5 0 0 0 7.54 0.54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71M14 11a5 5 0 0 0 -7.54 -0.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71";
+    out property <string> picture: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM11 9a2 2 0 1 1 -4 0a2 2 0 1 1 4 0M21 15l-3.086 -3.086a2 2 0 0 0 -2.828 0L6 21";
+    pure public function shape(kind: string) -> string {
+        return kind == "link" ? root.link : kind == "picture" ? root.picture : kind == "folder" ? Shapes.folder : kind == "file" ? Shapes.file : root.text;
+    }
+}
+
+component Line inherits Slot {
+    in property <Row> item;
+    callback run();
+    label: root.item.name + (root.item.from != "" ? ", from " + root.item.from : "") + ", " + root.item.when + (root.item.pinned ? ", pinned" : "");
+    opened => { root.run(); }
+    if root.item.kind != "colour": Icon {
+        x: T.rem * 0.6;
+        size: T.rem * 1.15;
+        shape: Marks.shape(root.item.kind);
+        colour: T.soft;
+    }
+    if root.item.kind == "colour": Rectangle {
+        x: T.rem * 0.6;
+        width: T.rem * 0.95;
+        height: self.width;
+        border-radius: T.rem * 0.25;
+        background: root.item.colour;
+        // Black would vanish into the list.
+        border-width: 1px;
+        border-color: T.ink.with-alpha(0.22);
+    }
+    Txt {
+        accessible-role: none;
+        x: T.rem * 2.55;
+        width: end.x - self.x - T.rem * (root.item.pinned ? 2.65 : 0.75);
+        height: 100%;
+        text: root.item.name;
+    }
+    if root.item.pinned: Icon {
+        x: end.x - self.width - T.rem * 0.75;
+        size: T.rem * 1.15;
+        shape: Marks.pin;
+        colour: T.soft;
+    }
+    end := Rectangle {
+        x: parent.width - self.width - T.rem * 0.6;
+        width: root.on ? go.width : when.preferred-width;
+        when := Soft {
+            accessible-role: none;
+            width: 100%;
+            height: 100%;
+            visible: !root.on;
+            text: root.item.when;
+        }
+        go := Go {
+            x: 0;
+            visible: root.on;
+            text: "Paste";
+            clicked => { root.run(); }
+        }
+    }
+}
+
+component Say inherits Text {
+    color: T.soft;
+    font-size: T.rem;
+    wrap: word-wrap;
+}
+
+component Title inherits Bold {
+    font-size: T.rem * 1.15;
+    height: T.rem * 1.5;
+    accessible-role: AccessibleRole.text;
+}
+
+// Where the keyboard is, the way the main window shows it.
+component Ring inherits Rectangle {
+    Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: T.rem * 0.5 + 4px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+}
+
+// Underlined words that can be pressed.
+component Link inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: words.preferred-width;
+    height: T.rem * 1.5;
+    forward-focus: keys;
+    keys := FocusScope {
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-action-default => { root.clicked(); }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    words := Txt { x: 0; text: root.text; accessible-role: none; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if keys.has-focus: Ring { }
+    Rectangle { x: 0; y: parent.height - T.rem * 0.15; width: 100%; height: 1px; background: T.ink; }
+}
+
+// Its buttons change to a question the first time, and only a second press does it.
+component Settings inherits Rectangle {
+    // Side by side when there isn't the height for one over the other.
+    in property <bool> flat;
+    in property <int> keep;
+    in property <int> all;
+    in property <int> loose;
+    callback kept(int);
+    callback done();
+    in property <bool> on;
+    in property <bool> retry-off;
+    callback turn(bool);
+    callback clear-loose();
+    callback clear-all();
+    in-out property <int> asking; // 1 for all but pinned, 2 for all
+    public function start() { days.focus(); }
+
+    property <length> half: root.flat ? (root.width - T.rem * 3.6) / 2 : root.width - T.rem * 2.4;
+    property <length> left: T.rem * 1.2;
+
+    days := FocusScope {
+        x: root.left;
+        y: T.rem;
+        width: root.half;
+        height: T.rem * 5.9 + pinned.preferred-height;
+        accessible-role: groupbox;
+        accessible-label: "How long to keep things";
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow && root.keep != 1) { root.kept(root.keep == 30 ? 7 : 1); return accept; }
+            if (e.text == Key.RightArrow && root.keep != 30) { root.kept(root.keep == 1 ? 7 : 30); return accept; }
+            reject
+        }
+        Title { x: 0; y: 0; width: 100%; text: "How long to keep things"; }
+        Seg {
+            x: 0;
+            y: T.rem * 2.1;
+            width: 100%;
+            options: ["1 day", "7 days", "30 days"];
+            chosen: root.keep == 1 ? 0 : root.keep == 7 ? 1 : 2;
+            picked(i) => { root.kept(i == 0 ? 1 : i == 1 ? 7 : 30); }
+            if days.has-focus: Ring { }
+        }
+        pinned := Say {
+            x: 0;
+            y: T.rem * 5;
+            width: 100%;
+            text: "Pinned things stay until you unpin them.";
+        }
+    }
+    skips := Title {
+        x: root.flat ? root.left + root.half + T.rem * 1.2 : root.left;
+        y: root.flat ? T.rem : T.rem * 6.85 + pinned.preferred-height;
+        width: root.half;
+        text: "What it skips";
+    }
+    Say {
+        x: skips.x;
+        y: skips.y + T.rem * 1.85;
+        width: root.half;
+        text: "Rocker skips marked copies, known password apps, and text that looks like a key. Private windows and browser extensions can leave passwords unmarked. Rocker can keep those.";
+    }
+    property <length> gap: T.rem * 0.5;
+    property <length> last: root.height - T.rem * 3.25;
+    done := Btn { x: root.left; y: root.flat ? root.last : root.last - self.height - root.gap; text: "Done"; clicked => { root.done(); } }
+    off := Btn {
+        x: done.x + done.width + root.gap;
+        y: done.y;
+        text: root.retry-off ? "Retry off" : root.on ? "Turn off" : "Turn on";
+        clicked => { root.turn(!root.on && !root.retry-off); }
+    }
+    loose := Btn {
+        x: root.flat ? off.x + off.width + root.gap : root.left;
+        y: root.last;
+        text: root.asking == 1 ? "Clear " + root.loose + "?" : "Clear all but pinned";
+        go: root.asking == 1;
+        enabled: root.loose > 0;
+        clicked => { if (root.asking == 1) { root.asking = 0; root.clear-loose(); } else { root.asking = 1; } }
+    }
+    Btn {
+        x: loose.x + loose.width + root.gap;
+        y: root.last;
+        text: root.asking == 2 ? "Clear all " + root.all + "?" : "Clear everything";
+        go: root.asking == 2;
+        clicked => { if (root.asking == 2) { root.asking = 0; root.clear-all(); } else { root.asking = 2; } }
+    }
+}
+
+export component ClipWindow inherits Window {
+    title: "Rocker clipboard";
+    no-frame: true;
+    always-on-top: true;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+
+    in-out property <string> typed <=> field.text;
+    in property <[Row]> rows;
+    // Which row of the whole list is at the top, which is chosen, and how many there are.
+    in property <int> from;
+    in property <int> chosen;
+    in property <int> count;
+    in property <string> found;
+    in property <string> note;
+    in property <string> trouble;
+    in property <string> foot;
+    in property <bool> on: true;
+    in property <bool> retry-off;
+    in property <bool> manage;
+
+    // Beside the list.
+    in property <bool> any;
+    in property <string> text;
+    in property <bool> is-colour;
+    in property <color> colour;
+    in property <image> picture;
+    // As wide as it really is, in this window's own measure.
+    in property <length> picture-wide;
+    in property <string> about;
+    in property <bool> pinned;
+
+    in-out property <bool> settings;
+    in property <int> keep: 7;
+    in property <int> all;
+    in property <int> loose;
+
+    callback edited();
+    callback move(int, bool);
+    callback pick(int);
+    // "paste", "pin", or "forget"
+    callback do(string);
+    callback escape();
+    callback turn(bool);
+    callback keep-for(int);
+    callback clear(bool);
+    out property <length> trouble-tall: trouble.tall;
+
+    public function start() { field.start(); }
+    function show-settings() {
+        root.settings = true;
+        pane.asking = 0;
+        pane.start();
+    }
+    function hide-settings() {
+        root.settings = false;
+        field.start();
+    }
+
+    property <length> list-wide: root.width * 1.35 / 2.35;
+    property <length> foot-tall: T.rem * 2.7;
+    property <length> body-tall: root.height - field.height - root.foot-tall - trouble.tall;
+    property <bool> flat: root.body-tall < T.rem * 22;
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // These come here before the box gets them.
+        capture-key-pressed(e) => {
+            if (e.text == Key.Escape && root.settings) { root.hide-settings(); return accept; }
+            if (root.settings) { return reject; }
+            if (e.modifiers.control && e.text == "p") { root.do("pin"); return accept; }
+            if (e.text == Key.Delete && (root.typed == "" || e.modifiers.shift)) { root.do("forget"); return accept; }
+            if (e.text == Key.Tab) { change.focus(); return accept; }
+            reject
+        }
+        key-pressed(e) => {
+            // Escape and the arrows still work while the keyboard is on "Change".
+            if (e.text == Key.Escape) { root.escape(); return accept; }
+            if (e.text == Key.DownArrow || e.text == Key.UpArrow) {
+                field.start();
+                root.move(e.text == Key.DownArrow ? 1 : -1, false);
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            accessible-role: list;
+            accessible-label: "What you've copied";
+            // The keyboard is in the box, but what a screen reader should say is the chosen row.
+            accessible-delegate-focus: root.chosen;
+            field := Field {
+                y: 0;
+                hint: "Search what you've copied";
+                status: root.found;
+                edited => { root.settings = false; root.edited(); }
+                moved(by, page) => { root.settings = false; root.move(by, page); }
+                pressed(what) => { if (what == "run") { root.do("paste"); } }
+                escaped => { root.escape(); }
+            }
+            Rectangle {
+                x: 0;
+                y: field.height;
+                width: root.list-wide;
+                height: root.body-tall;
+                clip: true;
+                TouchArea {
+                    scroll-event(e) => {
+                        if (e.delta-y != 0) { root.move(e.delta-y > 0 ? -1 : 1, false); }
+                        accept
+                    }
+                }
+                for row[i] in root.rows: Line {
+                    x: T.rem * 0.7;
+                    y: T.rem * 0.7 + i * T.rem * 2.6;
+                    width: parent.width - T.rem * 1.4;
+                    item: row;
+                    on: root.from + i == root.chosen;
+                    number: root.from + i;
+                    count: root.count;
+                    picked => { root.settings = false; root.pick(root.from + i); }
+                    run => { root.do("paste"); }
+                }
+                if root.note != "": Say {
+                    x: T.rem * 1.3;
+                    y: T.rem * 1.3;
+                    width: parent.width - T.rem * 2.6;
+                    height: parent.height - T.rem * 2;
+                    overflow: elide;
+                    text: root.note;
+                    accessible-role: AccessibleRole.text;
+                    accessible-live-region: polite;
+                }
+            }
+        }
+        Rectangle {
+            x: root.list-wide;
+            y: field.height;
+            width: 1px;
+            height: root.body-tall;
+            background: T.line;
+        }
+        if root.any && !root.settings: aside := Rectangle {
+            x: root.list-wide + 1px + T.rem * 1.2;
+            y: field.height + T.rem;
+            width: root.width - self.x - T.rem * 1.2;
+            height: root.body-tall - T.rem * 2.1;
+            property <length> room: self.height - about.height - buttons.tall - T.rem * 1.4;
+            // On the smallest screen, saying what went wrong leaves no room for it. The row still says what it is.
+            property <length> tall: self.room < T.rem * 2.5 ? 0px
+                : root.is-colour ? min(self.room, T.rem * 6)
+                : root.picture.width > 0 ? min(self.room, min(self.width, root.picture-wide) * root.picture.height / root.picture.width)
+                : root.text == "" ? 0px
+                : words.preferred-height + T.rem * 1.4 <= self.room ? words.preferred-height + T.rem * 1.4
+                // Whole lines only, so none is cut through the middle.
+                : max(1, floor((self.room - T.rem * 1.4) / one.preferred-height + 0.02)) * one.preferred-height + T.rem * 1.4;
+            one := Text { visible: false; accessible-role: none; font-size: T.rem; text: "Ag"; }
+            if root.is-colour && aside.tall > 0: Rectangle {
+                x: 0;
+                y: 0;
+                height: parent.tall;
+                border-radius: T.rem * 0.5;
+                background: root.colour;
+                border-width: 1px;
+                border-color: T.ink.with-alpha(0.22);
+            }
+            if root.picture.width > 0 && aside.tall >= T.rem * 3: Rounded {
+                x: 0;
+                y: 0;
+                width: parent.tall * root.picture.width / root.picture.height;
+                height: parent.tall;
+                source: root.picture;
+            }
+            // Round corners would turn an icon into a dot.
+            if root.picture.width > 0 && aside.tall > 0 && aside.tall < T.rem * 3: Image {
+                x: 0;
+                y: 0;
+                width: parent.tall * root.picture.width / root.picture.height;
+                height: parent.tall;
+                source: root.picture;
+            }
+            Box {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: parent.tall;
+                visible: parent.tall > 0 && !root.is-colour && root.picture.width == 0 && root.text != "";
+                more: words.preferred-height + T.rem * 1.4 > self.height + 1px;
+                Rectangle {
+                    x: T.rem * 0.85;
+                    y: T.rem * 0.7;
+                    width: parent.width - T.rem * 1.7;
+                    height: parent.height - T.rem * 1.4;
+                    clip: true;
+                    words := Text {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        color: T.ink;
+                        font-size: T.rem;
+                        wrap: word-wrap;
+                        text: root.text;
+                    }
+                }
+            }
+            about := Say {
+                x: 0;
+                y: parent.tall + (parent.tall > 0 ? T.rem * 0.7 : 0px);
+                width: 100%;
+                // The text above it matters more when there's only room for three lines of anything.
+                max-lines: root.body-tall < T.rem * 14 ? 1 : 2;
+                overflow: elide;
+                height: self.preferred-height;
+                text: root.about;
+            }
+            buttons := Buttons {
+                y: parent.height - self.height;
+                width: 100%;
+                first: root.pinned ? "Unpin" : "Pin";
+                first-keys: "Ctrl P";
+                second: "Forget";
+                // With both shortcuts on the smallest screen, the buttons would take the preview's room.
+                second-keys: root.typed == "" ? "Del" : root.body-tall < T.rem * 14 ? "" : "Shift Del";
+                first-clicked => { root.do("pin"); }
+                second-clicked => { root.do("forget"); }
+            }
+        }
+        pane := Settings {
+            x: root.flat ? 0 : root.list-wide + 1px;
+            y: root.flat ? 0 : field.height;
+            width: root.width - self.x;
+            height: root.body-tall + (root.flat ? field.height : 0px);
+            visible: root.settings;
+            background: T.panel;
+            flat: root.flat;
+            keep: root.keep;
+            all: root.all;
+            loose: root.loose;
+            kept(days) => { root.keep-for(days); }
+            done => { root.hide-settings(); }
+            on: root.on;
+            retry-off: root.retry-off;
+            turn(value) => { root.hide-settings(); root.turn(value); }
+            clear-loose => { root.clear(false); }
+            clear-all => { root.clear(true); }
+        }
+        trouble := Trouble {
+            y: parent.height - root.foot-tall - self.height;
+            text: root.trouble;
+        }
+        Rectangle {
+            y: parent.height - root.foot-tall;
+            height: root.foot-tall;
+            Rectangle { y: 0; height: 1px; background: T.line; }
+            Icon {
+                x: T.rem * 1.2;
+                size: T.rem;
+                shape: I.lock;
+                colour: T.soft;
+            }
+            Soft {
+                x: T.rem * 2.8;
+                width: parent.width - self.x - change.width - T.rem * 2.2;
+                height: 100%;
+                text: root.foot;
+                accessible-role: AccessibleRole.text;
+            }
+            change := Link {
+                x: parent.width - self.width - T.rem * 1.2;
+                y: (parent.height - self.height) / 2;
+                text: root.manage ? "Change" : "Turn on";
+                clicked => { if (root.manage) { root.show-settings(); } else { root.turn(true); field.start(); } }
+            }
+        }
+    }
+}

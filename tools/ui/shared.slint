@@ -1,0 +1,104 @@
+// The pieces the Disk and Apps tabs share. They follow the ones on This PC, which that page keeps to itself.
+
+import { T, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn, Input } from "../../app/ui/parts.slint";
+
+export global ToolIcons {
+    // Lucide icons (ISC licence).
+    out property <string> folder: "M6 14l1.5 -2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1 -1.95 1.5H4a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2h3.9a2 2 0 0 1 1.69 0.9l0.81 1.2a2 2 0 0 0 1.67 0.9H18a2 2 0 0 1 2 2v2";
+}
+
+// "1 to 8 of 21", with a button each way. Nothing when it all fits.
+export component Pager inherits HorizontalLayout {
+    in property <int> from;
+    in property <int> fit;
+    in property <int> all;
+    callback moved(int);
+    spacing: T.rem * 0.3;
+    alignment: end;
+    if root.all > root.fit: Soft { text: (root.from + 1) + " to " + min(root.all, root.from + root.fit) + " of " + root.all; }
+    if root.all > root.fit: Rectangle { width: T.rem * 0.1; }
+    if root.all > root.fit: Btn { icon: I.before; label: "Back"; enabled: root.from > 0; clicked => { root.moved(max(0, root.from - root.fit)); } }
+    if root.all > root.fit: Btn { icon: I.after; label: "Next"; enabled: root.from + root.fit < root.all; clicked => { root.moved(min(root.all - root.fit, root.from + root.fit)); } }
+}
+
+// A tab in the dark strip, with a quieter figure after its name.
+export component StripTab inherits Press {
+    in property <string> name;
+    in property <string> value;
+    height: T.rem * 2.55;
+    width: words.preferred-width + more.preferred-width + T.rem * 2.2;
+    label: root.name + " " + root.value;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    Rectangle {
+        border-top-left-radius: T.rem * 0.6;
+        border-top-right-radius: T.rem * 0.6;
+        background: root.on ? T.panel : root.hover ? T.ctl : transparent;
+    }
+    words := Txt { x: T.rem * 0.85; text: root.name; color: root.on || root.hover ? T.ink : T.soft; font-weight: root.on ? 600 : 400; }
+    more := Soft { x: words.x + words.width + T.rem * 0.5; text: root.value; }
+}
+
+export component Find inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text <=> looking.text;
+    // Goes up when something else wants the box to have the keyboard, such as Ctrl+F.
+    in property <int> asked;
+    callback changed-to(string);
+    width: T.rem * 11.4;
+    height: T.rem * 2.15;
+    looking := Input {
+        height: 100%;
+        border-radius: T.rem * 0.5;
+        pad: T.rem * 2;
+        label: root.hint;
+        hint: root.hint;
+    }
+    property <string> typed: looking.text;
+    changed typed => { root.changed-to(root.typed); }
+    changed asked => { looking.start(); }
+    Icon { x: T.rem * 0.6; shape: I.search; colour: T.soft; }
+    if looking.text != "": Press {
+        x: parent.width - self.width - T.rem * 0.2;
+        width: T.rem * 1.75;
+        height: self.width;
+        label: "Clear";
+        clicked => { looking.text = ""; }
+        Icon { shape: I.close; colour: T.soft; size: T.rem; }
+    }
+}
+
+// The outline and hover of one line in a list.
+export component Line inherits Press {
+    corner: T.rem * 0.4;
+    accessible-role: list-item;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    background: self.hover ? T.row-hover : transparent;
+    border-width: root.on ? 2px : 0px;
+    border-color: T.ink;
+}
+
+// The name at the top of the details, with something quieter after it.
+export component Title inherits Rectangle {
+    in property <string> text;
+    in property <string> more;
+    in property <length> before: 0px;
+    out property <bool> cut: name.preferred-width > name.width + 1px || rest.preferred-width > rest.width + 1px;
+    height: T.rem * 2.15;
+    name := Head {
+        x: root.before;
+        height: 100%;
+        width: min(self.preferred-width, root.width - self.x - (root.more == "" ? 0px : min(rest.preferred-width, root.width * 0.45) + T.rem * 0.5));
+        text: root.text;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.text;
+    }
+    rest := Soft {
+        x: name.x + name.width + T.rem * 0.5;
+        height: 100%;
+        width: min(self.preferred-width, root.width - self.x);
+        text: root.more;
+    }
+}

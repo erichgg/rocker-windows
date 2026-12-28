@@ -1,0 +1,83 @@
+[package]
+name = "desk-tools"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Volume, disk space, and installed apps for Desk Control. Reads what Windows already keeps, and sends nothing."
+publish = false
+
+[lib]
+name = "desk_tools"
+
+[workspace]
+members = []
+
+# Microsoft's own bindings (MIT or Apache-2.0). ../app uses this version already, so it adds no new crate.
+[dependencies]
+# The part of the same crate that lets Windows call back into ours. Its own macro asks for it by name.
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_Compression",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# The tests make windows on a desktop that's never shown.
+[dev-dependencies.windows]
+version = "0.62"
+features = ["Win32_System_StationsAndDesktops"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# Without this a debug build of the window toolkit takes 8 GB.
+[profile.dev]
+debug = 0
+
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# The build that's given out has no test switch. See `released` in ../app/Cargo.toml.
+[features]
+released = []
+
+[lints.clippy]
+# Every unsafe block says above it, after "SAFETY:", why it can't go wrong. cargo clippy names each one that doesn't.
+# It's a warning until every block has its reason, and then it becomes "deny".
+undocumented_unsafe_blocks = "warn"

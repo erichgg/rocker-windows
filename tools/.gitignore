@@ -1,0 +1,4 @@
+target/
+__pycache__/
+# Pictures of this PC's own figures stay out of the repository.
+/shots/

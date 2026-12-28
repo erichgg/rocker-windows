@@ -1,0 +1,20 @@
+[package]
+name = "rocker-theme"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The colours, icons, and text size every Rocker window shares, all from a background and an accent."
+publish = false
+
+[features]
+released = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Draws the icons. The window toolkit already has it.
+zeno = "0.3"
+png = "0.18"
+
+[dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"]

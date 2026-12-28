@@ -1,0 +1,382 @@
+// Volume, for the panel over the tray icon: everything, and each app that's making sound. After the approved
+// design/tools/tools.html?s=sound. The Rust side only fills and reads the global below.
+
+import { T, I, Tip, Txt, Bold, Soft, Icon, Press, Btn, Slider } from "../../app/ui/parts.slint";
+
+export struct VolumeRow {
+    // Empty for everything.
+    key: string,
+    name: string,
+    // Beside the name: muted, or why it didn't move.
+    note: string,
+    icon: image,
+    has-icon: bool,
+    volume: float, // 0 to 1
+    muted: bool,
+    // Where it plays, in a word or two.
+    place: string,
+    can-move: bool,
+}
+
+export global Volume {
+    in property <VolumeRow> everything: { name: "Everything" };
+    // False until the first look at what's playing, so "No app" is never said too early.
+    in property <bool> ready;
+    // Something is plugged in to play on.
+    in property <bool> has-output: true;
+    in property <[VolumeRow]> apps;
+    in-out property <int> from;
+    // What didn't work, in plain words.
+    in property <string> wrong;
+
+    callback held(string);
+    callback moved(string, float);
+    callback let-go();
+    callback mute(string);
+
+    // The list of outputs, when it's open: for which app, and which one is ticked.
+    in property <bool> choosing;
+    in property <string> choosing-for;
+    in property <[string]> choices;
+    in property <int> chosen: -1;
+    // Where the button that opened it is.
+    in-out property <Point> at;
+    in-out property <length> tall;
+    // It was opened with the keyboard, so the button gets the keyboard back.
+    in-out property <bool> by-keys;
+    callback choose(string);
+    callback picked(int);
+    callback close();
+
+    // How full the memory is, "20.8 of 31.7 GB", and what C: has left, "551 GB free".
+    in property <string> memory;
+    in property <string> free;
+
+    // The panel's size, worked out here because the window needs it before the panel is there. `room` is the most height
+    // the screen has. Every measure is a part of 14, the text size in the approved picture.
+    in property <length> room: 100000px;
+    out property <length> above: T.rem * (10 + 52) / 14;
+    out property <length> each: T.rem * 52 / 14;
+    out property <length> line: T.rem * 26 / 14;
+    // What every panel has under it: a gap, four tools with a little room round them, and the bar along the bottom.
+    property <length> below: T.rem * (9 + 4 * 34 + 2 * 6 + 46) / 14;
+    property <length> say: self.wrong == "" ? 0px : self.line;
+    out property <bool> pages: self.above + self.apps.length * self.each + self.say > self.room - self.below;
+    out property <int> fit: self.pages ? max(1, floor((self.room - self.below - self.above - self.say - T.rem * 2.5) / self.each)) : self.apps.length;
+    out property <length> section-tall: self.above + (self.apps.length == 0 ? self.line : self.fit * self.each) + (self.pages ? T.rem * 2.5 : 0px) + self.say;
+    out property <length> panel-wide: T.rem * 370 / 14;
+    out property <length> panel-tall: self.section-tall + self.below;
+    // The same with one app showing, and Back and Next when there are more. It can't get smaller than this.
+    out property <length> least: self.above + (self.apps.length == 0 ? self.line : self.each) + (self.apps.length > 1 ? T.rem * 2.5 : 0px) + self.say + self.below;
+}
+
+export global VolumeIcons {
+    // Lucide icons (ISC licence), like the ones in parts.slint.
+    out property <string> loud: "M11 4.702a0.705 0.705 0 0 0 -1.203 -0.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0 -1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 0.997 0.413l3.383 3.384A0.705 0.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0 -12.728";
+    out property <string> muted: "M11 4.702a0.705 0.705 0 0 0 -1.203 -0.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0 -1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 0.997 0.413l3.383 3.384A0.705 0.705 0 0 0 11 19.298zM22 9l-6 6M16 9l6 6";
+    out property <string> open: "M6 9l6 6 6 -6";
+}
+
+component Place inherits Rectangle {
+    in property <VolumeRow> one;
+    property <bool> mine: Volume.choosing && Volume.choosing-for == root.one.key;
+    property <bool> was;
+    width: words.width + T.rem * 20 / 14;
+    height: T.rem * 1.3;
+    accessible-role: button;
+    accessible-label: "Where " + root.one.name + " plays, " + root.one.place;
+    accessible-expandable: true;
+    accessible-expanded: root.mine;
+    accessible-action-default => { root.press(true); }
+    function press(keys: bool) {
+        Volume.at = root.absolute-position;
+        Volume.tall = root.height;
+        Volume.by-keys = keys;
+        Volume.choose(root.one.key);
+    }
+    changed mine => {
+        if (root.was && !root.mine && Volume.by-keys) { focus.focus(); }
+        root.was = root.mine;
+    }
+    words := Txt {
+        x: 0;
+        width: min(self.preferred-width, T.rem * 9);
+        text: root.one.place;
+        color: touch.has-hover || root.mine ? T.ink : T.soft;
+    }
+    Icon { x: parent.width - self.width; size: T.rem * 15 / 14; colour: words.color; shape: VolumeIcons.open; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { Tip.clicks += 1; root.press(false); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " " || e.text == Key.DownArrow) { root.press(true); return accept; }
+            reject
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: -4px;
+        y: -2px;
+        width: parent.width + 8px;
+        height: parent.height + 4px;
+        border-radius: T.rem * 0.4;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+}
+
+component Row inherits Rectangle {
+    in property <VolumeRow> one;
+    in property <bool> enabled: true;
+    property <length> left: T.rem * 38 / 14;
+    height: T.rem * 48 / 14;
+    Press {
+        // So the middle of the picture is in the middle of the panel's column of icons.
+        x: T.rem * -2 / 14;
+        width: T.rem * 2;
+        height: T.rem * 34 / 14;
+        corner: T.rem * 6 / 14;
+        enabled: root.enabled;
+        label: (root.one.muted ? "Unmute " : "Mute ") + (root.one.key == "" ? "everything" : root.one.name);
+        tip: root.one.muted ? "Unmute" : "Mute";
+        background: self.hover ? T.ctl : transparent;
+        clicked => { Volume.mute(root.one.key); }
+        if root.one.key == "": Icon { size: T.rem * 20 / 14; shape: root.one.muted ? VolumeIcons.muted : VolumeIcons.loud; }
+        if root.one.key != "" && root.one.has-icon: Image {
+            width: T.rem * 20 / 14;
+            height: self.width;
+            source: root.one.icon;
+            opacity: root.one.muted ? 0.4 : 1;
+        }
+        if root.one.key != "" && !root.one.has-icon: Rectangle {
+            width: T.rem * 20 / 14;
+            height: self.width;
+            border-radius: T.rem * 0.3;
+            background: T.ctl-hover;
+            opacity: root.one.muted ? 0.4 : 1;
+            Icon { size: T.rem; colour: T.soft; shape: I.app; }
+        }
+    }
+    name := Bold {
+        x: root.left;
+        y: T.rem * 4 / 14;
+        height: T.rem * 1.3;
+        width: min(self.preferred-width, (place.visible ? place.x : root.width) - root.left - T.rem * 0.6 - (root.one.note == "" ? 0px : min(note.preferred-width, T.rem * 11) + T.rem * 0.3));
+        text: root.one.name;
+    }
+    note := Soft {
+        x: name.x + name.width + T.rem * 0.3;
+        y: name.y;
+        height: name.height;
+        width: min(self.preferred-width, T.rem * 11);
+        text: root.one.note;
+    }
+    place := Place {
+        visible: root.one.can-move;
+        x: parent.width - self.width;
+        y: name.y;
+        one: root.one;
+    }
+    if !root.one.can-move && root.one.place != "" && root.one.note == "": Soft {
+        x: parent.width - self.width;
+        y: name.y;
+        height: name.height;
+        width: min(self.preferred-width, T.rem * 9);
+        text: root.one.place;
+    }
+    if root.enabled: Slider {
+        x: root.left;
+        y: T.rem * 22 / 14;
+        width: root.width - root.left - T.rem * 2.7;
+        height: T.rem * 22 / 14;
+        label: root.one.name + " volume";
+        value: root.one.volume;
+        value-text: round(root.one.volume * 100);
+        held => { Volume.held(root.one.key); }
+        moved(v) => { Volume.moved(root.one.key, v); }
+        let-go => { Volume.let-go(); }
+    }
+    if root.enabled: Txt {
+        x: parent.width - self.width;
+        y: T.rem * 22 / 14;
+        width: T.rem * 2.2;
+        height: T.rem * 22 / 14;
+        horizontal-alignment: right;
+        text: round(root.one.volume * 100);
+    }
+}
+
+// Goes at the top of the panel, across all of it, and shows as many apps as fit.
+export component VolumeSection inherits Rectangle {
+    property <length> edge: T.rem;
+    // Where every word in the panel starts.
+    property <length> words: T.rem * 52 / 14;
+    property <length> above: Volume.above;
+    property <length> each: Volume.each;
+    property <length> line: Volume.line;
+    property <int> all: Volume.apps.length;
+    property <bool> pages: Volume.pages;
+    property <int> fit: Volume.fit;
+    property <int> shown: min(root.fit, root.all - Volume.from);
+    changed fit => { Volume.from = clamp(Volume.from, 0, max(0, root.all - root.fit)); }
+    changed all => { Volume.from = clamp(Volume.from, 0, max(0, root.all - root.fit)); }
+    height: Volume.section-tall;
+
+    TouchArea {
+        enabled: root.pages;
+        scroll-event(e) => {
+            Volume.from = clamp(Volume.from + (e.delta-y < 0 ? 1 : e.delta-y > 0 ? -1 : 0), 0, max(0, root.all - root.fit));
+            accept
+        }
+    }
+    Row {
+        x: root.edge;
+        y: T.rem * 10 / 14;
+        width: root.width - 2 * root.edge;
+        one: Volume.everything;
+        enabled: Volume.has-output;
+    }
+    for i in max(0, root.shown): Row {
+        x: root.edge;
+        y: root.above + i * root.each;
+        width: root.width - 2 * root.edge;
+        one: Volume.apps[Volume.from + i];
+    }
+    if Volume.ready && root.all == 0: Soft {
+        x: root.words;
+        y: root.above;
+        width: root.width - root.words - root.edge;
+        height: root.line;
+        text: "No app is making sound.";
+    }
+    if root.pages: HorizontalLayout {
+        x: root.words;
+        y: root.above + root.fit * root.each + T.rem * 0.2;
+        width: root.width - root.words - root.edge;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.3;
+        Soft { text: (Volume.from + 1) + " to " + min(root.all, Volume.from + root.fit) + " of " + root.all; horizontal-stretch: 1; }
+        Btn { icon: I.before; label: "Back"; enabled: Volume.from > 0; clicked => { Volume.from = max(0, Volume.from - root.fit); } }
+        Btn { icon: I.after; label: "Next"; enabled: Volume.from + root.fit < root.all; clicked => { Volume.from = min(root.all - root.fit, Volume.from + root.fit); } }
+    }
+    if Volume.wrong != "": Txt {
+        x: root.words;
+        y: root.height - root.line;
+        width: root.width - root.words - root.edge;
+        height: root.line;
+        text: Volume.wrong;
+        color: T.bad;
+        accessible-role: AccessibleRole.text;
+        accessible-label: Volume.wrong;
+        accessible-live-region: polite;
+    }
+}
+
+// The list of outputs. Goes last in the panel and covers all of it, so a click anywhere else closes the list.
+export component VolumeMenu inherits Rectangle {
+    if Volume.choosing: TouchArea { clicked => { Volume.by-keys = false; Volume.close(); } }
+    if Volume.choosing: box := Rectangle {
+        property <length> each: T.rem * 34 / 14;
+        property <length> pad: T.rem * 4 / 14;
+        property <int> all: Volume.choices.length;
+        // As many as the panel is tall enough for. The arrow keys and the wheel reach the rest.
+        property <int> fit: clamp(floor((root.height - 2 * self.pad - 4px) / self.each), 1, max(1, self.all));
+        property <int> on: max(0, Volume.chosen);
+        property <int> from: clamp(self.on - self.fit + 1, 0, max(0, self.all - self.fit));
+        width: clamp(lines.preferred-width, T.rem * 250 / 14, root.width - 2 * T.rem);
+        height: self.fit * self.each + 2 * self.pad;
+        x: root.width - T.rem - self.width;
+        y: clamp(Volume.at.y + Volume.tall + T.rem * 6 / 14, 2px, root.height - self.height - 2px);
+        border-radius: T.rem * 8 / 14;
+        border-width: 1px;
+        border-color: T.line;
+        background: T.ctl;
+        drop-shadow-color: #00000099;
+        drop-shadow-blur: T.rem * 2;
+        drop-shadow-offset-y: T.rem * 0.8;
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Where to play";
+        function go(n: int) {
+            self.on = clamp(n, 0, self.all - 1);
+            self.from = clamp(self.from, max(0, self.on - self.fit + 1), self.on);
+        }
+        init => { keys.focus(); }
+        keys := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.UpArrow) { box.go(box.on - 1); return accept; }
+                if (e.text == Key.DownArrow) { box.go(box.on + 1); return accept; }
+                if (e.text == Key.Home) { box.go(0); return accept; }
+                if (e.text == Key.End) { box.go(box.all - 1); return accept; }
+                if (e.text == Key.Return || e.text == " ") { Volume.by-keys = true; Volume.picked(box.on); return accept; }
+                if (e.text == Key.Escape || e.text == Key.Tab || e.text == Key.Backtab) { Volume.by-keys = true; Volume.close(); return accept; }
+                reject
+            }
+        }
+        TouchArea {
+            scroll-event(e) => {
+                box.from = clamp(box.from + (e.delta-y < 0 ? 1 : e.delta-y > 0 ? -1 : 0), 0, max(0, box.all - box.fit));
+                accept
+            }
+        }
+        lines := VerticalLayout {
+            y: box.pad;
+            height: box.fit * box.each;
+            width: 100%;
+            for i in box.fit: one := Rectangle {
+                property <int> n: box.from + i;
+                height: box.each;
+                min-width: 0px;
+                preferred-width: words.preferred-width + T.rem * 3.2;
+                background: over.has-hover || (box.on == one.n && Volume.by-keys) ? T.ctl-hover : transparent;
+                accessible-role: list-item;
+                accessible-label: Volume.choices[one.n];
+                accessible-item-selectable: true;
+                accessible-item-selected: Volume.chosen == one.n;
+                accessible-item-index: one.n;
+                accessible-action-default => { Volume.picked(one.n); }
+                if Volume.chosen == one.n: Icon { x: T.rem * 12 / 14; shape: I.check; }
+                words := Txt { x: T.rem * 38 / 14; width: min(self.preferred-width, parent.width - self.x - T.rem * 0.6); text: Volume.choices[one.n]; }
+                over := TouchArea { mouse-cursor: pointer; clicked => { Volume.by-keys = false; Volume.picked(one.n); } }
+            }
+        }
+    }
+}
+
+// One line for the memory graph's old place: how full the memory is, and what's free on C:.
+export component PcLine inherits Rectangle {
+    in property <string> memory; // "20.8 of 31.7 GB"
+    in property <string> free; // "551 GB free"
+    height: T.rem * 24 / 14;
+    Soft { x: T.rem; text: "Memory"; }
+    Txt { x: T.rem * 1.25 + mem.preferred-width; text: root.memory; }
+    mem := Text { visible: false; text: "Memory"; font-size: T.rem; }
+    amount := Txt { x: parent.width - T.rem - self.width; text: root.free; }
+    Soft { x: amount.x - self.width - T.rem * 0.25; text: "C:"; }
+}
+
+component TrayLine inherits Press {
+    in property <string> text;
+    in property <bool> ticked;
+    height: T.rem * 34 / 14;
+    corner: 0px;
+    label: root.text;
+    background: self.hover ? T.ctl : transparent;
+    if root.ticked: Icon { x: T.rem; shape: I.check; }
+    Txt { x: T.rem * 40 / 14; width: parent.width - self.x - T.rem; text: root.text; }
+}
+
+// The whole panel over the tray icon, as approved. The window is Volume.panel-wide by Volume.panel-tall.
+export component TrayTools inherits Rectangle {
+    in property <bool> lit;
+    callback open();
+    callback lights();
+    callback exit();
+    background: T.panel;
+    sound := VolumeSection { x: 0; y: 0; width: 100%; }
+    Rectangle { y: sound.height + T.rem * 9 / 14; height: 1px; background: T.line; }
+    PcLine { y: sound.height + T.rem * 17 / 14; width: 100%; memory: Volume.memory; free: Volume.free; }
+    Rectangle { y: sound.height + T.rem * 48 / 14; height: 1px; background: T.line; }
+    TrayLine { y: sound.height + T.rem * 55 / 14; width: 100%; text: "Open Rocker"; clicked => { root.open(); } }
+    TrayLine { y: sound.height + T.rem * 89 / 14; width: 100%; text: "Lights on"; ticked: root.lit; accessible-role: switch; accessible-checkable: true; accessible-checked: root.lit; clicked => { root.lights(); } }
+    TrayLine { y: sound.height + T.rem * 123 / 14; width: 100%; text: "Exit"; clicked => { root.exit(); } }
+    VolumeMenu { width: 100%; height: 100%; }
+}

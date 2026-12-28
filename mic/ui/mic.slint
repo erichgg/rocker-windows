@@ -1,0 +1,262 @@
+// The microphone panel, after the approved mockup (mic-mockup/mic.png). The Rust side only fills and reads the globals below.
+// MicRow is the one line Desk Control's own panel can show.
+
+import { T, I, Txt, Bold, Soft, Icon, Press, Slider, WideSwitch } from "../../app/ui/parts.slint";
+
+export struct MicLine {
+    name: string,
+    says: string,
+    // 0 is listening, 1 is open or getting silence, and 2 is closed.
+    dot: int,
+    // The app's own picture, when its program has one.
+    icon: image,
+    has-icon: bool,
+}
+
+// One on and off switch behind the "?".
+export struct MicSwitch {
+    id: string,
+    text: string,
+    on: bool,
+}
+
+export global Mic {
+    // Lucide's mic and mic-off shapes, drawn as in the mockup.
+    out property <string> on: "M12 3a3 3 0 0 0 -3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0 -3 -3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3";
+    out property <string> off: "M12 3a3 3 0 0 0 -3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0 -3 -3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M4 4l16 16";
+    out property <string> ask: "M9.1 9a3 3 0 0 1 5.83 1c0 2 -3 3 -3 3M12 17h0.01M22 12a10 10 0 1 1 -20 0a10 10 0 1 1 20 0";
+
+    in property <bool> muted;
+    // 0 is all well, 1 is something to look at, and 2 is muted.
+    in property <int> tone;
+    in property <string> head;
+    in property <string> sub;
+    in property <[MicLine]> lines;
+    in property <string> button;
+    in property <string> keys;
+    pure public function colour(tone: int) -> color { return tone == 0 ? T.good : tone == 1 ? T.bad : T.ink; }
+
+    in property <float> volume;
+    in property <bool> has-volume: true;
+
+    // The page behind the "?".
+    in-out property <bool> more;
+    in property <[MicSwitch]> switches;
+    // What "muted" covers on the microphones he has.
+    in property <string> covers;
+
+    callback press();
+    callback set-volume(float);
+    callback flip(string);
+    callback close();
+}
+
+component Dot inherits Rectangle {
+    in property <int> kind;
+    width: T.rem * 8 / 15;
+    height: root.kind == 2 ? T.rem * 2 / 15 : self.width;
+    border-radius: root.kind == 2 ? 0px : self.width / 2;
+    background: root.kind == 0 ? T.bad : root.kind == 2 ? T.track : transparent;
+    border-width: root.kind == 1 ? T.rem * 1.5 / 15 : 0px;
+    border-color: T.soft;
+}
+
+component Line inherits Rectangle {
+    in property <MicLine> one;
+    height: T.rem * 32 / 15;
+    accessible-role: text;
+    accessible-label: root.one.name + ", " + root.one.says;
+    Dot { x: 0; kind: root.one.dot; }
+    if root.one.has-icon: Image {
+        x: T.rem * 18 / 15;
+        width: T.rem * 18 / 15;
+        height: self.width;
+        source: root.one.icon;
+    }
+    if !root.one.has-icon: Rectangle {
+        x: T.rem * 18 / 15;
+        width: T.rem * 18 / 15;
+        height: self.width;
+        border-radius: T.rem * 0.3;
+        background: T.ctl-hover;
+        Icon { size: T.rem * 0.8; colour: T.soft; shape: I.app; }
+    }
+    Bold {
+        accessible-role: none;
+        x: T.rem * 44 / 15;
+        width: min(self.preferred-width, parent.width - self.x - says.width - T.rem * 0.8);
+        text: root.one.name;
+    }
+    says := Txt {
+        accessible-role: none;
+        x: parent.width - self.width;
+        width: self.preferred-width;
+        text: root.one.says;
+        color: root.one.dot == 0 ? T.bad : T.soft;
+    }
+}
+
+// Small print, and as tall as it needs to be.
+component Small inherits Text {
+    color: T.soft;
+    font-size: T.rem * 13.5 / 15;
+    wrap: word-wrap;
+}
+
+component Rule inherits Rectangle { height: 1px; background: T.line; }
+
+export component MicPanel inherits Rectangle {
+    // The most height the screen has for it.
+    in property <length> room: 100000px;
+    property <length> pad: T.rem * 14 / 15;
+    property <length> each: T.rem * 32 / 15;
+    property <length> foot: Mic.has-volume ? T.rem * 47 / 15 : 0px;
+    property <length> rest: T.rem * (69 + 8 + 12 + 36 + 14) / 15 + root.foot;
+    // As many whole lines as there's room for. The rest are a scroll away.
+    property <int> fits: max(1, min(Mic.lines.length, floor((root.room - root.rest) / root.each)));
+    out property <length> wide: T.rem * 336 / 15;
+    out property <length> tall: Mic.more ? min(root.room, T.rem * (2.8 + 2.9 * Mic.switches.length + 0.8 + 0.6 + 14 / 15) + 1px + sends.preferred-height + covers.preferred-height) : root.rest + max(1, root.fits) * root.each;
+    width: root.wide;
+    height: root.tall;
+    background: T.panel;
+
+    // Only for their height, because nothing out here can ask a page that isn't open.
+    sends := Small { visible: false; width: root.wide - 2 * root.pad; text: "Listening doesn't always mean sending. Discord on mute still shows as listening, and only Discord knows."; }
+    covers := Small { visible: false; width: root.wide - 2 * root.pad; text: Mic.covers; }
+
+    if !Mic.more: Rectangle {
+        Icon { x: root.pad - T.rem * 0.8 / 15; y: T.rem * 23.7 / 15; size: T.rem * 21.6 / 15; shape: Mic.muted ? Mic.off : Mic.on; colour: Mic.colour(Mic.tone); }
+        Bold {
+            x: T.rem * 46 / 15;
+            y: T.rem * 15 / 15;
+            width: parent.width - self.x - T.rem * 2.8;
+            text: Mic.head;
+            font-size: T.rem * 18 / 15;
+        }
+        Soft {
+            x: T.rem * 46 / 15;
+            y: T.rem * 37.5 / 15;
+            width: parent.width - self.x - root.pad;
+            text: Mic.sub;
+            font-size: T.rem * 13.5 / 15;
+        }
+        Press {
+            x: parent.width - self.width - T.rem * 0.5;
+            y: T.rem * 0.5;
+            width: T.rem * 1.8;
+            height: self.width;
+            label: "Settings, and what muted means";
+            background: self.hover ? T.ctl : transparent;
+            clicked => { Mic.more = true; }
+            Icon { size: T.rem * 1.05; shape: Mic.ask; colour: parent.hover ? T.ink : T.soft; }
+        }
+        Rule { y: T.rem * 68 / 15; }
+        list := Flickable {
+            x: 0;
+            y: T.rem * 77 / 15;
+            height: root.fits * root.each;
+            content-height: Mic.lines.length * root.each;
+            interactive: Mic.lines.length > root.fits;
+            for one[i] in Mic.lines: Line { x: root.pad; y: i * root.each; width: root.wide - 2 * root.pad; one: one; }
+            if Mic.lines.length == 0: Soft { x: root.pad; y: 0; height: root.each; text: "No app has used it yet"; }
+        }
+        // How far down the list is, when it doesn't all fit.
+        if Mic.lines.length > root.fits: Rectangle {
+            x: parent.width - T.rem * 0.4;
+            y: list.y - list.content-y * (list.height / list.content-height);
+            width: T.rem * 0.2;
+            height: list.height * (list.height / list.content-height);
+            border-radius: self.width / 2;
+            background: T.track;
+        }
+        go := Press {
+            x: root.pad;
+            y: list.y + max(1, root.fits) * root.each + T.rem * 12 / 15;
+            width: parent.width - 2 * root.pad;
+            height: T.rem * 36 / 15;
+            corner: T.rem * 5 / 15;
+            label: Mic.button;
+            background: Mic.muted ? (self.hover ? T.line : T.ctl-hover) : self.hover ? T.hot-hover : T.hot;
+            border-width: Mic.muted ? 0px : 1.5px;
+            border-color: T.edge;
+            clicked => { Mic.press(); }
+            Bold { x: T.rem * 12 / 15; text: Mic.button; color: Mic.muted ? T.ink : T.on-hot; }
+            Txt { x: parent.width - self.width - T.rem * 12 / 15; text: Mic.keys; color: Mic.muted ? T.ink : T.on-hot; }
+        }
+        if Mic.has-volume: Rectangle {
+            y: go.y + go.height + root.pad;
+            height: root.foot;
+            Rule { y: 0; }
+            all := Bold { x: root.pad; text: "Everything"; }
+            Slider {
+                x: all.x + all.width + T.rem * 12 / 15;
+                width: number.x - self.x - T.rem * 12 / 15;
+                label: "Volume of everything";
+                value: Mic.volume;
+                value-text: number.text;
+                moved(v) => { Mic.set-volume(v); }
+            }
+            number := Txt {
+                x: parent.width - root.pad - self.width;
+                width: T.rem * 21 / 15;
+                horizontal-alignment: right;
+                overflow: clip;
+                text: round(Mic.volume * 100);
+            }
+        }
+    }
+
+    if Mic.more: Rectangle {
+        Press {
+            x: T.rem * 0.4;
+            y: T.rem * 0.5;
+            width: T.rem * 1.8;
+            height: self.width;
+            label: "Back";
+            background: self.hover ? T.ctl : transparent;
+            clicked => { Mic.more = false; }
+            Icon { size: T.rem * 1.05; shape: I.before; }
+        }
+        Bold { x: T.rem * 2.5; y: T.rem * 0.5; height: T.rem * 1.8; text: "Microphone settings"; }
+        VerticalLayout {
+            x: root.pad;
+            y: T.rem * 2.8;
+            width: parent.width - 2 * root.pad;
+            height: self.preferred-height;
+            for one in Mic.switches: WideSwitch { text: one.text; on: one.on; clicked => { Mic.flip(one.id); } }
+            Rule { }
+            Rectangle { height: T.rem * 0.8; }
+            Small { text: sends.text; height: sends.preferred-height; }
+            Rectangle { height: T.rem * 0.6; }
+            Small { text: covers.text; height: covers.preferred-height; }
+        }
+    }
+}
+
+// The one line for Desk Control's own panel, as tall as one of the volume panel's.
+export component MicRow inherits Rectangle {
+    callback open();
+    height: T.rem * 48 / 14;
+    Press {
+        // A little wider than what's in it, which is on the panel's own two edges.
+        x: T.rem * -8 / 14;
+        width: go.x - T.rem * 0.6 - self.x;
+        height: T.rem * 34 / 14;
+        label: Mic.head + ". Open the microphone panel";
+        background: self.hover ? T.ctl : transparent;
+        clicked => { root.open(); }
+        Icon { x: T.rem * 10 / 14; size: T.rem * 20 / 14; shape: Mic.muted ? Mic.off : Mic.on; colour: Mic.colour(Mic.tone); }
+        Txt { x: T.rem * 46 / 14; width: opens.x - self.x - T.rem * 0.3; text: Mic.head; }
+        // It opens a panel of its own.
+        opens := Icon { x: parent.width - self.width - T.rem * 0.4; size: T.rem; shape: I.after; colour: T.soft; }
+    }
+    go := Press {
+        x: parent.width - self.width;
+        width: words.preferred-width + T.rem * 1.6;
+        height: T.rem * 2.15;
+        label: Mic.button;
+        background: self.hover ? T.ctl-hover : T.ctl;
+        clicked => { Mic.press(); }
+        words := Txt { text: Mic.muted ? "Unmute" : "Mute"; }
+    }
+}

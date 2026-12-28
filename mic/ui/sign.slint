@@ -1,0 +1,43 @@
+// What shows for a moment when the microphone is muted or unmuted, in the panel's look. It never has the keyboard, and
+// clicks go through it, so there's nothing in it to press. The Rust side decides where it is and for how long.
+
+import "../../app/brand/font/Barlow-Regular.ttf";
+import "../../app/brand/font/Barlow-SemiBold.ttf";
+import { T, Txt, Bold, Soft, Icon } from "../../app/ui/parts.slint";
+import { Mic } from "mic.slint";
+
+export { T }
+
+export component SignWindow inherits Window {
+    title: "Rocker microphone sign";
+    no-frame: true;
+    always-on-top: true;
+    // A shade nobody can tell apart. Changing it makes the whole window draw itself again.
+    in property <bool> again;
+    background: root.again ? T.panel.mix(T.ink, 0.99) : T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+
+    in property <bool> muted;
+    in property <int> tone;
+    in property <string> head;
+    // "Discord is listening.", then "Ctrl Alt M" in orange, then "unmutes".
+    in property <string> sub;
+    in property <string> keys;
+    in property <string> does;
+
+    property <length> left: T.rem * 50 / 15;
+    property <length> small: T.rem * 13.5 / 15;
+    property <length> gap: T.rem * 4 / 15;
+    property <length> line: (root.sub == "" ? 0px : sub.preferred-width + root.gap) + (root.keys == "" ? 0px : keys.preferred-width + root.gap + does.preferred-width);
+    out property <length> wide: root.left + max(head.preferred-width, root.line) + T.rem * 1.4;
+    out property <length> tall: T.rem * 68 / 15;
+    preferred-width: root.wide;
+    preferred-height: root.tall;
+
+    Icon { x: T.rem; y: (root.tall - self.height) / 2; size: T.rem * 24 / 15; shape: root.muted ? Mic.off : Mic.on; colour: Mic.colour(root.tone); }
+    head := Bold { x: root.left; y: T.rem * 14 / 15; text: root.head; font-size: T.rem * 18 / 15; overflow: clip; }
+    sub := Soft { x: root.left; y: T.rem * 38 / 15; text: root.sub; font-size: root.small; overflow: clip; }
+    keys := Txt { x: root.left + (root.sub == "" ? 0px : sub.preferred-width + root.gap); y: sub.y; text: root.keys; font-size: root.small; color: T.hot-text; overflow: clip; }
+    does := Soft { x: keys.x + keys.preferred-width + root.gap; y: sub.y; text: root.does; font-size: root.small; overflow: clip; }
+}

@@ -1,0 +1,710 @@
+// The pieces every screen is made of. Colours, type, and spacing are in ../brand/brand.md.
+
+// Every colour, by what it's for. theme/src sets them, from the two he picked. What's here is only what a window has before that,
+// and what the editor's preview shows.
+export global T {
+    in-out property <bool> dark: true;
+    in-out property <color> panel: #1B1A1D;
+    in-out property <color> strip: #121114; // bars along the top of something
+    in-out property <color> mat: #151417; // behind a graph or a picture
+    in-out property <color> title: #212023;
+    in-out property <color> row-hover: #232125;
+    in-out property <color> rule: #2D2C30; // a thin line between rows
+    in-out property <color> ctl: #2B2A2D;
+    in-out property <color> ctl-hover: #38373B;
+    in-out property <color> line: #444346; // a border
+    in-out property <color> track: #504F53; // what a slider runs on
+    in-out property <color> ink: #F2F1ED;
+    in-out property <color> soft: #AFADB3;
+    in-out property <color> faint: #929095;
+    in-out property <color> off: #747378; // a switch that's off
+    in-out property <color> on-ink: #1B1A1D;
+    in-out property <color> hot: #FFC53A; // the accent
+    in-out property <color> on-hot: #221600;
+    in-out property <color> hot-hover: #FFD888;
+    in-out property <color> hot-text: #FFC53A; // the accent as text, ticks, and thin lines
+    in-out property <color> edge: #FFC53A; // round the accent, so it shows on something light
+    in-out property <color> good: #6BD586;
+    in-out property <color> bad: #FF8066;
+    // A colour for each app in a graph, in the order `graph` in theme/src/palette.rs has them.
+    in-out property <[color]> graph: [#3987E5, #199E70, #9085E9, #D55181, #2B9DB5, #B08D3C, #7EA047, #B56FC4, #5C72C9, #747378, #414043, #504F53, #8E6B3E];
+    in-out property <color> glow: #FFC53A; // the keyboard and mousemat, when they follow the accent
+    // The text size. Every other size is a multiple of it, so the whole window grows together.
+    in-out property <length> rem: 14px;
+    // How much bigger he wants the words: 1 for normal. Whatever sets `rem` multiplies by it.
+    in-out property <float> text: 1;
+}
+
+// The picture of the desk: dark wood, and what's written on it. It's a drawing of a real thing, so no theme changes it.
+export global Wood {
+    out property <color> top: #33261C;
+    out property <color> top-hover: #46352A;
+    out property <color> mat: #121214;
+    out property <color> ink: #F3F1EE;
+    out property <color> bad: #FF7A5F;
+}
+
+// Lucide icons (ISC licence), each as one path in a 24 by 24 box.
+export global I {
+    out property <string> undo: "M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1 -5.5 5.5H11";
+    out property <string> setup: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1 -2.33 4.033 2.34 2.34 0 0 0 -3.319 1.915 2.34 2.34 0 0 1 -4.659 0 2.34 2.34 0 0 0 -3.32 -1.915 2.34 2.34 0 0 1 -2.33 -4.033 2.34 2.34 0 0 0 0 -3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319 -1.915M15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0";
+    out property <string> plus: "M5 12h14M12 5v14";
+    out property <string> check: "M20 6L9 17l-5-5";
+    out property <string> pencil: "M21.174 6.812a1 1 0 0 0 -3.986 -3.987L3.842 16.174a2 2 0 0 0 -0.5 0.83l-1.321 4.352a0.5 0.5 0 0 0 0.623 0.622l4.353 -1.32a2 2 0 0 0 0.83 -0.497zM15 5l4 4";
+    out property <string> bin: "M10 11v6M14 11v6M19 6v14a2 2 0 0 1 -2 2H7a2 2 0 0 1 -2 -2V6M3 6h18M8 6V4a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v2";
+    out property <string> copy: "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H10a2 2 0 0 1 -2 -2V10a2 2 0 0 1 2 -2M4 16c-1.1 0 -2 -0.9 -2 -2V4c0 -1.1 0.9 -2 2 -2h10c1.1 0 2 0.9 2 2";
+    out property <string> download: "M12 15V3M21 15v4a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2v-4M7 10l5 5 5 -5";
+    out property <string> upload: "M12 3v12M17 8l-5 -5 -5 5M21 15v4a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2v-4";
+    out property <string> refresh: "M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16M8 16H3v5";
+    out property <string> keyboard: "M10 8h0.4M12 12h0.4M14 8h0.4M16 12h0.4M18 8h0.4M6 8h0.4M7 16h10M8 12h0.4M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2";
+    out property <string> mouse: "M12 2a7 7 0 0 1 7 7v6a7 7 0 0 1 -14 0V9a7 7 0 0 1 7 -7M12 6v4";
+    out property <string> close: "M18 6L6 18M6 6l12 12";
+    out property <string> left: "M12 19l-7 -7 7 -7M19 12H5";
+    out property <string> right: "M5 12h14M12 5l7 7 -7 7";
+    out property <string> before: "M15 18l-6 -6 6 -6";
+    out property <string> after: "M9 18l6 -6 -6 -6";
+    out property <string> eraser: "M21 21H8a2 2 0 0 1 -1.42 -0.587l-3.994 -3.999a2 2 0 0 1 0 -2.828l10 -10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21M5.082 11.09l8.828 8.828";
+    out property <string> clipboard: "M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2H6a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2h2";
+    out property <string> monitor: "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2zM8 21L16 21M12 17L12 21";
+    out property <string> drive: "M10 16h0.4M2.212 11.577a2 2 0 0 0 -0.212 0.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2 -2v-5.527a2 2 0 0 0 -0.212 -0.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0 -1.79 1.11zM21.946 12.013H2.054M6 16h0.4";
+    out property <string> list: "M8 6h13M8 12h13M8 18h13M3 6h0.4M3 12h0.4M3 18h0.4";
+    out property <string> grid: "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z";
+    out property <string> drop: "M12 3l5.5 6.5a7.2 7.2 0 1 1 -11 0z";
+    out property <string> sliders: "M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4";
+    out property <string> sound: "M11 4.702a0.705 0.705 0 0 0 -1.203 -0.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0 -1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 0.997 0.413l3.383 3.384A0.705 0.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0 -12.728";
+    out property <string> search: "M21 21l-4.34 -4.34M19 11a8 8 0 1 1 -16 0a8 8 0 1 1 16 0";
+    out property <string> lock: "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2zM7 11V7a5 5 0 0 1 10 0v4";
+    out property <string> bot: "M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2zM2 14h2M20 14h2M15 13v2M9 13v2";
+    out property <string> power: "M12 2v10M18.4 6.6a9 9 0 1 1 -12.77 0.04";
+    out property <string> folder: "M6 14l1.5 -2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1 -1.95 1.5H4a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2h3.9a2 2 0 0 1 1.69 0.9l0.81 1.2a2 2 0 0 0 1.67 0.9H18a2 2 0 0 1 2 2v2";
+    out property <string> again: "M3 12a9 9 0 1 0 9 -9 9.75 9.75 0 0 0 -6.74 2.74L3 8M3 3v5h5";
+    out property <string> app: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2zM10 4v4M2 8h20M6 4v4";
+    out property <string> alert: "M21.73 18l-8 -14a2 2 0 0 0 -3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73 -3M12 9v4M12 17h0.01";
+    out property <string> down: "M12 5v14M19 12l-7 7 -7 -7";
+    out property <string> sun: "M16 12a4 4 0 1 1 -8 0a4 4 0 1 1 8 0M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41";
+    out property <string> up: "M5 12l7 -7 7 7M12 19V5";
+}
+
+// What a control is for, shown beside it after a moment. The window draws it, over everything else.
+export global Tip {
+    in-out property <string> text;
+    in-out property <Point> at; // the top left of what it's about
+    in-out property <length> wide;
+    in-out property <length> tall;
+    // To the right of it, and not above: the rest of a list that goes down is above and below.
+    in-out property <bool> beside;
+    // Goes up when something is clicked, so a text box that had the keyboard lets go of it.
+    in-out property <int> clicks;
+}
+
+export component Txt inherits Text {
+    color: T.ink;
+    font-size: T.rem;
+    vertical-alignment: center;
+    overflow: elide;
+    horizontal-stretch: 0;
+}
+
+export component Bold inherits Txt { font-weight: 600; }
+export component Soft inherits Txt { color: T.soft; }
+export component Head inherits Bold { font-size: T.rem * 1.25; }
+
+export component Icon inherits Rectangle {
+    in property <string> shape;
+    in property <color> colour: T.ink;
+    in property <length> size: T.rem * 1.15;
+    width: root.size;
+    height: root.size;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.shape;
+        stroke: root.colour;
+        stroke-width: root.size / 12;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// Shows its tip after the pointer has rested on it, or when the keyboard gets to it.
+component Tipped inherits Rectangle {
+    in property <string> tip;
+    in property <bool> beside;
+    in property <bool> pointed;
+    property <bool> shown;
+    function show() {
+        Tip.at = root.absolute-position;
+        Tip.wide = root.width;
+        Tip.tall = root.height;
+        Tip.beside = root.beside;
+        Tip.text = root.tip;
+        root.shown = true;
+    }
+    function hide() {
+        if (root.shown) {
+            Tip.text = "";
+            root.shown = false;
+        }
+    }
+    changed pointed => { if (!root.pointed) { root.hide(); } }
+    Timer {
+        interval: root.beside ? 120ms : 350ms;
+        running: root.pointed && !root.shown && root.tip != "";
+        triggered => { root.show(); }
+    }
+}
+
+// Anything that can be pressed, by mouse, keyboard, or a screen reader.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> tip-beside;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    in property <length> corner: T.rem * 0.5;
+    out property <bool> hover: touch.has-hover && root.enabled;
+    out property <bool> focused: focus.has-focus;
+    callback clicked;
+    callback tab-arrow(int) -> bool;
+    // It's in a list that goes down, so Up and Down move along it too.
+    in property <bool> upright;
+    public function focus-tab() { focus.focus(); }
+    border-radius: root.corner;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: root.on;
+    accessible-checked: root.on;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.press(); }
+    function press() {
+        if (root.enabled) {
+            Tip.text = "";
+            root.clicked();
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                root.press();
+                return accept;
+            }
+            if ((e.text == Key.LeftArrow || e.text == Key.RightArrow || (root.upright && (e.text == Key.UpArrow || e.text == Key.DownArrow)))
+                && !e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta && !e.modifiers.shift
+                && root.tab-arrow((e.text == Key.LeftArrow || e.text == Key.UpArrow) ? -1 : 1)) { return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            Tip.clicks += 1;
+            root.press();
+        }
+    }
+    Tipped { tip: root.tip; beside: root.tip-beside; pointed: root.hover || focus.has-focus; }
+    @children
+    if focus.has-focus: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: root.corner + 4px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+}
+
+// The filled button: graphite, white when it's on, amber when it's the next thing to do.
+export component Btn inherits Press {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> go;
+    property <color> fore: root.go ? T.on-hot : root.on ? T.on-ink : T.ink;
+    label: root.text;
+    height: T.rem * 2.15;
+    width: root.text == "" ? self.height : words.preferred-width + (root.icon == "" ? 0px : T.rem * 1.6) + T.rem * 1.6;
+    background: root.go ? (root.hover ? T.hot-hover : T.hot) : root.on ? T.ink : root.hover ? T.ctl-hover : T.ctl;
+    border-width: root.go ? 1.5px : 0px;
+    border-color: T.edge;
+    opacity: root.enabled ? 1 : 0.4;
+    if root.icon != "": Icon {
+        x: root.text == "" ? (parent.width - self.width) / 2 : T.rem * 0.8;
+        shape: root.icon;
+        colour: root.fore;
+    }
+    words := Txt {
+        x: parent.width - T.rem * 0.8 - self.width;
+        width: min(self.preferred-width, parent.width);
+        text: root.text;
+        color: root.fore;
+        font-weight: root.go ? 600 : 400;
+    }
+}
+
+export component Knob inherits Rectangle {
+    in property <bool> on;
+    width: T.rem * 2.7;
+    height: T.rem * 1.5;
+    border-radius: self.height / 2;
+    background: root.on ? T.hot : T.off;
+    border-width: root.on ? 1.5px : 0px;
+    border-color: T.edge;
+    Rectangle {
+        x: root.on ? T.rem * 1.4 : T.rem * 0.2;
+        width: T.rem * 1.1;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.on ? T.on-hot : T.ink;
+    }
+}
+
+// Words with an on and off switch after them.
+export component Switch inherits Press {
+    in property <string> text;
+    label: root.text;
+    accessible-role: switch;
+    accessible-checkable: true;
+    height: T.rem * 2.15;
+    width: words.preferred-width + T.rem * 3.4;
+    words := Txt { x: 0; text: root.text; }
+    Knob { x: parent.width - self.width; on: root.on; }
+}
+
+// The same across a panel, with a line above.
+export component WideSwitch inherits Press {
+    in property <string> text;
+    label: root.text;
+    accessible-role: switch;
+    accessible-checkable: true;
+    height: T.rem * 2.9;
+    Rectangle { y: 0; height: 1px; background: T.line; }
+    Txt { x: 0; text: root.text; }
+    Knob { x: parent.width - self.width; on: root.on; }
+}
+
+// One choice out of a few. Give it icons or words.
+export component Seg inherits Rectangle {
+    in property <[string]> options;
+    in property <[string]> icons;
+    in property <[bool]> available;
+    in property <int> chosen: -1;
+    // Each as wide as its word, not all the same.
+    in property <bool> natural;
+    callback picked(int);
+    property <length> pad: T.rem * 0.2;
+    height: T.rem * 2.15;
+    border-radius: T.rem * 0.5;
+    background: T.ctl;
+    HorizontalLayout {
+        padding: root.pad;
+        for o[i] in root.options: Press {
+            // With nothing of their own to go by, they share the width equally.
+            min-width: root.natural ? words.preferred-width + T.rem * 0.8 : 0px;
+            preferred-width: self.min-width;
+            horizontal-stretch: 1;
+            corner: T.rem * 0.35;
+            label: o;
+            enabled: root.available.length == 0 || root.available[i];
+            on: root.chosen == i;
+            background: self.on ? T.ink : self.hover ? T.ctl-hover : transparent;
+            clicked => { root.picked(i); }
+            words := Txt {
+                visible: root.icons.length == 0;
+                width: 100%;
+                horizontal-alignment: center;
+                text: o;
+                color: parent.on ? T.on-ink : parent.enabled ? T.ink : T.faint;
+                font-weight: parent.on ? 600 : 400;
+            }
+            if root.icons.length > 0: Icon { shape: root.icons[i]; colour: parent.on ? T.on-ink : T.ink; }
+        }
+    }
+}
+
+export component Slider inherits Rectangle {
+    in property <float> value; // 0 to 1. Never assigned here, so it keeps following what's really on.
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> key-step: 0.01;
+    // The start and end of a change, so a whole drag can be undone at once.
+    callback held();
+    callback moved(float);
+    callback let-go();
+    height: T.rem * 1.7;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-action-increment => { root.nudge(root.key-step); }
+    accessible-action-decrement => { root.nudge(-root.key-step); }
+    function nudge(by: float) {
+        root.held();
+        root.moved(clamp(root.value + by, 0, 1));
+        root.let-go();
+    }
+    Rectangle {
+        height: T.rem * 0.5;
+        border-radius: self.height / 2;
+        background: T.track;
+    }
+    Rectangle {
+        x: 0;
+        width: knob.x + knob.width / 2;
+        height: T.rem * 0.5;
+        border-radius: self.height / 2;
+        background: T.ink;
+    }
+    knob := Rectangle {
+        x: clamp(root.value, 0, 1) * (root.width - T.rem * 1.3);
+        width: T.rem * 1.3;
+        height: self.width;
+        Rectangle {
+            width: parent.width + 4px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: T.ink;
+        }
+        Rectangle {
+            width: parent.width;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: T.panel;
+        }
+        Rectangle {
+            width: parent.width - 6px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: T.ink;
+        }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { root.nudge(-root.key-step); return accept; }
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) { root.nudge(root.key-step); return accept; }
+            reject
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 4px;
+        border-radius: T.rem * 0.4 + 2px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        function pick() {
+            root.moved(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; root.held(); self.pick(); }
+            if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) { root.let-go(); }
+        }
+        moved => { self.pick(); }
+    }
+}
+
+component Handle inherits Rectangle {
+    in property <color> now;
+    in property <length> size: T.rem * 1.5;
+    width: root.size + 4px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: black;
+    Rectangle {
+        width: root.size;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: white;
+    }
+    Rectangle {
+        width: root.size - 6px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.now;
+    }
+}
+
+// Every hue across, and paler towards the bottom. It can hold a second colour, whose handle is smaller.
+export component Field inherits Rectangle {
+    in property <bool> has-colour;
+    in property <float> hue; // 0 to 360
+    in property <float> sat;
+    in property <color> now;
+    in property <bool> two;
+    in property <float> other-hue;
+    in property <float> other-sat;
+    in property <color> other;
+    in property <string> name;
+    callback held();
+    callback picked(float, float);
+    callback let-go();
+    callback swapped();
+    out property <bool> hover: touch.has-hover || focus.has-focus;
+    accessible-role: slider;
+    accessible-label: "Colour";
+    accessible-value: root.name;
+    Rectangle {
+        border-radius: T.rem * 0.5;
+        background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.667%, #00ff00 33.333%, #00ffff 50%, #0000ff 66.667%, #ff00ff 83.333%, #ff0000 100%);
+    }
+    Rectangle {
+        border-radius: T.rem * 0.5;
+        background: @linear-gradient(180deg, #ffffff00 0%, #ffffff 100%);
+    }
+    if root.has-colour && root.two: Handle {
+        x: root.other-hue / 360 * root.width - self.width / 2;
+        y: (1 - root.other-sat) * root.height - self.height / 2;
+        size: T.rem * 1.05;
+        now: root.other;
+    }
+    if root.has-colour: Handle {
+        x: root.hue / 360 * root.width - self.width / 2;
+        y: (1 - root.sat) * root.height - self.height / 2;
+        now: root.now;
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        function step(h: float, s: float) {
+            root.held();
+            root.picked(clamp(root.hue + h, 0, 359.9), clamp(root.sat + s, 0, 1));
+            root.let-go();
+        }
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow) { self.step(-3, 0); return accept; }
+            if (e.text == Key.RightArrow) { self.step(3, 0); return accept; }
+            if (e.text == Key.UpArrow) { self.step(0, 0.03); return accept; }
+            if (e.text == Key.DownArrow) { self.step(0, -0.03); return accept; }
+            reject
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: T.rem * 0.5 + 4px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+    touch := TouchArea {
+        mouse-cursor: crosshair;
+        function pick() {
+            root.picked(clamp(self.mouse-x / self.width, 0, 1) * 359.9, clamp(1 - self.mouse-y / self.height, 0, 1));
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                if (root.two && root.has-colour && abs((self.mouse-x - root.other-hue / 360 * root.width) / 1px) < T.rem * 0.7 / 1px && abs((self.mouse-y - (1 - root.other-sat) * root.height) / 1px) < T.rem * 0.7 / 1px) {
+                    root.swapped();
+                }
+                Tip.clicks += 1;
+                root.held();
+                self.pick();
+            }
+            if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) { root.let-go(); }
+        }
+        moved => { self.pick(); }
+    }
+}
+
+export component Input inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> hint;
+    in property <string> label;
+    in property <InputType> kind: InputType.text;
+    in property <length> pad: T.rem * 0.55;
+    out property <bool> editing: input.has-focus;
+    callback accepted(string);
+    // Clicked or tabbed away.
+    callback left(string);
+    public function start() { input.focus(); }
+    height: T.rem * 1.75;
+    border-radius: T.rem * 0.4;
+    background: T.ctl;
+    border-width: 1px;
+    border-color: input.has-focus ? T.ink : over.has-hover ? T.line : transparent;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value: root.text;
+    accessible-action-set-value(v) => { input.text = v; }
+    if input.text == "" && !input.has-focus: Soft { x: root.pad; text: root.hint; }
+    over := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    input := TextInput {
+        accessible-role: none;
+        x: root.pad;
+        width: parent.width - 2 * self.x;
+        height: 100%;
+        color: T.ink;
+        font-size: T.rem;
+        selection-background-color: T.hot;
+        selection-foreground-color: T.on-hot;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.kind;
+        accepted => { root.accepted(self.text); }
+        changed has-focus => {
+            if (self.has-focus) { self.select-all(); } else { root.left(self.text); }
+        }
+    }
+}
+
+// A box over the desk. A click on it doesn't reach what's underneath.
+export component Panel inherits Rectangle {
+    background: T.panel;
+    border-width: 1px;
+    border-color: T.line;
+    border-radius: T.rem * 0.9;
+    TouchArea { }
+    @children
+}
+
+// Seven little keys that show what an effect looks like.
+export component Chip inherits Rectangle {
+    in property <string> effect;
+    in property <color> now;
+    property <length> k: min(root.width / 84, root.height / 18);
+    property <[float]> breath: [0.1, 0.3, 0.65, 1, 0.65, 0.3, 0.1];
+    property <[float]> star: [0.1, 1, 0.25, 0, 0.75, 0.1, 0.9];
+    property <[float]> press: [0, 0, 0, 1, 0, 0, 0];
+    property <[float]> painted: [0, 1, 1, 1, 1, 1, 0];
+    property <[float]> turn: [300, 340, 40, 100, 160, 200, 250];
+    // The mockup's rainbow: full hues at the same lightness.
+    pure function bright(h: float) -> color { return hsv(mod(h, 360), 0.813, 0.979); }
+    if root.effect == "spectrum": Rectangle {
+        x: root.k;
+        y: (root.height - self.height) / 2;
+        width: 82 * root.k;
+        height: 16 * root.k;
+        border-radius: 2.2 * root.k;
+        background: @linear-gradient(90deg, #FF3B3B 0%, #FFD02E 25%, #3BE06B 50%, #2EC8FF 75%, #8A4DFF 100%);
+    }
+    if root.effect != "spectrum": Rectangle {
+        for i in 7: Rectangle {
+            x: (i * 12 + 1) * root.k;
+            y: (root.height - self.height) / 2;
+            width: 10 * root.k;
+            height: 16 * root.k;
+            border-radius: 2.2 * root.k;
+            background: #454852;
+            Rectangle {
+                border-radius: parent.border-radius;
+                background: root.effect == "wave" ? root.bright(i * 46) : root.effect == "wheel" ? root.bright(root.turn[i]) : root.effect == "painted" && (i == 2 || i == 3) ? #FF7A1A : root.now;
+                opacity: root.effect == "breathing" ? root.breath[i] : root.effect == "reactive" ? root.press[i] : root.effect == "starlight" ? root.star[i] : root.effect == "painted" ? root.painted[i] : 1;
+            }
+        }
+    }
+}
+
+export struct LookRow {
+    name: string,
+    in-use: bool,
+    keys: color,
+    // The keys run through every colour.
+    keys-rainbow: bool,
+    // Some of them are painted another colour.
+    keys-two: bool,
+    keys-other: color,
+    keys-shade: float,
+    mat: color,
+    board: color,
+}
+
+// The desk in small, in a look's colours.
+export component Mini inherits Rectangle {
+    in property <LookRow> look;
+    in property <bool> lit; // the pointer is on it
+    property <length> k: min(root.width / 150, root.height / 58);
+    property <length> left: (root.width - 150 * root.k) / 2 + 8 * root.k;
+    property <length> top: (root.height - 58 * root.k) / 2 + 8 * root.k;
+    background: root.lit ? Wood.top-hover : Wood.top;
+    border-radius: T.rem * 0.5;
+    Rectangle {
+        opacity: 0.35 + 0.65 * root.look.keys-shade;
+        Rectangle {
+            x: root.left - 1.25 * root.k;
+            y: root.top - 1.25 * root.k;
+            width: 100.5 * root.k;
+            height: 44.5 * root.k;
+            border-radius: 3.2 * root.k;
+            background: Wood.mat;
+            border-width: 2.5 * root.k;
+            border-color: root.look.mat;
+        }
+        if !root.look.keys-rainbow: Rectangle {
+            x: root.left + 6 * root.k;
+            y: root.top + 10 * root.k;
+            width: 52 * root.k;
+            height: 22 * root.k;
+            border-radius: 2 * root.k;
+            background: root.look.keys;
+        }
+        if root.look.keys-two: Rectangle {
+            for at in [{ x: 17, y: 15 }, { x: 11, y: 21 }, { x: 17, y: 21 }, { x: 23, y: 21 }]: Rectangle {
+                x: root.left + at.x * root.k;
+                y: root.top + at.y * root.k;
+                width: 5 * root.k;
+                height: 5 * root.k;
+                background: root.look.keys-other;
+            }
+        }
+        if root.look.keys-rainbow: Rectangle {
+            x: root.left + 6 * root.k;
+            y: root.top + 10 * root.k;
+            width: 52 * root.k;
+            height: 22 * root.k;
+            for i in 6: Rectangle {
+                x: i * parent.width / 6;
+                width: parent.width / 6 + 0.5px;
+                background: hsv(i * 52, 0.813, 0.979);
+            }
+        }
+        Rectangle {
+            x: root.left + 73 * root.k;
+            y: root.top + 13 * root.k;
+            width: 9 * root.k;
+            height: 16 * root.k;
+            border-radius: 4.5 * root.k;
+            background: #5A5E67;
+        }
+        Rectangle {
+            x: root.left + 106 * root.k;
+            y: root.top;
+            width: 17 * root.k;
+            height: 42 * root.k;
+            border-radius: 1.5 * root.k;
+            background: #5C6167;
+        }
+        for x in [126, 131.5]: Rectangle {
+            x: root.left + x * root.k;
+            y: root.top;
+            width: 3 * root.k;
+            height: 42 * root.k;
+            background: root.look.board;
+        }
+    }
+}
+
+// A look to press: its picture, ringed when it's what's on.
+export component LookPicture inherits Press {
+    in property <LookRow> look;
+    label: "Look " + root.look.name;
+    on: root.look.in-use;
+    if root.look.in-use: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: T.rem * 0.5 + 4px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+    Mini { width: 100%; height: 100%; look: root.look; lit: root.hover; }
+}

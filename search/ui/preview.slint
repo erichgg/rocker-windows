@@ -1,0 +1,216 @@
+// What's in a file, and what's known about it. The search shows it beside its list, and Space in File Explorer shows it
+// in a window of its own, so the two always look the same.
+
+import { T, Shapes, Txt, Soft, Icon, Tile, Buttons, Fact, Box, Rounded } from "frame.slint";
+
+export struct Kid { name: string, dir: bool }
+export struct Use { name: string, amount: string, share: float }
+
+export component Preview inherits Rectangle {
+    // On its own there's no list beside it: the box takes all the room, so nothing moves as he steps from file to file,
+    // and it says so when there's nothing to draw.
+    in property <bool> alone;
+    in property <string> name;
+    // How much of the name shows somewhere else already. It's only said here when that's not all of it.
+    in property <length> name-room;
+    in property <string> kind;
+    in property <string> place;
+    in property <string> changed;
+    in property <string> in-use;
+    in property <string> text;
+    in property <image> picture;
+    in property <[Kid]> kids;
+    in property <int> more-kids;
+    in property <[Use]> uses;
+    // Why the box is empty, and the icon over that.
+    in property <string> nothing;
+    in property <string> shape;
+    in property <bool> buttons;
+    // "show" or "path"
+    callback do(string);
+    // The whole of a name or a folder that had to be cut short, while the pointer is on it.
+    out property <string> whole: name.pointed && name.cut ? root.name : place.pointed && place.cut ? root.place : "";
+    out property <length> facts-at: root.below;
+
+    name-size := Txt { visible: false; text: root.name; accessible-role: none; }
+    changed-size := Soft { visible: false; text: "Changed"; accessible-role: none; }
+    use-size := Soft { visible: false; text: "In use"; accessible-role: none; }
+    property <bool> has-picture: root.picture.width > 0;
+
+    // The buttons come first, then where it is and when it changed, then as much of the name as there's room for.
+    property <length> line: T.rem * 1.25;
+    property <length> keys-tall: root.buttons ? keys.tall + T.rem * 0.6 : 0px;
+    // Two lines each for the folder and the name, if it says one, one for when, and the gaps.
+    property <bool> tight: root.height < self.keys-tall + self.line * (name.value != "" ? 5 : 3) + T.rem * 0.7;
+    property <int> name-lines: max(1, floor((root.height - self.keys-tall - kind.tall - place.tall - changed.tall - T.rem * 0.3) / self.line));
+
+    property <length> facts-tall: name.tall + kind.tall + place.tall + changed.tall + in-use.tall;
+    // They only go when there isn't room for them and one line of everything else. Their shortcuts still work.
+    property <bool> room-for-keys: root.buttons && root.height > self.facts-tall + self.keys-tall - 1px;
+    property <length> box-room: root.height - self.facts-tall - T.rem * 0.7 - (self.room-for-keys ? self.keys-tall : 0px);
+    // Less than this only shows half a line.
+    property <length> box-tall: self.box-room < T.rem * 3 ? 0px
+        : root.alone ? self.box-room
+        : root.has-picture ? min(self.box-room, root.width * root.picture.height / root.picture.width)
+        : root.text != "" ? min(self.box-room, words.preferred-height + T.rem * 1.2)
+        : root.kids.length > 0 ? min(self.box-room, T.rem * 1.7 * ceil((root.kids.length + (root.more-kids > 0 ? 1 : 0)) / 2) + T.rem * 1.2)
+        : root.uses.length > 0 ? min(self.box-room, T.rem * 1.66 * root.uses.length + T.rem)
+        : 0px;
+    property <length> below: self.box-tall > 0 ? self.box-tall + T.rem * 0.7 : 0px;
+
+    if root.has-picture && !root.alone && root.box-tall > 0: Rounded {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.box-tall;
+        source: root.picture;
+    }
+    if root.has-picture && root.alone && root.box-tall > 0: Box {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.box-tall;
+        // All of it, and never bigger than it is.
+        property <float> fits: min(self.width / (root.picture.width * 1px), self.height / (root.picture.height * 1px), 1);
+        Image {
+            width: root.picture.width * 1px * parent.fits;
+            height: root.picture.height * 1px * parent.fits;
+            source: root.picture;
+        }
+    }
+    Box {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.box-tall;
+        visible: !root.has-picture && root.text != "" && self.height > 0;
+        more: words.preferred-height + T.rem * 1.2 > self.height + 1px;
+        words := Text {
+            x: T.rem * 0.75;
+            y: T.rem * 0.6;
+            width: parent.width - T.rem * 1.5;
+            color: T.ink;
+            font-size: T.rem;
+            wrap: word-wrap;
+            text: root.text;
+        }
+    }
+    if root.kids.length > 0 && root.box-tall > 0: Box {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.box-tall;
+        property <length> column: (self.width - T.rem * 2.5) / 2;
+        property <int> lines: max(1, floor((self.height - T.rem * 1.2) / (T.rem * 1.7) + 0.05));
+        property <int> all: root.kids.length + root.more-kids;
+        // The last place says how many there are besides.
+        property <int> shown: self.all > min(self.lines * 2, root.kids.length + (root.more-kids > 0 ? 1 : 0)) ? min(self.lines * 2 - 1, root.kids.length) : self.all;
+        for kid[i] in root.kids: Rectangle {
+            x: T.rem * 0.75 + mod(i, 2) * (parent.column + T.rem);
+            y: T.rem * 0.6 + floor(i / 2) * T.rem * 1.7;
+            width: parent.column;
+            height: T.rem * 1.7;
+            visible: i < parent.shown;
+            Icon { x: 0; shape: kid.dir ? Shapes.folder : Shapes.file; colour: T.ink; }
+            Txt { x: T.rem * 1.6; width: parent.width - self.x; color: T.ink; text: kid.name; }
+        }
+        Soft {
+            x: T.rem * 0.75 + mod(parent.shown, 2) * (parent.column + T.rem);
+            y: T.rem * 0.6 + floor(parent.shown / 2) * T.rem * 1.7;
+            height: T.rem * 1.7;
+            visible: parent.all > parent.shown;
+            text: (parent.all - parent.shown) + " more";
+        }
+    }
+    if root.uses.length > 0 && root.box-tall > 0: table := Box {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.box-tall;
+        property <length> names: min(T.rem * 8, self.width * 0.32);
+        for use[i] in root.uses: Rectangle {
+            x: T.rem * 0.75;
+            y: T.rem * 0.5 + i * T.rem * 1.66;
+            width: parent.width - T.rem * 1.5;
+            height: T.rem * 1.66;
+            visible: self.y + self.height <= table.height - T.rem * 0.3;
+            accessible-role: AccessibleRole.text;
+            accessible-label: use.name + ", " + use.amount;
+            Txt { x: 0; width: table.names; text: use.name; accessible-role: none; }
+            Rectangle {
+                x: table.names + T.rem * 0.8;
+                width: max(2px, (parent.width - self.x - T.rem * 4.6) * use.share);
+                height: T.rem * 0.55;
+                border-top-right-radius: T.rem * 0.25;
+                border-bottom-right-radius: T.rem * 0.25;
+                background: T.graph[0];
+            }
+            Txt { x: parent.width - self.width; width: self.preferred-width; text: use.amount; accessible-role: none; }
+        }
+    }
+    if root.alone && root.nothing != "" && root.box-tall > 0: Box {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.box-tall;
+        Tile {
+            y: parent.height / 2 - self.height - T.rem * 0.4;
+            shape: root.shape;
+        }
+        Text {
+            y: parent.height / 2 + T.rem * 0.4;
+            width: parent.width - T.rem * 3;
+            horizontal-alignment: center;
+            color: T.soft;
+            font-size: T.rem;
+            wrap: word-wrap;
+            text: root.nothing;
+        }
+    }
+    name := Fact {
+        y: root.below;
+        name: "Name";
+        name-wide: changed-size.preferred-width;
+        value: name-size.preferred-width > root.name-room - 1px ? root.name : "";
+        may-spread: !root.alone;
+        // On its own two lines are enough, or the box would change size with every name.
+        lines: root.alone ? min(2, root.name-lines) : root.name-lines;
+    }
+    kind := Fact {
+        y: name.y + name.tall;
+        name: "Kind";
+        name-wide: changed-size.preferred-width;
+        value: root.kind;
+        lines: 1;
+    }
+    place := Fact {
+        y: kind.y + kind.tall;
+        name: "In";
+        name-wide: changed-size.preferred-width;
+        value: root.place;
+        lines: root.tight ? 1 : 2;
+    }
+    changed := Fact {
+        y: place.y + place.tall;
+        name: "Changed";
+        name-wide: changed-size.preferred-width;
+        value: root.changed;
+    }
+    in-use := Fact {
+        y: root.below;
+        name: "In use";
+        name-wide: use-size.preferred-width;
+        value: root.in-use;
+    }
+    keys := Buttons {
+        y: parent.height - self.height;
+        width: parent.width;
+        visible: root.room-for-keys;
+        first: "Show in folder";
+        first-keys: "Ctrl Enter";
+        second: "Copy path";
+        second-keys: "Ctrl C";
+        first-clicked => { root.do("show"); }
+        second-clicked => { root.do("path"); }
+    }
+}

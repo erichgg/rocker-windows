@@ -1,0 +1,39 @@
+[package]
+name = "desk-ram"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The lights on the memory sticks, for Desk Control. A small helper alone may use the wires they're on, and it only knows a few fixed commands."
+publish = false
+
+# What Desk Control uses. It holds no rights and never touches the wires.
+[lib]
+name = "desk_ram"
+
+# The only part with administrator rights. It runs for a moment when a colour changes, then ends.
+[[bin]]
+name = "desk-ram-helper"
+path = "src/helper/main.rs"
+
+# The version ../app uses already, so no new crate comes in.
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

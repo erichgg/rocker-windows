@@ -1,0 +1,2224 @@
+// The window's look and layout, after design/round2/ui/1.html. The Rust side only fills and reads the
+// Desk global below, so a restyle stays in this folder.
+
+import "../brand/font/Barlow-Regular.ttf";
+import "../brand/font/Barlow-SemiBold.ttf";
+import { T, Wood, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Slider, Field, Input, Panel, Chip, Mini, LookPicture, Switch, WideSwitch, LookRow } from "parts.slint";
+
+import { ThisPc, Pc, Look, AppRow, JobRow, BandLabel, PieceRow, Fact, LongRow, Figure } from "pc.slint";
+import { Volume, VolumeRow, VolumeSection, VolumeMenu } from "../../tools/ui/volume.slint";
+import { Mic, MicRow, MicLine, MicSwitch } from "../../mic/ui/mic.slint";
+export { Mic, MicLine, MicSwitch }
+import { Disk, DiskPage, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskInside } from "../../tools/ui/disk.slint";
+import { Apps, AppsPage, InstalledRow, AppFact, PriorityRow } from "../../tools/ui/apps.slint";
+// Only the private build has anything in these. build.rs says which file it is.
+import { Waiting, WaitingRow, WaitingMenu, PlanLines } from "@waiting";
+export { Waiting }
+import { Theme, ThemeCard, ThemePage } from "theme.slint";
+export { Theme, ThemeCard }
+
+export { Volume, VolumeRow, Disk, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskInside, Apps, InstalledRow, AppFact, PriorityRow }
+export { T, LookRow, Pc, Look, AppRow, JobRow, BandLabel, PieceRow, Fact, LongRow, Figure }
+
+export struct Device {
+    name: string,
+    kind: string,
+    // For a screen reader.
+    state: string,
+    gone: bool,
+    // What's wrong with it, beside its name.
+    wrong: string,
+    // Its light, as a spot on its tab: none, plain, rainbow, half, or dark.
+    dot: string,
+    first: color,
+    second: color,
+}
+
+export struct Choice {
+    id: string,
+    label: string,
+    tip: string,
+}
+
+export struct Paint {
+    name: string,
+    hex: string,
+    colour: color,
+    on: bool,
+}
+
+export struct Change {
+    what: string,
+    now: string,
+}
+
+export global Desk {
+    // Keyboard, mousemat, board, and mouse.
+    in property <[Device]> devices: [{}, {}, {}, {}];
+    // 0 is every light together, then the three lights, and 4 is the mouse.
+    in-out property <int> selected: 0;
+    // Only the small panel over the tray icon.
+    in property <bool> panel-only;
+    in property <bool> private-build;
+    in property <bool> dock-available;
+    in property <bool> dock-enabled;
+    // How tall the lights' part of it is: brightness, and the looks when there are any. Each number is a part of 14.
+    out property <length> panel-lights: self.panel-mic + self.panel-waiting + T.rem * (!self.private-build ? 0 : self.blocked != "" ? 44 : 66) / 14 + (self.panel-low ? 0px : self.panel-looks);
+    // The looks' row, when it's there.
+    out property <length> panel-looks: self.private-build && self.blocked == "" && self.looks.length > 0 ? T.rem * 66 / 14 : 0px;
+    // The screen is too low for all of it, so the looks give up their row. They're in the window too.
+    in property <bool> panel-low;
+    // The two parts that only the private build has.
+    out property <length> panel-waiting: self.private-build ? Waiting.row-tall : 0px;
+    out property <length> panel-plans: self.private-build ? Waiting.plans-tall + T.rem * 4 / 14 : 0px;
+    // The lines that aren't always there: Installed apps, and Jobs.
+    out property <length> panel-apps: self.apps-page ? T.rem * 34 / 14 : 0px;
+    out property <length> panel-jobs: self.panel-apps + (Pc.has-jobs ? T.rem * 34 / 14 : 0px);
+    // The microphone's row above them, when that's switched on.
+    out property <length> panel-mic: self.mic ? T.rem * 48 / 14 : 0px;
+    // The shortcut that opens the search now, or "Off". The tray knows, and says so when it starts the panel.
+    in property <string> search-words;
+    // The tool to open, "open" for the window, "quit", or "" when it's only being closed.
+    callback panel-done(string);
+    // 0 is Lights and mouse, 1 is Running now, 2 is Storage, 3 is Installed apps, and 4 is Theme. In the code and in
+    // settings.json they keep their first names: Desk, This PC, Disk, and Apps.
+    in-out property <int> top: self.private-build ? 0 : 1;
+    // Without it there's no Apps tab, and Startup opens Windows' own page.
+    in property <bool> apps-page;
+    callback windows-startup();
+    // Whether Ctrl+Shift+Esc opens This PC, and whether this copy has what that takes.
+    in property <bool> can-take-over;
+    in property <bool> takes-over;
+    callback take-over();
+    callback windows-own();
+    callback top-picked(int);
+    // The title bar is ours to draw. The number is the button under the pointer: 8 minimise, 9 maximise, or 20 close.
+    in property <bool> own-title;
+    in property <int> title-hover;
+    in property <bool> zoomed;
+    // What's open over the desk: "", "setup", or "looks".
+    in-out property <string> panel;
+    callback select(int);
+
+    // The drawing: width, height, and a number that changes with the lights.
+    pure callback picture(length, length, float, int) -> image;
+    in property <int> picture-version;
+    // The keyboard up close, for painting its keys. The number in the middle is how many millimetres it's across.
+    pure callback keys-picture(length, length, float, int) -> image;
+    in property <bool> can-paint;
+    out property <bool> painting: self.can-paint && self.panel == "" && !self.panel-only;
+    in-out property <bool> erasing;
+    // Millimetres from the keyboard's corner.
+    callback paint-at(float, float);
+    callback paint-group(string);
+    pure callback mouse-picture(length) -> image;
+    in property <string> dpi-now;
+    in property <int> memory-count;
+    in property <bool> memory-animations;
+
+    // When what's chosen can't be used: why, what else there is to say, and "again" or "take".
+    in property <string> blocked;
+    in property <string> blocked-more;
+    in property <string> blocked-way;
+    callback unblock();
+
+    // The change Undo would take back. Empty when there's none.
+    in property <string> undo-name;
+    in property <bool> can-undo;
+    callback undo();
+    // The start and end of a change, so a whole drag is one step. The end says what it was.
+    callback held();
+    callback let-go(string);
+
+    // The lights that are chosen.
+    in property <bool> lit;
+    callback power();
+    in property <[Choice]> effects;
+    in property <string> effect; // empty when they differ
+    callback effect-picked(string);
+    in property <bool> no-colour; // the effect has its own colours, or it's off
+    in property <bool> mixed; // the colours differ
+    in property <int> colour-count: -1; // -1 when the effect takes one, otherwise 0 (random), 1, or 2
+    in property <int> slot;
+    in property <float> hue;
+    in property <float> sat;
+    in property <color> now;
+    in property <float> other-hue;
+    in property <float> other-sat;
+    in property <color> other;
+    in property <string> hex;
+    in property <string> colour-name;
+    // A text box has the keyboard, so live state mustn't overwrite it.
+    in-out property <bool> typing;
+    callback count-picked(int);
+    callback slot-picked(int);
+    callback colour-picked(float, float);
+    callback colour-used(string);
+    callback hex-entered(string);
+    in property <[Paint]> saved;
+    in property <[Paint]> recent;
+    in property <bool> can-keep;
+    in property <bool> kept;
+    callback keep();
+    in property <bool> has-brightness: true;
+    in property <float> brightness; // 0 to 1
+    in property <string> brightness-text;
+    callback brightness-moved(float);
+    in property <bool> has-speed;
+    in property <int> speed: -1; // slow, normal, fast
+    callback speed-picked(int);
+    in property <bool> has-direction;
+    in property <int> direction: -1;
+    callback direction-picked(int);
+
+    // Looks
+    in property <[LookRow]> looks;
+    in-out property <int> naming: -1;
+    in property <bool> can-save;
+    callback look-use(string);
+    callback look-save();
+    callback look-rename(string, string);
+    callback look-copy(string);
+    callback look-forget(string);
+    callback look-export(string);
+    callback look-import();
+
+    // Setup
+    in-out property <int> setup-tab;
+    // It was opened from the list down the side, so it opens beside that.
+    in-out property <bool> setup-beside;
+    out property <bool> setup-wide: root.setup-tab == 1 && root.match-light == 2 && root.orders.length > 0;
+    in-out property <int> match-light;
+    in property <float> depth; // 0 to 100, and -50 to 50 for the other two
+    in property <float> warmth;
+    in property <float> tint;
+    // The colour orders there are, and which one each strip on the board uses.
+    in property <[string]> order-names;
+    in property <[int]> orders;
+    callback match-picked(int);
+    callback tune-moved(int, float);
+    callback tune-reset();
+    callback order-picked(int, int);
+    callback try-colour(string);
+    in property <bool> has-sign-in;
+    in property <bool> sign-in;
+    in property <bool> lock-off;
+    in property <bool> stay;
+    in property <bool> search;
+    in property <bool> space;
+    in property <bool> mic;
+    in property <bool> steam-leaves;
+    // "forget" or "clips", which only the program in the tray can do.
+    callback ask-tray(string);
+    // The settings came up, so what they say has to be true now.
+    callback setup-opened();
+    callback flip(string);
+    callback show-icon();
+
+    // The mouse. Jobs are in the order its memory lists the buttons.
+    in property <bool> mouse-known;
+    in property <[string]> jobs;
+    in property <[bool]> job-changed;
+    in-out property <int> part: 8;
+    in property <bool> own-keys; // this button's job is a combination that isn't in the list
+    callback part-picked(int);
+    pure public function part-name(at: int) -> string { return Parts.name(at); }
+    callback job-picked(string);
+    in property <[int]> levels;
+    in property <[bool]> level-changed;
+    in-out property <int> level;
+    in property <float> level-place;
+    in property <int> starts;
+    in property <int> shifts;
+    callback level-moved(float);
+    callback level-typed(string);
+    callback level-picked(int);
+    callback start-here();
+    callback shift-here();
+    in property <[string]> rates;
+    in property <int> rate-place: -1;
+    callback rate-picked(int);
+    in property <[Change]> changes;
+    in property <string> mouse-note;
+    in property <bool> mouse-bad;
+    in property <bool> saving;
+    in property <bool> can-put-back;
+    callback mouse-save();
+    callback mouse-put-back();
+    in property <bool> mouse-test;
+    in-out property <bool> mouse-test-capture;
+    in property <[bool]> mouse-test-buttons;
+    in property <int> mouse-test-count;
+    in property <string> mouse-test-expected;
+    in property <string> mouse-test-note;
+    in property <string> mouse-test-input;
+    callback mouse-test-run(bool);
+    callback mouse-test-retry();
+    callback mouse-test-pointer(string);
+    in-out property <bool> recording;
+    in property <[string]> recorded;
+    callback key-heard(string, bool, bool, bool);
+    callback keys-used();
+
+    in-out property <string> message;
+    in property <bool> message-bad;
+    in property <image> mark; // our own icon, for the title bar
+}
+
+// ---- the desk ----
+
+component Tag inherits HorizontalLayout {
+    in property <Device> device;
+    in property <string> below;
+    property <bool> bad: root.device.wrong != "";
+    alignment: start;
+    VerticalLayout {
+        alignment: start;
+        Bold { height: T.rem * 1.3; text: root.device.name; color: root.bad ? Wood.bad : Wood.ink; }
+        if root.below != "" && !root.bad: Txt { height: T.rem * 1.3; text: root.below; color: Wood.ink; }
+    }
+    if root.bad: VerticalLayout {
+        alignment: start;
+        Txt { height: T.rem * 1.3; text: " " + root.device.wrong; color: Wood.bad; }
+    }
+}
+
+// The keyboard filling the desk. Press or drag over keys to paint them.
+component KeysPage inherits Rectangle {
+    property <float> wide: max(560, 185 * (root.width / root.height));
+    property <length> k: root.width / root.wide;
+    clip: true;
+    background: T.mat;
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        image-fit: fill;
+        source: Desk.keys-picture(root.width, root.height, root.wide, Desk.picture-version);
+    }
+    touch := TouchArea {
+        mouse-cursor: crosshair;
+        function paint() {
+            // The picture's middle is 299 by 206 on the desk, and the keyboard's corner is 66 by 118.
+            Desk.paint-at((self.mouse-x - root.width / 2) / root.k + 233, (self.mouse-y - root.height / 2) / root.k + 88);
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; Desk.held(); self.paint(); }
+            if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) { Desk.let-go("painting"); }
+        }
+        moved => { self.paint(); }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - T.rem * 0.8;
+        width: bar.preferred-width;
+        height: T.rem * 3.05;
+        border-radius: T.rem * 0.8;
+        background: T.panel;
+        border-width: 1px;
+        border-color: T.line;
+        TouchArea { }
+        bar := HorizontalLayout {
+            padding: T.rem * 0.45;
+            padding-left: T.rem * 0.5;
+            padding-right: T.rem * 0.5;
+            spacing: T.rem * 0.4;
+            for g in ["WASD", "Arrows", "F keys", "Number pad", "All keys"]: Btn { text: g; clicked => { Desk.paint-group(g); } }
+            Btn { text: "Erase"; icon: I.eraser; on: Desk.erasing; clicked => { Desk.erasing = !Desk.erasing; } }
+        }
+    }
+}
+
+component DeskPage inherits Rectangle {
+    // Across the whole window, or less when it's so low that the names under the mousemat and the motherboard would be cut off.
+    property <length> k: min(root.width / 1322, (root.height / 2 - T.rem * 1.35) / 153);
+    pure function across(mm: float) -> length { return root.width / 2 + (mm - 661) * root.k; }
+    pure function down(mm: float) -> length { return root.height / 2 + (mm - 213) * root.k; }
+    clip: true;
+    background: Wood.top;
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        image-fit: fill;
+        source: Desk.picture(root.width, root.height, root.width / root.k, Desk.picture-version);
+    }
+    TouchArea { clicked => { Desk.select(0); } }
+    for d in [{ i: 2, x: 22, y: 58, w: 920, h: 294, r: 9 }, { i: 1, x: 66, y: 118, w: 466, h: 155, r: 7 }, { i: 3, x: 982, y: 50, w: 317, h: 305, r: 5 }, { i: 4, x: 670, y: 128, w: 88, h: 132, r: 34 }]: Rectangle {
+        property <bool> on: Desk.selected == d.i;
+        property <length> out: 7.2 * root.k;
+        x: root.across(d.x) - self.out;
+        y: root.down(d.y) - self.out;
+        width: d.w * root.k + 2 * self.out;
+        height: d.h * root.k + 2 * self.out;
+        border-radius: d.r * root.k + self.out;
+        border-width: self.on || over.has-hover || focus.has-focus ? max(2px, 2.4 * root.k) : 0px;
+        border-color: self.on || focus.has-focus ? white : white.with-alpha(0.75);
+        accessible-role: button;
+        accessible-label: Desk.devices[d.i - 1].name + ", " + Desk.devices[d.i - 1].kind + ", " + Desk.devices[d.i - 1].state;
+        accessible-action-default => { Desk.select(d.i); }
+        focus := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => {
+                if (e.text == Key.Return || e.text == " ") { Desk.select(d.i); return accept; }
+                reject
+            }
+        }
+        over := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Tip.clicks += 1;
+                Desk.select(d.i);
+            }
+        }
+    }
+    Tag { x: root.across(66); y: root.down(284); device: Desk.devices[0]; }
+    Tag { x: root.across(24); y: root.down(364); device: Desk.devices[1]; }
+    Tag { x: root.across(984); y: root.down(366); device: Desk.devices[2]; }
+    Tag { x: root.across(776); y: root.down(176); device: Desk.devices[3]; below: Desk.dpi-now; }
+}
+
+// ---- the mouse ----
+
+struct Part {
+    at: int, // its place in the mouse's memory
+    name: string,
+    shape: string,
+    x: float, // where its line ends, in millimetres
+    y: float,
+}
+
+global Parts {
+    out property <[Part]> left: [
+        { at: 0, name: "Left button", x: 38, y: 30, shape: "M30.5 5.5C34 2 42 1 46.6 2.6L46.6 60.5C39 62.5 30 62 25.6 60.2C26.4 40 28 18 30.5 5.5Z" },
+        { at: 9, name: "Edge button, front", x: 25.5, y: 21, shape: "M28.4 13.5L24.8 15.2C23.7 19 23 23.5 22.6 28L26.5 28.4C27 23 27.6 18 28.4 13.5Z" },
+        { at: 10, name: "Edge button, rear", x: 23.8, y: 37, shape: "M26.4 30L22.4 29.6C21.9 34 21.6 39 21.4 43.5L25.4 44C25.7 39 26 34.5 26.4 30Z" },
+        { at: 4, name: "Thumb trigger", x: 13, y: 56, shape: "M17.6 46L13.2 50C10.6 54 9.6 59 9.4 63.6L15.4 62.6C16.4 57 17.2 51 17.6 46Z" },
+        { at: 5, name: "Side button, front", x: 21.8, y: 53.5, shape: "M25.2 46L20.2 45.4C19.6 50 19 55 18.2 60.6L23.8 62.4C24.4 57 24.9 51 25.2 46Z" },
+        { at: 3, name: "Side button, rear", x: 19.6, y: 73, shape: "M23.6 64.4L18 62.6C17 69 16.2 75.5 16 82L21.6 82.6C22 76.5 22.8 70 23.6 64.4Z" },
+    ];
+    out property <[Part]> right: [
+        { at: 6, name: "Wheel left", x: 49, y: 25, shape: "M48.2 17L50 15.4L50 35L48.2 33.4Z" },
+        { at: 2, name: "Wheel press", x: 52, y: 25, shape: "M50 13.5a2 2 0 0 1 4 0V37a2 2 0 0 1 -4 0Z" },
+        { at: 7, name: "Wheel right", x: 55, y: 25, shape: "M55.8 17L54 15.4L54 35L55.8 33.4Z" },
+        { at: 1, name: "Right button", x: 67, y: 34, shape: "M57.4 2.6C63 1 68 3 69.8 8C74 28 77 44 77.8 57.5C72 61.6 64 62.4 57.4 60.5Z" },
+        { at: 8, name: "Button behind the wheel", x: 52, y: 56, shape: "M48.6 51.5h6.8a1 1 0 0 1 1 1V58a4.4 4.4 0 0 1 -8.8 0V52.5a1 1 0 0 1 1 -1Z" },
+    ];
+    pure public function name(at: int) -> string {
+        return at == 0 ? "Left button" : at == 1 ? "Right button" : at == 2 ? "Wheel press" : at == 3 ? "Side button, rear" : at == 4 ? "Thumb trigger" : at == 5 ? "Side button, front" : at == 6 ? "Wheel left" : at == 7 ? "Wheel right" : at == 8 ? "Button behind the wheel" : at == 9 ? "Edge button, front" : "Edge button, rear";
+    }
+}
+
+component Unsaved inherits Rectangle {
+    width: T.rem * 0.6;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: T.hot-text;
+}
+
+// The part itself in white when it's chosen, and the line from it to its box.
+component Lead inherits Rectangle {
+    in property <Part> part;
+    in property <bool> right;
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> mouse-x;
+    in property <length> mouse-y;
+    in property <length> k;
+    property <bool> on: Desk.part == root.part.at;
+    property <bool> verified: Desk.mouse-test && Desk.mouse-test-buttons[root.part.at];
+    property <color> colour: root.verified ? T.good : root.on ? T.ink : T.faint;
+    property <length> to-x: root.mouse-x + root.part.x * root.k;
+    property <length> to-y: root.mouse-y + root.part.y * root.k;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    if root.on || root.verified: Path {
+        x: root.mouse-x;
+        y: root.mouse-y;
+        width: 84 * root.k;
+        height: 132 * root.k;
+        viewbox-width: 84;
+        viewbox-height: 132;
+        commands: root.part.shape;
+        fill: root.colour;
+        stroke: root.colour;
+        stroke-width: 0.7 * root.k;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: root.colour;
+        stroke-width: T.rem * (root.on ? 0.14 : 0.09);
+        MoveTo { x: root.from-x / 1px; y: root.from-y / 1px; }
+        LineTo { x: (root.from-x + T.rem * (root.right ? -0.8 : 0.8)) / 1px; y: root.from-y / 1px; }
+        LineTo { x: root.to-x / 1px; y: root.to-y / 1px; }
+    }
+    Rectangle {
+        x: root.to-x - self.width / 2;
+        y: root.to-y - self.height / 2;
+        width: T.rem * 0.53;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.on ? T.on-ink : root.colour;
+        border-width: root.on ? T.rem * 0.09 : 0px;
+        border-color: root.colour;
+    }
+}
+
+component Callout inherits Press {
+    in property <Part> part;
+    property <bool> verified: Desk.mouse-test && Desk.mouse-test-buttons[root.part.at];
+    corner: T.rem * 0.6;
+    on: Desk.part == root.part.at;
+    label: root.part.name + ": " + Desk.jobs[root.part.at];
+    background: root.hover ? T.ctl : T.panel;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.verified ? T.good : root.on ? T.ink : T.line;
+    clicked => { Desk.part-picked(root.part.at); }
+    Soft {
+        x: T.rem * 0.75;
+        y: parent.height / 2 - self.height - T.rem * 0.04;
+        width: parent.width - 2 * self.x;
+        height: T.rem * 1.28;
+        text: root.part.name;
+    }
+    Bold {
+        x: T.rem * 0.75;
+        y: parent.height / 2 - T.rem * 0.04;
+        width: parent.width - 2 * self.x;
+        height: T.rem * 1.44;
+        font-size: T.rem * 1.12;
+        text: Desk.jobs[root.part.at];
+    }
+    if !Desk.mouse-test && Desk.job-changed[root.part.at]: Unsaved {
+        x: parent.width - self.width - T.rem * 0.7;
+        y: parent.height - self.height - T.rem * 0.85;
+    }
+    if root.verified: Icon { x: parent.width - self.width - T.rem * 0.5; y: T.rem * 0.25; shape: I.check; colour: T.good; }
+}
+
+component Jobs inherits Panel {
+    in property <length> room;
+    property <length> line: min(T.rem * 2.9, (root.room - T.rem * 7.6) / 6.6);
+    property <length> each: (root.width - T.rem * 2.2 - 3 * T.rem * 0.4) / 4;
+    property <string> now: Desk.jobs[Desk.part];
+    height: T.rem * 5.2 + 6 * (root.line + T.rem * 0.25);
+    Head { x: T.rem * 1.1; y: T.rem * 0.9; height: T.rem * 1.5; text: Parts.name(Desk.part); }
+    for g[c] in [
+        { name: "Clicks", jobs: ["Left click", "Right click", "Middle click", "Back", "Forward"] },
+        { name: "Mouse", jobs: ["DPI up", "DPI down", "DPI shift", "Next profile", "Scroll left", "Scroll right"] },
+        { name: "Media", jobs: ["Play or pause", "Next track", "Previous track", "Mute", "Volume up", "Volume down"] },
+        { name: "Keys", jobs: ["Copy", "Paste", "Undo", "Task view", "Keys you press", "Nothing"] },
+    ]: Rectangle {
+        x: T.rem * 1.1 + c * (root.each + T.rem * 0.4);
+        y: T.rem * 2.9;
+        width: root.each;
+        height: parent.height - self.y;
+        Bold { x: T.rem * 0.6; y: 0; height: T.rem * 1.3; text: g.name; }
+        for j[i] in g.jobs: Press {
+            y: T.rem * 1.55 + i * (root.line + T.rem * 0.25);
+            height: root.line;
+            corner: T.rem * 0.4;
+            label: j;
+            on: root.now == j || (j == "Keys you press" && Desk.own-keys);
+            background: self.on ? T.ink : self.hover ? T.ctl-hover : transparent;
+            clicked => { Desk.job-picked(j); }
+            Txt {
+                x: T.rem * 0.6;
+                width: parent.width - T.rem * 0.7;
+                text: j;
+                color: parent.on ? T.on-ink : T.ink;
+                font-weight: parent.on ? 600 : 400;
+            }
+        }
+    }
+}
+
+component Recorder inherits Panel {
+    height: T.rem * 10.5;
+    Head { x: T.rem * 1.1; y: T.rem * 0.9; height: T.rem * 1.5; text: Parts.name(Desk.part); }
+    ears := FocusScope {
+        key-pressed(e) => {
+            Desk.key-heard(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt);
+            accept
+        }
+    }
+    Timer {
+        property <bool> done;
+        interval: 30ms;
+        running: !self.done;
+        triggered => {
+            self.done = true;
+            ears.focus();
+        }
+    }
+    if Desk.recorded.length == 0: Txt {
+        x: T.rem * 1.1;
+        y: T.rem * 3.2;
+        height: T.rem * 3;
+        text: "Press a key, with Ctrl, Shift, or Alt if you like";
+    }
+    HorizontalLayout {
+        x: T.rem * 1.1;
+        y: T.rem * 3.65;
+        height: T.rem * 2.1;
+        spacing: T.rem * 0.5;
+        alignment: start;
+        for k in Desk.recorded: Rectangle {
+            width: word.preferred-width + T.rem * 1.5;
+            border-radius: T.rem * 0.4;
+            background: T.ctl-hover;
+            word := Bold { text: k; font-size: T.rem * 1.12; }
+        }
+    }
+    HorizontalLayout {
+        x: T.rem * 1.1;
+        y: T.rem * 7;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.5;
+        alignment: start;
+        if Desk.recorded.length > 0: Btn { text: "Use these keys"; go: true; clicked => { Desk.keys-used(); } }
+        Btn { text: "Cancel"; clicked => { Desk.recording = false; } }
+    }
+}
+
+component ButtonTestPanel inherits Panel {
+    in property <length> room;
+    height: min(root.room - T.rem * 1.4, T.rem * 23.4);
+    VerticalLayout {
+        padding: T.rem * 1.1;
+        spacing: T.rem * 0.5;
+        Head { text: "Test buttons"; height: T.rem * 1.7; }
+        Soft { text: "Choose a button, then press it over the test area."; height: T.rem * 1.4; }
+        HorizontalLayout {
+            height: T.rem * 1.7;
+            spacing: T.rem * 0.7;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: T.rem * 0.35;
+                background: T.ctl;
+                border-radius: self.height / 2;
+                horizontal-stretch: 1;
+                Rectangle { width: parent.width * Desk.mouse-test-count / 11; border-radius: parent.border-radius; background: T.good; }
+            }
+            Txt { text: Desk.mouse-test-count + " of 11 checked"; }
+        }
+        Rectangle { height: 1px; background: T.line; }
+        HorizontalLayout {
+            height: T.rem * 1.6;
+            spacing: T.rem;
+            Bold { text: Parts.name(Desk.part); horizontal-stretch: 1; }
+            Txt { text: Desk.mouse-test-expected; }
+        }
+        Txt { text: Desk.mouse-test-note; height: T.rem * 1.5; color: Desk.mouse-test-buttons[Desk.part] ? T.good : T.ink; }
+        Soft { text: Desk.mouse-test-input == "" ? "Windows input will appear here" : "Windows input: " + Desk.mouse-test-input; height: T.rem * 1.4; }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: T.rem * 2;
+            border-radius: T.rem * 0.55;
+            border-width: 1px;
+            border-color: pad.has-hover ? T.ink : T.line;
+            background: pad.has-hover ? T.ctl : T.mat;
+            Txt { horizontal-alignment: center; text: "Test area"; }
+            pad := TouchArea {
+                mouse-cursor: crosshair;
+                changed has-hover => { Desk.mouse-test-capture = self.has-hover; }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.touch-finger-id == 0) {
+                        if (event.button == PointerEventButton.left) { Desk.mouse-test-pointer("left"); }
+                        if (event.button == PointerEventButton.right) { Desk.mouse-test-pointer("right"); }
+                        if (event.button == PointerEventButton.middle) { Desk.mouse-test-pointer("middle"); }
+                        if (event.button == PointerEventButton.back) { Desk.mouse-test-pointer("back"); }
+                        if (event.button == PointerEventButton.forward) { Desk.mouse-test-pointer("forward"); }
+                    }
+                }
+                scroll-event(event) => {
+                    if (abs(event.delta-x / 1px) > abs(event.delta-y / 1px)) {
+                        // Winit inverts Windows’ horizontal wheel delta before Slint receives it.
+                        Desk.mouse-test-pointer(event.delta-x > 0px ? "tilt-left" : "tilt-right");
+                    } else if (event.delta-y != 0px) {
+                        Desk.mouse-test-pointer(event.delta-y > 0px ? "scroll-up" : "scroll-down");
+                    }
+                    accept
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: T.rem * 0.5;
+            alignment: end;
+            Btn { text: "Retry"; clicked => { Desk.mouse-test-retry(); } }
+            Btn { text: "Done"; go: true; clicked => { Desk.mouse-test-run(false); } }
+        }
+    }
+}
+
+component MousePage inherits Rectangle {
+    property <length> panel: min(root.width * 0.42, T.rem * 37);
+    property <length> k: root.height * 0.92 / 150;
+    property <length> cw: max(T.rem * 12, min(root.width * 0.09, T.rem * 17));
+    property <length> between: T.rem * 2.2;
+    property <length> lx: max(T.rem, (root.width - root.panel - 2 * root.cw - 84 * root.k - 2 * root.between) / 2);
+    property <length> mx: root.lx + root.cw + root.between;
+    property <length> my: root.height - 137 * root.k;
+    property <length> rx: root.mx + 84 * root.k + root.between;
+    property <length> gap: T.rem * 0.45;
+    property <length> ch: min(T.rem * 4.4, (root.height - T.rem * 1.4 - 5 * root.gap) / 6);
+    pure function tall(n: int) -> length { return n * (root.ch + root.gap) - root.gap; }
+    // A column sits level with the parts it points at, as far as there's room.
+    pure function top(n: int, mean: float) -> length {
+        return max(T.rem * 0.7, min(root.my + mean * root.k - root.tall(n) / 2, root.height - root.tall(n) - T.rem * 0.7));
+    }
+    property <length> ly: root.top(6, 45.083);
+    property <length> ry: root.top(5, 33);
+    clip: true;
+    background: T.mat;
+    Image {
+        x: root.mx - 12 * root.k;
+        y: root.my - 27 * root.k;
+        width: 112 * root.k;
+        height: 166 * root.k;
+        image-fit: fill;
+        source: Desk.mouse-picture(self.width);
+    }
+    // The cord, above where the picture ends.
+    Rectangle {
+        x: root.mx + 50.2 * root.k;
+        y: 0;
+        width: 3.2 * root.k;
+        height: max(0px, root.my - 26.5 * root.k);
+        background: #050505;
+    }
+    // Its parts can be clicked too. The numbers are around each one, in millimetres.
+    for p in [{ at: 0, x: 25.6, y: 1.5, w: 21, h: 60.5 }, { at: 1, x: 57.4, y: 1.5, w: 20.4, h: 60.5 }, { at: 6, x: 47.6, y: 15, w: 2.2, h: 20 }, { at: 7, x: 54.2, y: 15, w: 2.2, h: 20 }, { at: 2, x: 49.8, y: 11.5, w: 4.4, h: 27.5 }, { at: 8, x: 47.6, y: 51.5, w: 8.8, h: 11 }, { at: 9, x: 22.6, y: 13.5, w: 5.8, h: 14.9 }, { at: 10, x: 21.4, y: 29.6, w: 5, h: 14.4 }, { at: 5, x: 18.2, y: 45.4, w: 7, h: 17 }, { at: 3, x: 16, y: 62.6, w: 7.6, h: 20 }, { at: 4, x: 9.4, y: 46, w: 8, h: 17.6 }]: TouchArea {
+        x: root.mx + p.x * root.k;
+        y: root.my + p.y * root.k;
+        width: p.w * root.k;
+        height: p.h * root.k;
+        mouse-cursor: pointer;
+        clicked => {
+            Tip.clicks += 1;
+            Desk.part-picked(p.at);
+        }
+    }
+    for p[i] in Parts.left: Lead {
+        part: p;
+        from-x: root.lx + root.cw;
+        from-y: root.ly + i * (root.ch + root.gap) + root.ch / 2;
+        mouse-x: root.mx;
+        mouse-y: root.my;
+        k: root.k;
+    }
+    for p[i] in Parts.right: Lead {
+        part: p;
+        right: true;
+        from-x: root.rx;
+        from-y: root.ry + i * (root.ch + root.gap) + root.ch / 2;
+        mouse-x: root.mx;
+        mouse-y: root.my;
+        k: root.k;
+    }
+    for p[i] in Parts.left: Callout {
+        part: p;
+        x: root.lx;
+        y: root.ly + i * (root.ch + root.gap);
+        width: root.cw;
+        height: root.ch;
+    }
+    for p[i] in Parts.right: Callout {
+        part: p;
+        x: root.rx;
+        y: root.ry + i * (root.ch + root.gap);
+        width: root.cw;
+        height: root.ch;
+    }
+    if Desk.panel == "" && Desk.mouse-known && !Desk.recording && !Desk.mouse-test: Jobs {
+        x: parent.width - self.width - T.rem;
+        y: T.rem * 0.7;
+        width: root.panel - T.rem;
+        room: root.height;
+    }
+    if Desk.panel == "" && Desk.recording: Recorder {
+        x: parent.width - self.width - T.rem;
+        y: T.rem * 0.7;
+        width: root.panel - T.rem;
+    }
+    if Desk.panel == "" && Desk.mouse-test: ButtonTestPanel {
+        x: parent.width - self.width - T.rem;
+        y: T.rem * 0.7;
+        width: root.panel - T.rem;
+        room: root.height;
+    }
+}
+
+component MouseDock inherits Rectangle {
+    property <length> gap: T.rem * 2.2;
+    property <length> unit: (root.width - 2 * root.gap) / 3.4;
+    property <length> w1: root.unit * 1.7;
+    property <length> w2: root.unit * 0.7;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.w1;
+        height: 100%;
+        property <length> each: (self.width - 4 * T.rem * 0.5) / 5;
+        Bold { x: 0; y: 0; height: T.rem * 1.75; text: "DPI"; }
+        for v[i] in Desk.levels: Press {
+            x: i * (parent.each + T.rem * 0.5);
+            y: T.rem * 2.2;
+            width: parent.each;
+            height: T.rem * 3.4;
+            on: Desk.level == i;
+            label: v + " DPI";
+            background: self.hover ? T.ctl-hover : T.ctl;
+            border-width: self.on ? 2px : 0px;
+            border-color: T.ink;
+            clicked => { Desk.level-picked(i); }
+            HorizontalLayout {
+                alignment: center;
+                spacing: T.rem * 0.45;
+                Txt { text: v; font-size: T.rem * 1.12; font-weight: Desk.level == i ? 600 : 400; }
+                if Desk.level-changed[i]: VerticalLayout { alignment: center; Unsaved { } }
+            }
+        }
+        Slider {
+            x: 0;
+            y: T.rem * 6.83;
+            width: parent.width - T.rem * 5.6;
+            label: "DPI";
+            value-text: Desk.levels[Desk.level];
+            value: Desk.level-place;
+            held => { Desk.held(); }
+            moved(v) => { Desk.level-moved(v); }
+            let-go => { Desk.let-go("DPI"); }
+        }
+        Input {
+            x: parent.width - self.width;
+            y: T.rem * 6.6;
+            width: T.rem * 4.6;
+            height: T.rem * 2.15;
+            label: "DPI";
+            kind: number;
+            text: Desk.levels[Desk.level];
+            property <int> real: Desk.levels[Desk.level];
+            changed real => { self.text = self.real; }
+            accepted(t) => { Desk.level-typed(t); self.text = Desk.levels[Desk.level]; Tip.clicks += 1; }
+            left(t) => { Desk.level-typed(t); self.text = Desk.levels[Desk.level]; }
+            changed editing => { Desk.typing = self.editing; }
+        }
+        HorizontalLayout {
+            x: 0;
+            y: T.rem * 9.85;
+            height: T.rem * 2.15;
+            spacing: T.rem * 0.5;
+            alignment: start;
+            Btn { text: "Mouse starts on this"; on: Desk.level == Desk.starts; icon: self.on ? I.check : ""; clicked => { Desk.start-here(); } }
+            Btn {
+                text: "Thumb trigger uses this";
+                tip: "The speed while you hold the thumb trigger";
+                on: Desk.level == Desk.shifts;
+                icon: self.on ? I.check : "";
+                clicked => { Desk.shift-here(); }
+            }
+        }
+    }
+    Rectangle {
+        x: root.w1 + root.gap;
+        y: 0;
+        width: root.w2;
+        height: 100%;
+        rate := Press {
+            x: 0;
+            y: 0;
+            width: said.preferred-width;
+            height: T.rem * 1.75;
+            label: "Polling rate, Hz";
+            tip: "Times a second the mouse reports to the PC";
+            said := Bold { x: 0; text: "Polling rate, Hz"; }
+        }
+        Seg {
+            x: 0;
+            y: T.rem * 2.2;
+            width: 100%;
+            options: Desk.rates;
+            chosen: Desk.rate-place;
+            picked(n) => { Desk.rate-picked(n); }
+        }
+    }
+    VerticalLayout {
+        x: root.w1 + root.w2 + 2 * root.gap;
+        y: 0;
+        width: root.width - self.x;
+        alignment: start;
+        HorizontalLayout {
+            spacing: T.rem * 0.5;
+            alignment: start;
+            if Desk.changes.length > 0 && !Desk.saving && !Desk.mouse-bad: VerticalLayout { alignment: center; Unsaved { } }
+            if Desk.changes.length == 0 && !Desk.saving && !Desk.mouse-bad: VerticalLayout { alignment: center; Icon { shape: I.check; colour: T.good; } }
+            Txt {
+                height: Desk.mouse-bad ? self.preferred-height : T.rem * 1.75;
+                width: Desk.mouse-bad ? root.width - root.w1 - root.w2 - 2 * root.gap : self.preferred-width;
+                wrap: Desk.mouse-bad ? word-wrap : no-wrap;
+                text: Desk.mouse-note;
+                color: Desk.mouse-bad ? T.bad : Desk.changes.length == 0 && !Desk.saving ? T.good : T.ink;
+            }
+        }
+        Rectangle { height: T.rem * 0.45; }
+        if Desk.changes.length > 0: VerticalLayout {
+            padding-top: T.rem * 0.2;
+            padding-bottom: T.rem * 0.5;
+            spacing: T.rem * 0.15;
+            for i in min(3, Desk.changes.length): HorizontalLayout {
+                height: T.rem * 1.3;
+                Soft { text: Desk.changes[i].what; horizontal-stretch: 1; }
+                Txt { text: Desk.changes[i].now; }
+            }
+        }
+        Rectangle { height: Desk.changes.length > 0 ? T.rem * 0.3 : 0px; }
+        HorizontalLayout {
+            spacing: T.rem * 0.5;
+            alignment: start;
+            if !Desk.mouse-test: Btn { text: "Test buttons"; enabled: !Desk.saving; clicked => { Desk.mouse-test-run(true); } }
+            if !Desk.mouse-test && Desk.changes.length > 0: Btn { text: "Save to mouse"; go: true; enabled: !Desk.saving; clicked => { Desk.mouse-save(); } }
+            if !Desk.mouse-test && Desk.changes.length == 0 && Desk.can-put-back: Btn { text: "Put the old settings back"; icon: I.undo; enabled: !Desk.saving; clicked => { Desk.mouse-put-back(); } }
+        }
+    }
+}
+
+// ---- over the desk ----
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+    height: T.rem * 2.15;
+    spacing: T.rem * 0.5;
+    Head { text: root.text; horizontal-stretch: 1; }
+    @children
+    Btn { icon: I.close; label: "Close"; clicked => { Desk.panel = ""; } }
+}
+
+component FixRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <float> value; // 0 to 1
+    in property <string> says;
+    in property <int> which;
+    spacing: T.rem * 0.7;
+    height: T.rem * 1.7;
+    Txt { text: root.name; width: T.rem * 4.2; }
+    Slider {
+        horizontal-stretch: 1;
+        label: root.name;
+        value-text: root.says;
+        value: root.value;
+        held => { Desk.held(); }
+        moved(v) => { Desk.tune-moved(root.which, v); }
+        let-go => { Desk.let-go("colour match"); }
+    }
+    Txt { text: root.says; width: T.rem * 5.4; horizontal-alignment: right; }
+}
+
+component Setup inherits Panel {
+    width: T.rem * (Desk.setup-wide ? 50 : 29);
+    height: list.preferred-height;
+    init => { Desk.setup-opened(); }
+    // The tray takes Alt+Space by itself once another program lets go of it.
+    Timer { interval: 2s; running: Desk.search && Desk.setup-tab == 2; triggered => { Desk.setup-opened(); } }
+    list := VerticalLayout {
+        padding: T.rem * 1.1;
+        padding-top: T.rem * 0.9;
+        padding-bottom: T.rem;
+        Heading { text: "Settings"; }
+        Rectangle { height: T.rem * 0.7; }
+        if Desk.private-build: Seg { options: ["General", "Colour match", "Shortcuts", "About"]; chosen: Desk.setup-tab; picked(n) => { Desk.setup-tab = n; } }
+        if !Desk.private-build: Seg {
+            options: ["General", "Shortcuts", "About"];
+            chosen: Desk.setup-tab == 0 ? 0 : Desk.setup-tab - 1;
+            picked(n) => { Desk.setup-tab = n == 0 ? 0 : n + 1; }
+        }
+        Rectangle { height: T.rem * 0.6; }
+        if Desk.setup-tab == 0: VerticalLayout {
+            if Desk.has-sign-in: WideSwitch { text: "Start with Windows"; on: Desk.sign-in; clicked => { Desk.flip("sign-in"); } }
+            if Desk.private-build: WideSwitch { text: "Lights off while the PC is locked"; on: Desk.lock-off; clicked => { Desk.flip("lock-off"); } }
+            WideSwitch { text: "Keep running when I close the window"; on: Desk.stay; clicked => { Desk.flip("stay"); } }
+            WideSwitch {
+                text: "Microphone icon by the clock";
+                tip: "Which apps are listening, and one switch that mutes every microphone";
+                on: Desk.mic;
+                clicked => { Desk.flip("mic"); }
+            }
+            if Desk.private-build: WideSwitch {
+                text: "Exit Steam after I close its window";
+                tip: "Leaves Steam running during games, downloads, and calls";
+                on: Desk.steam-leaves;
+                clicked => { Desk.flip("steam-leaves"); }
+            }
+            Rectangle {
+                height: T.rem * 2.9;
+                Rectangle { y: 0; height: 1px; background: T.line; }
+                Txt { x: 0; text: "Rocker's icon by the clock"; }
+                Btn {
+                    x: parent.width - self.width;
+                    text: "Windows settings";
+                    label: "Show Rocker's icon, in Windows settings";
+                    tip: "Opens Windows settings. Windows hides new icons until you allow them.";
+                    clicked => { Desk.show-icon(); }
+                }
+            }
+        }
+        if Desk.private-build && Desk.setup-tab == 1: VerticalLayout {
+            spacing: T.rem * 0.5;
+            Seg { options: Desk.memory-count == 2 ? ["Keyboard", "Mousemat", "Motherboard", "Memory"] : ["Keyboard", "Mousemat", "Motherboard"]; chosen: Desk.match-light; picked(n) => { Desk.match-picked(n); } }
+            HorizontalLayout {
+                spacing: T.rem * 1.6;
+                VerticalLayout {
+                    alignment: start;
+                    width: Desk.setup-wide ? T.rem * 23.1 : T.rem * 26.8;
+                    FixRow { which: 0; name: "Depth"; value: Desk.depth / 100; says: round(Desk.depth) + "%"; }
+                    FixRow {
+                        which: 1;
+                        name: "Warmth";
+                        value: Desk.warmth / 100 + 0.5;
+                        says: Desk.warmth > 0 ? round(Desk.warmth) + " warmer" : Desk.warmth < 0 ? round(-Desk.warmth) + " cooler" : "0";
+                    }
+                    FixRow {
+                        which: 2;
+                        name: "Tint";
+                        value: Desk.tint / 100 + 0.5;
+                        says: Desk.tint > 0 ? round(Desk.tint) + " pinker" : Desk.tint < 0 ? round(-Desk.tint) + " greener" : "0";
+                    }
+                    Rectangle { height: T.rem * 0.4; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: T.rem * 0.5;
+                        Btn { text: "Show white"; clicked => { Desk.try-colour("FFFFFF"); } }
+                        Btn { text: "Reset"; clicked => { Desk.tune-reset(); } }
+                    }
+                }
+                if Desk.setup-wide: VerticalLayout {
+                    alignment: start;
+                    width: T.rem * 23.1;
+                    HorizontalLayout {
+                        height: T.rem * 1.75;
+                        Press {
+                            width: order.preferred-width;
+                            label: "Colour order, 5V headers";
+                            tip: "Change this if red shows as another colour. The two 12V headers have no order to set.";
+                            order := Bold { x: 0; text: "Colour order, 5V headers"; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn { height: T.rem * 1.75; text: "Show red"; clicked => { Desk.try-colour("FF0000"); } }
+                    }
+                    for o[i] in Desk.orders: HorizontalLayout {
+                        padding-top: T.rem * 0.35;
+                        Txt { text: "5V " + (i + 1); width: T.rem * 4.4; }
+                        Seg {
+                            width: T.rem * 18.7;
+                            options: Desk.order-names;
+                            chosen: o;
+                            picked(n) => { Desk.order-picked(i, n); }
+                        }
+                    }
+                }
+            }
+        }
+        if Desk.setup-tab == 2: VerticalLayout {
+            if Desk.can-take-over: WideSwitch {
+                text: "Open Running now with Ctrl+Shift+Esc";
+                tip: "Windows asks you once. If this can't open, Windows' own does";
+                on: Desk.takes-over;
+                clicked => { Desk.take-over(); }
+            }
+            WideSwitch {
+                // It says the one that works, because PowerToys Run or another program may have Alt+Space.
+                property <bool> other: Desk.search && Desk.search-words == "Ctrl Alt Space";
+                // While it's on and the tray hasn't said, it claims no shortcut.
+                text: self.other ? "Search with Ctrl+Alt+Space" : !Desk.search || Desk.search-words == "Alt Space" ? "Search with Alt+Space"
+                    : Desk.search-words == "No shortcut" ? "Search, but both its shortcuts are taken" : "Search with a shortcut";
+                tip: self.other ? "Another program has Alt+Space. Rocker takes it once that program lets go"
+                    : Desk.search && Desk.search-words == "No shortcut" ? "Other programs have Alt+Space and Ctrl+Alt+Space. Rocker takes one once it's free"
+                    : "Apps, files, and settings. If another program has Alt+Space, it's Ctrl+Alt+Space";
+                on: Desk.search;
+                clicked => { Desk.flip("search"); }
+            }
+            if Desk.search: Rectangle {
+                height: T.rem * 2.9;
+                Rectangle { y: 0; height: 1px; background: T.line; }
+                Txt { x: 0; text: "What you've opened from the search"; }
+                Btn { x: parent.width - self.width; text: "Forget it"; clicked => { Desk.ask-tray("forget"); } }
+            }
+            WideSwitch {
+                text: "Preview a file with Space";
+                tip: "In File Explorer and on the desktop. Space again closes it. While PowerToys is running, it stays out of the way";
+                on: Desk.space;
+                clicked => { Desk.flip("space"); }
+            }
+            Rectangle {
+                height: T.rem * 2.9;
+                Rectangle { y: 0; height: 1px; background: T.line; }
+                Txt { x: 0; text: "Clipboard history, Ctrl+Alt+V"; }
+                Btn { x: parent.width - self.width; text: "Open it"; label: "Open clipboard history"; clicked => { Desk.panel = ""; Desk.ask-tray("clips"); } }
+            }
+            Rectangle {
+                height: T.rem * 2.9;
+                Rectangle { y: 0; height: 1px; background: T.line; }
+                Txt { x: 0; text: "Windows' own Task Manager"; }
+                Btn { x: parent.width - self.width; text: "Open it"; label: "Open Windows Task Manager"; clicked => { Desk.panel = ""; Desk.windows-own(); } }
+            }
+        }
+        if Desk.setup-tab == 3: VerticalLayout {
+            padding-top: T.rem * 0.7;
+            spacing: T.rem * 0.45;
+            HorizontalLayout {
+                alignment: start;
+                spacing: T.rem * 0.75;
+                Image {
+                    width: T.rem * 2.8;
+                    height: T.rem * 2.8;
+                    source: Theme.mark(-1, 0, self.width, Theme.version);
+                    accessible-role: image;
+                    accessible-label: "Rocker";
+                }
+                Text {
+                    height: T.rem * 2.8;
+                    text: "Rocker";
+                    color: T.ink;
+                    font-size: T.rem * 2.2;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            Rectangle { height: T.rem * 0.3; }
+            Txt { height: T.rem * 1.3; text: "Version 0.1.0"; }
+            Txt { height: T.rem * 1.3; text: "Nothing is sent anywhere."; }
+        }
+    }
+}
+
+component LooksPanel inherits Panel {
+    in property <length> room;
+    property <int> rows: ceil(Desk.looks.length / 2);
+    property <length> each: T.rem * 3.3;
+    property <length> across: (root.width - T.rem * 3.8) / 2;
+    width: T.rem * 47;
+    height: T.rem * 4.15 + min(max(1, root.rows) * root.each, root.room - T.rem * 4.15);
+    Heading {
+        x: T.rem * 1.1;
+        y: T.rem * 0.9;
+        width: parent.width - 2 * self.x;
+        text: "Looks";
+        Btn { text: "Import"; icon: I.download; clicked => { Desk.look-import(); } }
+    }
+    if Desk.looks.length == 0: Soft { x: T.rem * 1.1; y: T.rem * 3.75; height: T.rem * 2.7; text: "Nothing saved yet"; }
+    Flickable {
+        x: 0;
+        y: T.rem * 3.75 - 4px;
+        width: parent.width;
+        height: parent.height - self.y - T.rem * 0.4;
+        content-width: self.width;
+        content-height: root.rows * root.each + 8px;
+        for l[i] in Desk.looks: HorizontalLayout {
+            x: T.rem * 1.1 + mod(i, 2) * (root.across + T.rem * 1.6);
+            y: 4px + floor(i / 2) * root.each;
+            width: root.across;
+            height: T.rem * 2.7;
+            spacing: T.rem * 0.5;
+            Mini { width: T.rem * 5.6; look: l; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Input {
+                    height: T.rem * 2.15;
+                    label: "Name";
+                    text: l.name;
+                    accepted(t) => { Desk.look-rename(l.name, t); Tip.clicks += 1; }
+                    left(t) => { Desk.look-rename(l.name, t); }
+                    changed editing => { Desk.typing = self.editing; }
+                }
+            }
+            for b in [{ icon: I.copy, tip: "Copy" }, { icon: I.upload, tip: "Export to a file" }, { icon: I.bin, tip: "Delete" }]: VerticalLayout {
+                alignment: center;
+                Btn {
+                    icon: b.icon;
+                    tip: b.tip;
+                    label: b.tip + " " + l.name;
+                    clicked => {
+                        if (b.tip == "Copy") { Desk.look-copy(l.name); }
+                        else if (b.tip == "Delete") { Desk.look-forget(l.name); }
+                        else { Desk.look-export(l.name); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Something he should know, over the bottom of the desk.
+component Note inherits Panel {
+    in property <string> text;
+    in property <bool> bad;
+    callback acted;
+    width: min(words.preferred-width + T.rem * 4.6, root.parent-width);
+    in property <length> parent-width;
+    height: T.rem * 3.05;
+    border-color: root.bad ? T.bad : T.line;
+    border-radius: T.rem * 0.8;
+    words := Txt { x: T.rem; width: parent.width - T.rem * 4.1; text: root.text; accessible-role: AccessibleRole.text; }
+    Btn { x: root.width - self.width - T.rem * 0.45; icon: I.close; label: "Close"; clicked => { root.acted(); } }
+}
+
+// ---- the dock ----
+
+component Tile inherits Press {
+    in property <Choice> choice;
+    in property <bool> off;
+    in property <string> detail;
+    property <length> detail-height: root.detail == "" ? 0px : T.rem * 1.3;
+    label: root.choice.label + (root.detail == "" ? "" : ", " + root.detail);
+    tip: root.choice.tip;
+    background: root.hover ? T.ctl-hover : T.ctl;
+    border-width: root.on ? 2px : 0px;
+    border-color: T.ink;
+    opacity: root.off && !root.hover && !root.focused ? 0.45 : 1;
+    Chip {
+        x: T.rem * 0.55;
+        y: T.rem * 0.5;
+        width: parent.width - 2 * self.x;
+        height: parent.height - T.rem * 2.4 - root.detail-height;
+        effect: root.choice.id;
+        now: Desk.now;
+    }
+    Txt {
+        x: T.rem * 0.55;
+        y: parent.height - self.height - T.rem * 0.35 - root.detail-height;
+        width: parent.width - 2 * self.x;
+        height: T.rem * 1.3;
+        text: root.choice.label;
+        font-weight: root.on ? 600 : 400;
+    }
+    if root.detail != "": Soft {
+        x: T.rem * 0.55;
+        y: parent.height - self.height - T.rem * 0.35;
+        width: parent.width - 2 * self.x;
+        height: root.detail-height;
+        text: root.detail;
+    }
+}
+
+component EffectColumn inherits Rectangle {
+    property <int> across: Desk.effects.length > 4 ? 4 : 2;
+    property <length> tw: (root.width - (root.across - 1) * T.rem * 0.5) / root.across;
+    property <length> th: (root.height - T.rem * 2.7) / 2;
+    Bold { x: 0; y: 0; height: T.rem * 1.75; text: "Effect"; }
+    for e[i] in Desk.effects: Tile {
+        x: mod(i, root.across) * (root.tw + T.rem * 0.5);
+        y: T.rem * 2.2 + floor(i / root.across) * (root.th + T.rem * 0.5);
+        width: root.tw;
+        height: root.th;
+        choice: e;
+        detail: Desk.selected == 3 && e.id == "solid" && Desk.orders.length > 0 ? Desk.orders.length + " × 5V and 2 × 12V together" : "";
+        off: !Desk.lit;
+        on: Desk.lit && Desk.effect == e.id;
+        clicked => { Desk.effect-picked(e.id); }
+    }
+}
+
+component Swatch inherits Press {
+    in property <Paint> paint;
+    width: T.rem * 1.85;
+    height: self.width;
+    corner: T.rem * 0.4;
+    background: root.paint.colour;
+    label: root.paint.name;
+    tip: root.paint.name;
+    on: root.paint.on;
+    clicked => { Desk.colour-used(root.paint.hex); }
+    if root.paint.on: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: T.rem * 0.4 + 4px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+    if root.hover && !root.paint.on: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: T.rem * 0.4 + 2px;
+        border-width: 2px;
+        border-color: T.line;
+    }
+}
+
+component ColourColumn inherits Rectangle {
+    HorizontalLayout {
+        x: 0;
+        y: -0.2 * T.rem;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.5;
+        alignment: start;
+        Bold { text: "Colour"; }
+        if Desk.colour-count >= 0: Seg {
+            natural: true;
+            options: ["One", "Two", "Random"];
+            chosen: Desk.colour-count == 0 ? 2 : Desk.colour-count - 1;
+            picked(n) => { Desk.count-picked(n == 2 ? 0 : n + 1); }
+        }
+    }
+    if !(Desk.no-colour && Desk.lit): Input {
+        x: parent.width - self.width;
+        y: 0;
+        width: T.rem * 5.7;
+        label: "Colour code";
+        hint: "Mixed";
+        text: Desk.hex;
+        property <string> real: Desk.hex;
+        changed real => { if (!self.editing) { self.text = self.real; } }
+        accepted(t) => { Desk.hex-entered(t); Tip.clicks += 1; }
+        left(t) => { Desk.hex-entered(t); self.text = Desk.hex; }
+        changed editing => { Desk.typing = self.editing; }
+    }
+    field := Field {
+        x: 0;
+        y: T.rem * 2.55;
+        width: 100%;
+        height: parent.height - T.rem * 2.55 - T.rem * 4.85;
+        opacity: Desk.no-colour && !self.hover ? 0.45 : 1;
+        has-colour: !Desk.no-colour && !Desk.mixed;
+        hue: Desk.hue;
+        sat: Desk.sat;
+        now: Desk.now;
+        two: Desk.colour-count == 2;
+        other-hue: Desk.other-hue;
+        other-sat: Desk.other-sat;
+        other: Desk.other;
+        name: Desk.colour-name;
+        swapped => { Desk.slot-picked(1 - Desk.slot); }
+        held => { Desk.held(); }
+        picked(h, s) => { Desk.colour-picked(h, s); }
+        let-go => { Desk.let-go("colour"); }
+    }
+    Soft { x: 0; y: parent.height - T.rem * 4.15; height: T.rem * 1.85; text: "Saved"; }
+    if Desk.saved.length == 0 && !Desk.can-keep: Soft { x: T.rem * 4; y: parent.height - T.rem * 4.15; height: T.rem * 1.85; text: "Choose a colour to save it"; }
+    HorizontalLayout {
+        x: T.rem * 4;
+        y: parent.height - T.rem * 4.15;
+        height: T.rem * 1.85;
+        spacing: T.rem * 0.45;
+        alignment: start;
+        for c in Desk.saved: Swatch { paint: c; }
+        if Desk.can-keep: Press {
+            width: T.rem * 1.85;
+            corner: T.rem * 0.4;
+            background: self.hover ? T.ctl-hover : T.ctl;
+            label: Desk.kept ? "Remove this colour" : "Save this colour";
+            tip: self.label;
+            clicked => { Desk.keep(); }
+            Icon { shape: Desk.kept ? I.bin : I.plus; }
+        }
+    }
+    if Desk.recent.length > 0: Soft { x: 0; y: parent.height - T.rem * 1.85; height: T.rem * 1.85; text: "Recent"; }
+    HorizontalLayout {
+        x: T.rem * 4;
+        y: parent.height - T.rem * 1.85;
+        height: T.rem * 1.85;
+        spacing: T.rem * 0.45;
+        alignment: start;
+        for c in Desk.recent: Swatch { paint: c; }
+    }
+}
+
+component LevelColumn inherits Rectangle {
+    opacity: Desk.lit ? 1 : 0.45;
+    if Desk.has-brightness: Bold { x: 0; y: 0; height: T.rem * 1.75; text: "Brightness"; }
+    if Desk.has-brightness: Txt { x: parent.width - self.width; y: 0; height: T.rem * 1.75; text: Desk.brightness-text; }
+    if Desk.has-brightness: Slider {
+        y: T.rem * 2.2;
+        label: "Brightness";
+        value-text: Desk.brightness-text;
+        value: Desk.brightness;
+        held => { Desk.held(); }
+        moved(v) => { Desk.brightness-moved(v); }
+        let-go => { Desk.let-go("brightness"); }
+    }
+    if Desk.has-speed: Bold { x: 0; y: T.rem * 3.9; height: T.rem * 1.75; text: "Speed"; }
+    if Desk.has-speed: Seg {
+        y: T.rem * 6.1;
+        options: ["Slow", "Normal", "Fast"];
+        chosen: Desk.speed;
+        picked(n) => { Desk.speed-picked(n); }
+    }
+    if Desk.has-direction: Bold { x: 0; y: T.rem * (Desk.has-speed ? 8.55 : 3.9); height: T.rem * 1.75; text: "Direction"; }
+    if Desk.has-direction: Seg {
+        y: T.rem * (Desk.has-speed ? 10.75 : 6.1);
+        options: ["Left", "Right"];
+        icons: [I.left, I.right];
+        chosen: Desk.direction;
+        picked(n) => { Desk.direction-picked(n); }
+    }
+}
+
+component Looks inherits Rectangle {
+    in property <bool> wide;
+    in property <length> tall; // the whole window, title bar and all
+    property <int> across: root.wide ? 3 : 2;
+    property <int> room: root.across * 2;
+    property <int> page: 0;
+    property <int> first: min(root.page * root.room, max(0, ceil(Desk.looks.length / root.room) - 1) * root.room);
+    property <length> each: (root.width - (root.across - 1) * T.rem * 0.9) / root.across;
+    property <length> art: clamp(root.tall * 0.059, T.rem * 3.9, T.rem * 7.6);
+    property <int> naming: Desk.naming;
+    changed naming => { if (self.naming >= 0) { self.page = floor(self.naming / self.room); } }
+    Bold { x: 0; y: 0; height: T.rem * 1.75; text: "Looks"; }
+    HorizontalLayout {
+        x: parent.width - self.preferred-width;
+        y: -0.2 * T.rem;
+        width: self.preferred-width;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.5;
+        if Desk.looks.length > root.room: Btn { icon: I.before; label: "Earlier looks"; enabled: root.first > 0; clicked => { root.page = root.first / root.room - 1; } }
+        if Desk.looks.length > root.room: Btn { icon: I.after; label: "More looks"; enabled: root.first + root.room < Desk.looks.length; clicked => { root.page = root.first / root.room + 1; } }
+        Btn { icon: I.pencil; label: "Edit looks"; tip: "Edit looks"; on: Desk.panel == "looks"; clicked => { Desk.panel = Desk.panel == "looks" ? "" : "looks"; } }
+        Btn { icon: I.plus; text: "Save look"; go: Desk.can-save; enabled: Desk.can-save; clicked => { Desk.look-save(); } }
+    }
+    for n in max(0, min(root.room, Desk.looks.length - root.first)): Rectangle {
+        property <int> i: root.first + n;
+        property <LookRow> look: Desk.looks[self.i];
+        x: mod(n, root.across) * (root.each + T.rem * 0.9);
+        y: T.rem * 2.2 + floor(n / root.across) * (root.art + T.rem * 2.15);
+        width: root.each;
+        height: root.art + T.rem * 1.65;
+        LookPicture {
+            y: 0;
+            height: root.art;
+            look: parent.look;
+            clicked => { Desk.look-use(parent.look.name); }
+        }
+        if Desk.naming != self.i: Txt {
+            x: 0;
+            y: root.art + T.rem * 0.3;
+            width: 100%;
+            height: T.rem * 1.35;
+            text: parent.look.name;
+            font-weight: parent.look.in-use ? 600 : 400;
+        }
+        if Desk.naming == self.i: name := Input {
+            y: root.art + T.rem * 0.35;
+            height: T.rem * 1.6;
+            pad: T.rem * 0.35;
+            label: "Name";
+            text: parent.look.name;
+            accepted(t) => { Desk.look-rename(parent.look.name, t); Tip.clicks += 1; }
+            left(t) => { Desk.look-rename(parent.look.name, t); }
+            changed editing => { Desk.typing = self.editing; }
+            Timer {
+                property <bool> done;
+                interval: 30ms;
+                running: !self.done;
+                triggered => {
+                    self.done = true;
+                    name.start();
+                }
+            }
+        }
+    }
+}
+
+component Blocked inherits VerticalLayout {
+    alignment: start;
+    spacing: T.rem * 0.6;
+    Head { height: T.rem * 1.5; text: Desk.blocked; }
+    if Desk.blocked-more != "": Txt { height: T.rem * 1.3; text: Desk.blocked-more; }
+    HorizontalLayout {
+        alignment: start;
+        Btn {
+            go: true;
+            icon: Desk.blocked-way == "take" ? I.keyboard : I.refresh;
+            text: Desk.blocked-way == "take" ? "Take them back" : "Check again";
+            clicked => { Desk.unblock(); }
+        }
+    }
+}
+
+// Arrow keys move only the focus ring. Enter and Space still use the ordinary press action.
+component ArrowTab inherits Press {
+    in property <int> position;
+    in property <int> count;
+    in-out property <int> requested: -1;
+    // Reachable while a panel is open, because the panel doesn't cover it.
+    in property <bool> always;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    tab-arrow(delta) => {
+        if ((Desk.panel != "" && !root.always) || Desk.typing || Desk.recording || Desk.mouse-test) { return false; }
+        root.requested = mod(root.position + delta + root.count, root.count);
+        return true;
+    }
+    property <bool> wanted: root.requested == root.position;
+    changed wanted => {
+        if (root.wanted) {
+            root.requested = -1;
+            root.focus-tab();
+        }
+    }
+}
+
+component Tab inherits ArrowTab {
+    count: 6;
+    in property <string> text;
+    in property <Device> device;
+    in property <bool> unsaved;
+    in property <bool> mouse;
+    property <color> fore: root.device.gone ? T.bad : root.on || root.hover ? T.ink : T.soft;
+    property <length> mark: root.device.gone || (root.mouse && !root.unsaved) ? T.rem * 1.15 : root.mouse ? T.rem * 0.6 : root.device.dot == "" ? 0px : T.rem * 0.95;
+    property <length> before: root.mark == 0px ? 0px : root.mark + T.rem * (root.device.gone ? 0.4 : 0.55);
+    label: root.text;
+    height: T.rem * 2.55;
+    width: words.preferred-width + root.before + T.rem * 1.9;
+    Rectangle {
+        border-top-left-radius: T.rem * 0.6;
+        border-top-right-radius: T.rem * 0.6;
+        background: root.on ? T.panel : root.hover ? T.ctl : transparent;
+    }
+    if root.device.gone: Icon { x: T.rem * 0.95; shape: I.close; colour: T.bad; }
+    if !root.device.gone && root.mouse && !root.unsaved: Icon { x: T.rem * 0.95; shape: I.mouse; colour: root.fore; }
+    if !root.device.gone && root.unsaved: Unsaved { x: T.rem * 0.95; }
+    if !root.device.gone && !root.mouse && root.device.dot != "": Rectangle {
+        x: T.rem * 0.95;
+        width: T.rem * 0.95;
+        height: self.width;
+        border-radius: T.rem * 0.28;
+        border-width: root.device.dot == "dark" ? 1.5px : 0px;
+        border-color: T.faint;
+        background: root.device.dot == "plain" ? root.device.first
+            : root.device.dot == "half" ? @linear-gradient(90deg, root.device.first 0%, root.device.first 50%, root.device.second 50%, root.device.second 100%)
+            : root.device.dot == "rainbow" ? @linear-gradient(90deg, #FF3B3B 0%, #FFD02E 25%, #3BE06B 50%, #2EC8FF 75%, #8A4DFF 100%)
+            : transparent;
+    }
+    words := Txt { x: T.rem * 0.95 + root.before; text: root.text; color: root.fore; font-weight: root.on ? 600 : 400; }
+}
+
+component Strip inherits Rectangle {
+    property <int> requested: -1;
+    background: T.strip;
+    HorizontalLayout {
+        x: T.rem;
+        y: T.rem * 0.45;
+        height: T.rem * 2.55;
+        spacing: T.rem * 0.25;
+        Tab { text: "Whole desk"; position: 0; requested <=> root.requested; on: Desk.selected == 0; clicked => { Desk.select(0); } }
+        for t[i] in ["Keyboard", "Mousemat", "Motherboard", "Mouse", "Memory"]: Tab {
+            position: i + 1;
+            requested <=> root.requested;
+            text: t;
+            device: Desk.devices[i];
+            mouse: i == 3;
+            unsaved: i == 3 && Desk.changes.length > 0;
+            on: Desk.selected == i + 1;
+            clicked => { Desk.select(i + 1); }
+        }
+    }
+    HorizontalLayout {
+        x: parent.width - self.preferred-width - T.rem * 1.2;
+        width: self.preferred-width;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.5;
+        if Desk.selected < 4 && Desk.blocked == "": Switch {
+            text: Desk.selected == 0 ? "All lights" : Desk.selected == 1 ? "Keyboard lights" : Desk.selected == 2 ? "Mousemat light" : "Motherboard lights";
+            on: Desk.lit;
+            clicked => { Desk.power(); }
+        }
+        Rectangle { width: Desk.selected < 4 && Desk.blocked == "" ? T.rem * 0.8 : 0px; }
+        Btn { icon: I.undo; text: Desk.undo-name == "" ? "Undo" : "Undo " + Desk.undo-name; enabled: Desk.can-undo; tip: "Ctrl+Z"; clicked => { Desk.undo(); } }
+        Btn { icon: I.setup; text: "Settings"; on: Desk.panel == "setup" && !Desk.setup-beside; clicked => { Desk.setup-beside = false; Desk.panel = Desk.panel == "setup" ? "" : "setup"; } }
+    }
+}
+
+component MemoryPage inherits Rectangle {
+    property <bool> ready: Desk.memory-count == 2 && Desk.blocked == "";
+    property <bool> solid: root.ready && Desk.lit && Desk.effect == "solid";
+    property <bool> choosing;
+    background: T.mat;
+    HorizontalLayout {
+        align := Rectangle {
+            preferred-width: root.width * 0.53;
+            panel := Panel {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.width - T.rem * 4, T.rem * 31);
+                height: min(parent.height - T.rem * 4, T.rem * 29);
+                VerticalLayout {
+                    padding: T.rem * 1.6;
+                    spacing: T.rem * 0.8;
+                    HorizontalLayout {
+                        spacing: T.rem * 1.3;
+                        alignment: center;
+                        // The helper reports a pair of controllers, never their physical slots.
+                        for label[index] in ["A1", "A2", "B1", "B2"]: VerticalLayout {
+                            width: T.rem * 3.6;
+                            spacing: T.rem * 0.7;
+                            Rectangle {
+                                vertical-stretch: 1;
+                                border-width: 1px;
+                                border-color: T.line;
+                                border-radius: T.rem * 0.55;
+                                background: T.ctl;
+                                Rectangle {
+                                    x: T.rem * 0.65;
+                                    y: T.rem * 1.15;
+                                    width: T.rem * 0.3;
+                                    height: parent.height - 2 * self.y;
+                                    border-radius: self.width / 2;
+                                    background: root.solid && (index == 1 || index == 3)
+                                        ? Desk.now.with-alpha(Desk.brightness) : T.faint;
+                                }
+                                VerticalLayout {
+                                    x: T.rem * 1.6;
+                                    width: T.rem * 1.35;
+                                    padding-top: T.rem * 1.65;
+                                    padding-bottom: T.rem * 1.65;
+                                    spacing: T.rem * 0.8;
+                                    for i in 4: Rectangle { vertical-stretch: 1; border-radius: T.rem * 0.18; background: T.panel; }
+                                }
+                            }
+                            Txt { height: T.rem * 1.45; text: root.ready ? "" : label; horizontal-alignment: center; }
+                        }
+                    }
+                    Soft { height: T.rem * 1.4; text: root.ready ? "Preview only · Actual slots unknown" : "Slot positions are unverified"; horizontal-alignment: center; }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: T.line; }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: T.panel;
+            VerticalLayout {
+                padding: T.rem * 1.5;
+                spacing: T.rem * 0.55;
+                alignment: start;
+                Head { text: "Memory lights"; height: T.rem * 2; }
+                Txt { text: root.ready ? "2 supported sticks responding" : Desk.blocked; color: root.ready ? T.good : T.soft; height: T.rem * 1.9; }
+                if !root.ready && Desk.blocked-more != "": Soft { text: Desk.blocked-more; wrap: word-wrap; height: self.preferred-height; }
+                WideSwitch { text: "Use Memory lights"; enabled: root.ready; on: root.ready && Desk.lit; clicked => { Desk.power(); } }
+                Rectangle { height: 1px; background: T.line; }
+                HorizontalLayout {
+                    height: T.rem * 2.55;
+                    spacing: T.rem * 0.7;
+                    Txt { text: "Effect"; horizontal-stretch: 1; }
+                    if root.ready && Desk.lit: Seg {
+                        width: T.rem * 15;
+                        options: ["Solid", "Wave", "Spectrum"];
+                        available: [true, Desk.memory-animations, Desk.memory-animations];
+                        chosen: Desk.effect == "solid" ? 0 : Desk.effect == "wave" ? 1 : Desk.effect == "spectrum" ? 2 : -1;
+                        picked(n) => { Desk.effect-picked(n == 0 ? "solid" : n == 1 ? "wave" : "spectrum"); root.choosing = false; }
+                    }
+                    if !root.ready || !Desk.lit: HorizontalLayout {
+                        spacing: T.rem * 0.15;
+                        for effect in ["Solid", "Wave", "Spectrum"]: Btn { text: effect; enabled: false; }
+                    }
+                }
+                Rectangle { height: 1px; background: T.line; }
+                HorizontalLayout {
+                    height: T.rem * 2.55;
+                    spacing: T.rem * 0.65;
+                    Txt { text: "Colour"; horizontal-stretch: 1; }
+                    if root.solid: Rectangle { width: T.rem * 1.1; y: (parent.height - self.height) / 2; height: self.width; border-radius: T.rem * 0.22; background: Desk.now; }
+                    Btn { text: root.solid ? Desk.hex : "Solid only"; enabled: root.solid; label: "Choose Memory light colour"; on: root.choosing && root.solid; clicked => { root.choosing = !root.choosing; } }
+                }
+                if root.choosing && root.solid: VerticalLayout {
+                    spacing: T.rem * 0.45;
+                    Field {
+                        height: T.rem * 4.2;
+                        has-colour: !Desk.mixed;
+                        hue: Desk.hue; sat: Desk.sat; now: Desk.now; name: Desk.colour-name;
+                        held => { Desk.held(); }
+                        picked(h, s) => { Desk.colour-picked(h, s); }
+                        let-go => { Desk.let-go("Memory colour"); }
+                    }
+                    Input {
+                        height: T.rem * 2;
+                        label: "Memory colour code";
+                        text: Desk.hex;
+                        accepted(t) => { Desk.hex-entered(t); root.choosing = false; }
+                    }
+                }
+                Rectangle { height: 1px; background: T.line; }
+                HorizontalLayout {
+                    height: T.rem * 2.55;
+                    spacing: T.rem * 0.7;
+                    Txt { text: "Brightness"; }
+                    if root.solid: Slider {
+                        horizontal-stretch: 1;
+                        value: Desk.brightness;
+                        label: "Memory brightness";
+                        value-text: Desk.brightness-text;
+                        held => { Desk.held(); }
+                        moved(v) => { Desk.brightness-moved(v); }
+                        let-go => { Desk.let-go("Memory brightness"); }
+                    }
+                    if !root.solid: Rectangle { horizontal-stretch: 1; }
+                    Soft { text: root.solid ? Desk.brightness-text : "Solid only"; }
+                }
+                Rectangle { height: 1px; background: T.line; }
+                if root.ready: Soft { text: "Colour changes wait while a protected game is open."; height: T.rem * 1.7; }
+                if root.ready && !Desk.memory-animations: Soft { text: "Wave and Spectrum are available when untried effects are enabled."; wrap: word-wrap; }
+                if !root.ready: HorizontalLayout {
+                    alignment: start;
+                    Btn { text: "Check again"; clicked => { Desk.unblock(); } }
+                }
+            }
+        }
+    }
+}
+
+component DeskDock inherits Rectangle {
+    in property <bool> wide;
+    in property <length> tall;
+    property <length> gap: T.rem * 1.6;
+    property <length> unit: (root.width - 3 * root.gap) / 3.9;
+    property <length> w1: root.unit * 1.2;
+    property <length> w3: root.unit * 0.6;
+    property <length> w4: root.unit * 0.9;
+    if Desk.blocked != "": Blocked { x: 0; y: 0; width: root.width - root.w4 - root.gap; height: 100%; }
+    if Desk.blocked == "": EffectColumn { x: 0; y: 0; width: root.w1; height: 100%; }
+    if Desk.blocked == "": ColourColumn { x: root.w1 + root.gap; y: 0; width: root.w1; height: 100%; }
+    if Desk.blocked == "": LevelColumn { x: 2 * (root.w1 + root.gap); y: 0; width: root.w3; height: 100%; }
+    Looks { x: root.width - root.w4; y: 0; width: root.w4; height: 100%; wide: root.wide; tall: root.tall; }
+}
+
+// One look, small enough for four in a row.
+component SmallLook inherits Rectangle {
+    in property <LookRow> look;
+    LookPicture {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: T.rem * 34 / 14;
+        look: root.look;
+        tip: name.preferred-width > name.width ? root.look.name : "";
+        clicked => { Desk.look-use(root.look.name); }
+    }
+    name := Txt {
+        x: 0;
+        y: T.rem * 38 / 14;
+        width: 100%;
+        height: T.rem * 19 / 14;
+        text: root.look.name;
+        font-weight: root.look.in-use ? 600 : 400;
+        color: root.look.in-use ? T.ink : T.soft;
+    }
+}
+
+// One tool on the panel: its icon, its name, and at the far end either what there is to know about it or its shortcut.
+component ToolLine inherits Press {
+    in property <string> text;
+    in property <string> shape;
+    // What the number is, before it.
+    in property <string> of;
+    in property <string> says;
+    in property <string> keys;
+    x: T.rem * 6 / 14;
+    width: Volume.panel-wide - 2 * self.x;
+    height: T.rem * 34 / 14;
+    corner: T.rem * 6 / 14;
+    label: root.text + (root.says != "" ? ". " + (root.of != "" ? root.of + " " : "") + root.says : root.keys != "" ? ", " + root.keys : "");
+    background: self.hover ? T.ctl : transparent;
+    Icon { x: T.rem * 10 / 14; size: T.rem * 20 / 14; shape: root.shape; }
+    Txt { x: T.rem * 46 / 14; text: root.text; }
+    end := Txt { x: parent.width - self.width - T.rem * 8 / 14; width: self.preferred-width; text: root.says != "" ? root.says : root.keys; color: root.says != "" ? T.ink : T.soft; }
+    if root.of != "" && root.says != "": Soft { x: end.x - self.width - T.rem * 0.25; width: self.preferred-width; text: root.of; }
+}
+
+// Words along the bottom of the panel that do something.
+component FootLine inherits Press {
+    in property <string> text;
+    in property <length> before: T.rem * 8 / 14;
+    width: root.before + words.preferred-width + T.rem * 8 / 14;
+    height: T.rem * 34 / 14;
+    corner: T.rem * 6 / 14;
+    label: root.text;
+    background: self.hover ? T.ctl-hover : transparent;
+    words := Txt { x: root.before; width: self.preferred-width; text: root.text; }
+    @children
+}
+
+// Over the tray icon: sound, the lights, who's waiting, every tool, and a bar along the bottom.
+//
+// Decision (28 December 2026): everything starts on one of two edges, 16 for icons and 52 for the rest, and ends on one, 14 from
+// the right. There were five on the left, and he saw it: "why is the edge of where every day is not align up with the edge
+// of the other?" Every tool is a line here, because either button on the icon opens this. What's known about a tool is on
+// its own line, so the memory is on Running now's and the free space on Storage's.
+// Brightness and the first four looks stay (26 Dec 2026). He uses them.
+component TrayPanel inherits Rectangle {
+    property <length> one: T.rem / 14;
+    property <length> words: 52 * root.one;
+    // The top of each part, which is where the line above it is.
+    property <length> lamps: sound.height + 9 * root.one + Desk.panel-mic;
+    property <length> chats: root.lamps + Desk.panel-lights - Desk.panel-mic - Desk.panel-waiting;
+    property <length> kit: root.chats + Desk.panel-waiting + Desk.panel-plans;
+    property <length> foot: root.kit + Desk.panel-jobs + (2 * 6 + 4 * 34) * root.one;
+    property <length> each: (root.width - root.words - T.rem - 24 * root.one) / 4;
+    property <bool> mixed: Desk.brightness-text == "Mixed";
+    background: T.panel;
+    sound := VolumeSection { x: 0; y: 0; width: 100%; }
+    if Desk.mic: MicRow { x: T.rem; y: sound.height + 4 * root.one; width: parent.width - 2 * T.rem; open => { Desk.panel-done("mic"); } }
+    if Desk.private-build: Rectangle { y: root.lamps; height: 1px; background: T.line; }
+    if Desk.private-build && Desk.blocked != "": Soft { x: root.words; y: root.lamps + 9 * root.one; width: parent.width - self.x - T.rem; height: 26 * root.one; text: Desk.blocked; }
+    if Desk.private-build && Desk.blocked == "": Rectangle {
+        x: T.rem;
+        y: root.lamps + 10 * root.one;
+        width: parent.width - 2 * T.rem;
+        height: 48 * root.one;
+        // The same places as a line of the volume.
+        Press {
+            x: -2 * root.one;
+            width: T.rem * 2;
+            height: 34 * root.one;
+            corner: 6 * root.one;
+            label: Desk.lit ? "Turn the lights off" : "Turn the lights on";
+            tip: Desk.lit ? "Lights off" : "Lights on";
+            background: self.hover ? T.ctl : transparent;
+            clicked => { Desk.power(); }
+            Icon { size: 20 * root.one; shape: I.sun; opacity: Desk.lit ? 1 : 0.4; }
+        }
+        title := Bold { x: 38 * root.one; y: 4 * root.one; width: self.preferred-width; height: T.rem * 1.3; text: "Lights"; }
+        if root.mixed: Soft { x: title.x + title.width + T.rem * 0.4; y: title.y; height: title.height; text: "Mixed brightness"; }
+        Switch {
+            x: parent.width - self.width;
+            y: 2 * root.one;
+            width: T.rem * 2.7;
+            height: 22 * root.one;
+            label: "Lights on";
+            on: Desk.lit;
+            clicked => { Desk.power(); }
+        }
+        Slider {
+            x: 38 * root.one;
+            y: 25 * root.one;
+            width: parent.width - self.x - T.rem * 2.7;
+            height: 22 * root.one;
+            opacity: Desk.lit ? 1 : 0.45;
+            label: "Brightness";
+            value-text: Desk.brightness-text;
+            value: Desk.brightness;
+            held => { Desk.held(); }
+            moved(v) => { Desk.brightness-moved(v); }
+            let-go => { Desk.let-go("brightness"); }
+        }
+        if !root.mixed: Txt {
+            x: parent.width - self.width;
+            y: 25 * root.one;
+            height: 22 * root.one;
+            color: Desk.lit ? T.ink : T.soft;
+            text: round(Desk.brightness * 100);
+        }
+    }
+    if Desk.private-build && Desk.blocked == "" && !Desk.panel-low: Rectangle {
+        x: root.words;
+        y: root.lamps + 66 * root.one;
+        width: parent.width - self.x - T.rem;
+        height: 57 * root.one;
+        for i in min(4, Desk.looks.length): SmallLook {
+            x: i * (root.each + 8 * root.one);
+            y: 0;
+            width: root.each;
+            height: 100%;
+            look: Desk.looks[i];
+        }
+    }
+    if Desk.private-build: Rectangle { y: root.chats; height: 1px; background: T.line; }
+    if Desk.private-build: WaitingRow { x: T.rem; y: root.chats + root.one; width: parent.width - 2 * T.rem; }
+    if Desk.private-build: PlanLines { y: root.chats + 43 * root.one; width: 100%; }
+    Rectangle { y: root.kit; height: 1px; background: T.line; }
+    ToolLine { y: root.kit + 6 * root.one; text: "Search"; shape: I.search; keys: Desk.search-words; clicked => { Desk.panel-done("search"); } }
+    ToolLine { y: root.kit + 40 * root.one; text: "Clipboard"; shape: I.clipboard; keys: "Ctrl Alt V"; clicked => { Desk.panel-done("clips"); } }
+    ToolLine { y: root.kit + 74 * root.one; text: "Running now"; shape: I.monitor; of: "Memory"; says: Volume.memory; clicked => { Desk.panel-done("pc"); } }
+    ToolLine { y: root.kit + 108 * root.one; text: "Storage"; shape: I.drive; says: Volume.free; clicked => { Desk.panel-done("disk"); } }
+    if Desk.apps-page: ToolLine { y: root.kit + 142 * root.one; text: "Installed apps"; shape: I.grid; clicked => { Desk.panel-done("apps"); } }
+    if Pc.has-jobs: ToolLine { y: root.kit + 142 * root.one + Desk.panel-apps; text: "Jobs"; shape: I.list; clicked => { Desk.panel-done("jobs"); } }
+    Rectangle {
+        y: root.foot;
+        width: 100%;
+        height: 46 * root.one;
+        background: T.strip;
+        Rectangle { y: 0; height: 1px; background: T.line; }
+        FootLine {
+            x: 6 * root.one;
+            before: 46 * root.one;
+            text: "Open Rocker";
+            clicked => { Desk.panel-done("open"); }
+            Image { x: 10 * root.one; width: 20 * root.one; height: self.width; source: Desk.mark; }
+        }
+        if Desk.dock-available: FootLine {
+            x: exit.x - self.width - 6 * root.one;
+            text: Desk.dock-enabled ? "Use Windows’ taskbar" : "Use the dock";
+            clicked => { Desk.panel-done("dock"); }
+        }
+        exit := FootLine { x: parent.width - self.width - 6 * root.one; text: "Exit"; clicked => { Desk.panel-done("quit"); } }
+    }
+    // Last, because each list covers all of it.
+    VolumeMenu { width: 100%; height: 100%; }
+    WaitingMenu { width: 100%; height: 100%; }
+}
+
+// One line of the list down the side.
+component SideLine inherits ArrowTab {
+    in property <string> text;
+    in property <string> shape;
+    // Only its icon, in a window too narrow for the names.
+    in property <bool> small;
+    // What it opened is still open, beside the page.
+    in property <bool> open;
+    property <color> fore: root.on ? T.on-ink : T.ink;
+    upright: true;
+    always: true;
+    tip-beside: true;
+    label: root.text;
+    // The shortcut that opens it, when it has one.
+    in property <string> keys;
+    tip: !root.small ? root.keys : root.keys != "" ? root.text + ": " + root.keys : root.text;
+    x: T.rem * 6 / 14;
+    height: T.rem * 34 / 14;
+    corner: T.rem * 6 / 14;
+    background: root.on ? T.ink : root.hover || root.open ? T.ctl-hover : transparent;
+    Icon { x: root.small ? (parent.width - self.width) / 2 : T.rem * 10 / 14; size: T.rem * 18 / 14; shape: root.shape; colour: root.fore; }
+    if !root.small: Txt { x: T.rem * 40 / 14; width: parent.width - self.x; text: root.text; color: root.fore; font-weight: root.on ? 600 : 400; }
+}
+
+// One that opens something of its own, and isn't a page.
+component SideTool inherits SideLine {
+    accessible-role: button;
+    accessible-item-selectable: false;
+}
+
+// Everything Rocker does, in one list down the side: the pages, the tools that open by themselves, and the settings.
+//
+// Decision (28 December 2026): each name says what's behind it, and the panel over the tray icon uses the same names and
+// icons. "This PC and disk I don't know are those the same thing", and "you would never know that there's more to rocker".
+component SideList inherits Rectangle {
+    in property <bool> small;
+    property <int> requested: -1;
+    property <length> each: T.rem * 34 / 14;
+    // Where each part starts, counted in lines. Lights and mouse, and Theme, are only in the private build.
+    property <int> first: Desk.private-build ? 1 : 0;
+    property <int> tools: root.first + (Desk.apps-page ? 3 : 2);
+    property <int> settings: root.tools + 3 + root.first;
+    property <int> count: root.settings + 1;
+    property <length> tools-at: T.rem * 27 / 14 + root.tools * root.each;
+    background: T.strip;
+    function page(n: int) {
+        if (Desk.panel == "setup") { Desk.panel = ""; }
+        Desk.top-picked(n);
+    }
+    if Desk.private-build: SideLine {
+        y: T.rem * 10 / 14; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 0; requested <=> root.requested;
+        text: "Lights and mouse"; shape: I.sun; on: Desk.top == 0; clicked => { root.page(0); }
+    }
+    SideLine {
+        y: T.rem * 10 / 14 + root.first * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first; requested <=> root.requested;
+        text: "Running now"; shape: I.monitor; on: Desk.top == 1; clicked => { root.page(1); }
+    }
+    SideLine {
+        y: T.rem * 10 / 14 + (root.first + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first + 1; requested <=> root.requested;
+        text: "Storage"; shape: I.drive; on: Desk.top == 2; clicked => { root.page(2); }
+    }
+    if Desk.apps-page: SideLine {
+        y: T.rem * 10 / 14 + (root.first + 2) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first + 2; requested <=> root.requested;
+        text: "Installed apps"; shape: I.grid; on: Desk.top == 3; clicked => { root.page(3); }
+    }
+    Rectangle { x: T.rem * 16 / 14; y: root.tools-at - T.rem * 9 / 14; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
+    SideTool {
+        y: root.tools-at; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.tools; requested <=> root.requested;
+        text: "Search"; shape: I.search; keys: Desk.search ? Desk.search-words : "Off";
+        // While it's off there's nothing to open, so this shows its switch.
+        clicked => { if (Desk.search) { Desk.ask-tray("search"); } else { Desk.setup-tab = 2; Desk.setup-beside = true; Desk.panel = "setup"; } }
+    }
+    SideTool {
+        y: root.tools-at + root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.tools + 1; requested <=> root.requested;
+        text: "Clipboard"; shape: I.clipboard; keys: "Ctrl Alt V"; clicked => { Desk.ask-tray("clips"); }
+    }
+    SideTool {
+        y: root.tools-at + 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.tools + 2; requested <=> root.requested;
+        // The panel over the tray icon, which has more in it than the sound.
+        text: "Quick controls"; shape: I.sliders; keys: Desk.private-build ? "Volume, microphone, lights, and chats" : "Volume and microphone";
+        clicked => { Desk.ask-tray("volume"); }
+    }
+    if Desk.private-build: SideLine {
+        y: parent.height - T.rem * 10 / 14 - 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.settings - 1; requested <=> root.requested;
+        text: "Theme"; shape: I.drop; on: Desk.top == 4; clicked => { root.page(4); }
+    }
+    SideTool {
+        y: parent.height - T.rem * 10 / 14 - root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.settings; requested <=> root.requested;
+        text: "Settings"; shape: I.setup; open: Desk.panel == "setup";
+        clicked => { Desk.setup-beside = true; Desk.panel = Desk.panel == "setup" ? "" : "setup"; }
+    }
+}
+
+component TitleButton inherits Rectangle {
+    in property <string> shape;
+    in property <bool> hover;
+    in property <bool> red;
+    width: 46px;
+    height: 31px;
+    background: !root.hover ? transparent : root.red ? #C42B1C : T.ctl;
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.shape;
+        stroke: T.ink;
+        stroke-width: 1px;
+    }
+}
+
+// The mark and the window's own three buttons. src/frame.rs has the same sizes.
+component TitleBar inherits Rectangle {
+    // The page that's open, while the list has no room to name it.
+    in property <string> page;
+    background: T.title;
+    Image {
+        x: 10px;
+        y: 8px;
+        width: 16px;
+        height: 16px;
+        source: Desk.mark;
+    }
+    name := Text { x: 35px; height: 100%; text: "Rocker"; color: T.ink; font-size: 14px * min(T.text, T.rem / 14px); vertical-alignment: center; }
+    if root.page != "": Text { x: name.x + name.width + 12px; height: 100%; text: root.page; color: T.soft; font-size: name.font-size; vertical-alignment: center; }
+    if Desk.own-title: HorizontalLayout {
+        x: parent.width - 138px;
+        width: 138px;
+        TitleButton { hover: Desk.title-hover == 8; shape: "M0 5.5H10"; }
+        TitleButton { hover: Desk.title-hover == 9; shape: Desk.zoomed ? "M0.5 2.5H7.5V9.5H0.5ZM2.5 2.5V0.5H9.5V7.5H7.5" : "M0.5 0.5H9.5V9.5H0.5Z"; }
+        TitleButton { hover: Desk.title-hover == 20; red: true; shape: "M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5"; }
+    }
+}
+
+export component DeskWindow inherits Window {
+    title: Desk.panel-only ? "Rocker panel" : "Rocker";
+    no-frame: Desk.panel-only;
+    always-on-top: Desk.panel-only;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+    out property <length> panel-wide: Volume.panel-wide;
+    property <length> panel-rest: Desk.panel-lights + Desk.panel-plans + Desk.panel-jobs;
+    out property <length> panel-tall: Volume.panel-tall + root.panel-rest;
+    // As small as it gets with the looks still there: everything that can't scroll.
+    out property <length> panel-least: Volume.least + root.panel-rest + (Desk.panel-low ? Desk.panel-looks : 0px);
+    // The list down the side, at the normal text size. Names take more room than icons. A little under what the page and the
+    // names need, the words shrink a little to keep them, and below that they go.
+    property <bool> named: root.width >= 1270px * T.text;
+    property <length> side: Desk.panel-only ? 0px : root.named ? 176px : 50px;
+    preferred-width: Desk.panel-only ? root.panel-wide : 1416px * T.text;
+    preferred-height: Desk.panel-only ? root.panel-tall : 640px * T.text;
+    // The smallest it gets, which panel.rs makes smaller on a screen that hasn't the room. Then the words shrink with it.
+    in property <length> least-wide: 1240px;
+    in property <length> least-tall: 591px;
+    min-width: Desk.panel-only ? root.panel-wide : root.least-wide;
+    min-height: Desk.panel-only ? root.panel-tall : root.least-tall;
+    property <length> bar-tall: Desk.panel-only ? 0px : 31px;
+    property <length> tall: root.height;
+    // Where a message starts, to be clear of the settings when the list opened them. They're wider with the header orders in.
+    property <length> clear: Desk.panel != "setup" || !Desk.setup-beside ? T.rem : T.rem * (Desk.setup-wide ? 52 : 31);
+    property <length> dock: clamp(root.tall * 0.27, T.rem * 20.2, T.rem * 26);
+    property <bool> mouse: Desk.selected == 4 && !Desk.devices[3].gone && Desk.blocked == "";
+    property <bool> memory: Desk.selected == 5 && !Desk.panel-only;
+    // The panel is the same size on every screen, unless that would make it taller than the screen. panel.rs says how many
+    // times the normal size it has the height for.
+    in property <float> panel-most: 100;
+    // Taller than 640, the words grow, as long as there's the width for it. They're bigger again by the text size he chose,
+    // but never so big that the smallest window's layout wouldn't fit in this one.
+    public function scale() {
+        T.rem = Desk.panel-only ? 14px * min(T.text, root.panel-most)
+            : min((14px + max(0px, min((root.tall / T.text - 640px) * 0.005, (root.width / T.text - 1240px - root.side) * 0.014))) * T.text,
+                14px * max(min(root.named ? 0.93 : 1, root.least-wide / 1240px, root.least-tall / 591px), min(root.width / (1190px + root.side), root.tall / 591px)));
+    }
+    init => {
+        root.scale();
+        scope.focus();
+    }
+    changed height => { root.scale(); }
+    changed width => { root.scale(); }
+    property <float> words: T.text;
+    changed words => { root.scale(); }
+    property <int> clicks: Tip.clicks;
+    // A list that's open keeps the keyboard, also after its own Back and Next.
+    changed clicks => { if (!Desk.recording && !Waiting.choosing) { scope.focus(); } }
+    public function regain() { scope.focus(); }
+
+    // A page that's gone can't take its tip with it.
+    property <int> page: Desk.top;
+    changed page => { Tip.text = ""; }
+    property <string> beside-page: Desk.panel;
+    changed beside-page => { Tip.text = ""; }
+
+    bar := TitleBar {
+        page: root.named ? "" : ["Lights and mouse", "Running now", "Storage", "Installed apps", "Theme"][Desk.top];
+        visible: !Desk.panel-only; x: 0; y: 0; width: 100%; height: root.bar-tall; }
+    if !Desk.panel-only: FocusScope {
+        x: 0;
+        y: root.bar-tall;
+        width: root.side * (T.rem / 14px);
+        height: root.height - root.bar-tall;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        // Escape on one of its lines closes the settings it opened, and otherwise gives the keyboard back to the page.
+        key-pressed(e) => {
+            if (e.text != Key.Escape) { return reject; }
+            if (Desk.panel != "") { Desk.panel = ""; } else { scope.focus(); }
+            accept
+        }
+        SideList { width: 100%; height: 100%; small: !root.named; }
+    }
+    scope := FocusScope {
+        x: root.side * (T.rem / 14px);
+        y: root.bar-tall;
+        width: root.width - self.x;
+        height: root.height - root.bar-tall;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (Desk.mouse-test && e.text == Key.Escape) { Desk.mouse-test-run(false); return accept; }
+            if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { Desk.undo(); return accept; }
+            // While the settings are open, the keys are theirs and not the page's behind them.
+            if (Desk.top > 0 && Desk.panel == "setup" && !Desk.panel-only) {
+                if (e.text != Key.Escape) { return reject; }
+                Desk.panel = "";
+                return accept;
+            }
+            if (Desk.top == 1 && !Desk.panel-only) {
+                if (e.modifiers.control && (e.text == "f" || e.text == "F")) { Pc.page = "apps"; Look.asked += 1; return accept; }
+                if (e.text == Key.UpArrow) { Pc.step(-1); return accept; }
+                if (e.text == Key.DownArrow) { Pc.step(1); return accept; }
+                if (e.text == Key.Escape) {
+                    if (Desk.panel != "") { Desk.panel = ""; }
+                    else if (Pc.running) { Pc.running = false; }
+                    else if (Pc.find != "") { Pc.find = ""; }
+                    else if (Pc.page != "apps") { Pc.page-picked("apps"); }
+                    else if (Pc.under != "") { Pc.back(); }
+                    return accept;
+                }
+                return reject;
+            }
+            if (Desk.top == 2 && !Desk.panel-only) {
+                if (e.modifiers.control && (e.text == "f" || e.text == "F")) { Disk.asked += 1; return accept; }
+                if (e.text == Key.UpArrow) { Disk.step(-1); return accept; }
+                if (e.text == Key.DownArrow) { Disk.step(1); return accept; }
+                if (e.text == Key.Escape) { Disk.find = ""; scope.focus(); return accept; }
+                return reject;
+            }
+            if (Desk.top == 3 && !Desk.panel-only) {
+                if (e.modifiers.control && (e.text == "f" || e.text == "F")) { Apps.asked += 1; return accept; }
+                if (e.text == Key.UpArrow) { Apps.step(-1); return accept; }
+                if (e.text == Key.DownArrow) { Apps.step(1); return accept; }
+                if (e.text == Key.Escape) { Apps.find = ""; scope.focus(); return accept; }
+                return reject;
+            }
+            if (Desk.top == 4 && !Desk.panel-only) {
+                if (e.text == Key.Escape) { Theme.picking = 0; scope.focus(); return accept; }
+                return reject;
+            }
+            if (e.text == Key.Escape) {
+                if (Desk.panel-only) { Desk.panel-done(""); }
+                else if (Desk.panel != "") { Desk.panel = ""; }
+                else if (Desk.recording) { Desk.recording = false; }
+                else if (Desk.selected != 0) { Desk.select(0); }
+                return accept;
+            }
+            reject
+        }
+        if Desk.panel-only: TrayPanel { width: 100%; height: 100%; }
+        stage := Rectangle {
+            visible: !Desk.panel-only && Desk.top == 0;
+            x: 0;
+            y: root.memory ? T.rem * 3 : 0px;
+            width: 100%;
+            height: scope.height - (root.memory ? T.rem * 3 : root.dock);
+            if !root.mouse && !root.memory && !Desk.panel-only && !Desk.painting && Desk.top == 0: DeskPage { }
+            if !root.mouse && Desk.painting && Desk.top == 0: KeysPage { }
+            if root.mouse && Desk.top == 0: MousePage { }
+            if root.memory && Desk.top == 0: MemoryPage { }
+            if Desk.panel == "looks": LooksPanel { x: parent.width - self.width - T.rem; y: T.rem * 0.8; room: parent.height - T.rem * 1.6; }
+            if Desk.message != "": Note {
+                // Clear of the settings, which cover the bottom left when the list opened them.
+                x: root.clear;
+                y: parent.height - self.height - T.rem * 0.8;
+                parent-width: parent.width - root.clear - T.rem;
+                bad: Desk.message-bad;
+                text: Desk.message;
+                acted => { Desk.message = ""; }
+            }
+        }
+        if !Desk.panel-only && Desk.top == 1: ThisPc { width: 100%; height: 100%; setup => { Desk.setup-tab = 2; Desk.setup-beside = false; Desk.panel = Desk.panel == "setup" ? "" : "setup"; } startup => { if (Desk.apps-page) { Desk.top-picked(3); Apps.tab-picked(3); } else { Desk.windows-startup(); } } }
+        if !Desk.panel-only && Desk.top == 2: DiskPage { width: 100%; height: 100%; window-height: root.height; }
+        if !Desk.panel-only && Desk.top == 3: AppsPage { width: 100%; height: 100%; }
+        if !Desk.panel-only && Desk.top == 4: ThemePage {
+            width: 100%;
+            height: 100%;
+            // With the switch on they're the accent. Otherwise they're whatever each is showing, and dark when that's nothing.
+            keys: Theme.lights ? T.glow : Desk.devices[0].dot == "plain" || Desk.devices[0].dot == "half" ? Desk.devices[0].first : #4A4B52;
+            mat: Theme.lights ? T.glow : Desk.devices[1].dot == "plain" || Desk.devices[1].dot == "half" ? Desk.devices[1].first : #4A4B52;
+        }
+        // What went wrong, such as a colour typed that isn't one. Over the preview, so it covers nothing he can press.
+        if !Desk.panel-only && Desk.top == 4 && Desk.message != "": Note {
+            x: max(T.rem * 41, root.clear);
+            y: scope.height - self.height - T.rem * 0.8;
+            parent-width: scope.width - self.x - T.rem;
+            bad: Desk.message-bad;
+            text: Desk.message;
+            acted => { Desk.message = ""; }
+        }
+        if !Desk.panel-only && Desk.top == 0: Strip { x: 0; y: root.memory ? 0px : stage.height; width: 100%; height: T.rem * 3; }
+        if !Desk.panel-only && Desk.top == 0 && !root.memory: Rectangle {
+            x: 0;
+            y: stage.height + T.rem * 3;
+            width: 100%;
+            height: root.dock - T.rem * 3;
+            background: T.panel;
+            Rectangle {
+                x: T.rem * 1.2;
+                y: T.rem * 0.75;
+                width: parent.width - 2 * self.x;
+                height: parent.height - T.rem * 1.85;
+                if !root.mouse: DeskDock { width: 100%; height: 100%; wide: scope.width > 1900px; tall: root.tall; }
+                if root.mouse && Desk.mouse-known: MouseDock { width: 100%; height: 100%; }
+            }
+        }
+        // Last, so nothing is drawn over it: in a short window it reaches past the desk and over the dock.
+        // Beside whichever button opened it.
+        if !Desk.panel-only && Desk.panel == "setup": Setup {
+            x: Desk.setup-beside ? T.rem * 0.8 : parent.width - self.width - T.rem;
+            y: Desk.setup-beside ? parent.height - self.height - T.rem * 0.8 : T.rem * 0.8;
+        }
+        // What went wrong with one of the settings, on the pages that have no place of their own for it.
+        if !Desk.panel-only && Desk.top >= 1 && Desk.top <= 3 && Desk.message != "": Note {
+            x: root.clear;
+            y: scope.height - self.height - T.rem * 0.8;
+            parent-width: scope.width - root.clear - T.rem;
+            bad: Desk.message-bad;
+            text: Desk.message;
+            acted => { Desk.message = ""; }
+        }
+    }
+    if Tip.text != "": Rectangle {
+        property <length> above: Tip.at.y - self.height - 7px;
+        x: Tip.beside ? min(Tip.at.x + Tip.wide + 8px, root.width - self.width - 6px) : clamp(Tip.at.x + Tip.wide / 2 - self.width / 2, 6px, root.width - self.width - 6px);
+        y: Tip.beside ? Tip.at.y + (Tip.tall - self.height) / 2 : self.above < 4px ? Tip.at.y + Tip.tall + 7px : self.above;
+        width: words.width + T.rem * 1.3;
+        height: max(T.rem * 2, words.preferred-height + T.rem * 0.6);
+        border-radius: T.rem * 0.4;
+        background: T.ink;
+        // A long name goes onto more lines rather than past the edge.
+        words := Txt { text: Tip.text; color: T.on-ink; wrap: word-wrap; width: min(self.preferred-width, root.width - 12px - T.rem * 1.3); }
+    }
+}

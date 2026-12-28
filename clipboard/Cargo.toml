@@ -1,0 +1,76 @@
+[package]
+name = "desk-clipboard"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Clipboard history for Desk Control: search, pin, and paste what was copied. Encrypted, on this PC only, and nothing is sent anywhere."
+publish = false
+
+[lib]
+name = "desk_clipboard"
+
+# Tests, pictures, measuring, and the self-check. Desk Control only uses the library.
+[[bin]]
+name = "try-clipboard"
+path = "src/bin/try_clipboard/main.rs"
+
+[dependencies]
+# The colours, the text size, and our own icons.
+rocker-theme = { path = "../theme" }
+# The window's frame, list, and thread are the Alt+Space search's own.
+desk-search = { path = "../search" }
+# Reads and writes the pictures. ../app and ../search use this version already.
+png = "0.18"
+
+# The same toolkit and features as ../app and ../search, so all three share one copy.
+[dependencies.slint]
+version = "1.19"
+default-features = false
+features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-path", "accessibility", "unstable-winit-030"]
+
+[build-dependencies]
+slint-build = { version = "1.19", default-features = false, features = ["compat-1-18"] }
+
+# Microsoft's own bindings, the version ../app and ../search use.
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# Without this a debug build of the window toolkit takes 8 GB.
+[profile.dev]
+debug = 0
+
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+[lints.clippy]
+# Every unsafe block says above it, after "SAFETY:", why it can't go wrong. cargo clippy names each one that doesn't.
+# It's a warning until every block has its reason, and then it becomes "deny".
+undocumented_unsafe_blocks = "warn"

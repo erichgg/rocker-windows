@@ -1,0 +1,76 @@
+//! Windows' own settings pages, with the everyday words that find them. The links are Microsoft's documented
+//! ms-settings ones: https://learn.microsoft.com/windows/apps/develop/launch/launch-settings
+
+pub struct Page {
+    pub name: &'static str,
+    /// What comes after "ms-settings:".
+    pub link: &'static str,
+    pub icon: &'static str,
+    /// What people call it first, because the first ones count for more.
+    pub words: &'static str,
+}
+
+const fn page(name: &'static str, link: &'static str, icon: &'static str, words: &'static str) -> Page {
+    Page { name, link, icon, words }
+}
+
+pub const PAGES: &[Page] = &[
+    page("Display", "display", "monitor", "screen resolution brightness scale monitor hdr refresh rate"),
+    page("Night light", "nightlight", "moon", "blue warm display orange"),
+    page("Sound", "sound", "volume-2", "volume audio speakers microphone output input headphones"),
+    page("Volume mixer", "apps-volume", "volume-2", "sound audio app loudness"),
+    page("Notifications", "notifications", "bell", "do not disturb alerts popups"),
+    page("Focus", "quiethours", "bell", "do not disturb quiet concentrate"),
+    page("Power", "powersleep", "power", "sleep screen off battery energy"),
+    page("Storage", "storagesense", "hard-drive", "disk space clean drive full"),
+    page("Clipboard", "clipboard", "clipboard", "copy history paste"),
+    page("Multitasking", "multitasking", "app-window", "snap windows desktops alt tab"),
+    page("Remote Desktop", "remotedesktop", "monitor", "rdp connect"),
+    page("About this PC", "about", "settings", "system specs version name processor rename computer"),
+    page("Activation", "activation", "settings", "windows licence license key"),
+    page("Troubleshoot", "troubleshoot", "settings", "fix problems"),
+    page("Recovery", "recovery", "refresh-cw", "reset restore reinstall"),
+    page("Bluetooth", "bluetooth", "bluetooth", "headphones pair devices connect"),
+    page("Printers and scanners", "printers", "settings", "print scan"),
+    page("Mouse", "mousetouchpad", "mouse", "pointer speed scroll cursor"),
+    page("Typing", "typing", "settings", "keyboard autocorrect spelling"),
+    page("AutoPlay", "autoplay", "hard-drive", "usb card"),
+    page("USB", "usb", "hard-drive", "connected devices"),
+    page("Network", "network-status", "wifi", "internet connection ethernet wifi"),
+    page("Wi-Fi", "network-wifi", "wifi", "wifi wireless internet network"),
+    page("Ethernet", "network-ethernet", "wifi", "cable lan network"),
+    page("VPN", "network-vpn", "wifi", "private network"),
+    page("Proxy", "network-proxy", "wifi", "network"),
+    page("Airplane mode", "network-airplanemode", "wifi", "flight radio off wireless"),
+    page("Mobile hotspot", "network-mobilehotspot", "wifi", "share internet tether"),
+    page("Background", "personalization-background", "image", "wallpaper picture"),
+    page("Colours", "personalization-colors", "palette", "colors dark mode light accent theme"),
+    page("Themes", "themes", "palette", "appearance cursor"),
+    page("Lock screen", "lockscreen", "lock", "screensaver picture"),
+    page("Start", "personalization-start", "layout-grid", "menu pinned recommended"),
+    page("Taskbar", "taskbar", "app-window", "tray icons system corner"),
+    page("Fonts", "fonts", "file-text", "typeface install"),
+    page("Installed apps", "appsfeatures", "layout-grid", "uninstall remove programs software"),
+    page("Default apps", "defaultapps", "layout-grid", "browser open with file types"),
+    page("Startup apps", "startupapps", "layout-grid", "autostart boot sign-in login"),
+    page("Optional features", "optionalfeatures", "layout-grid", "windows add components"),
+    page("Your info", "yourinfo", "settings", "account picture profile"),
+    page("Sign-in options", "signinoptions", "lock", "password pin hello fingerprint face"),
+    page("Email and accounts", "emailandaccounts", "settings", "mail microsoft"),
+    page("Date and time", "dateandtime", "settings", "clock timezone zone"),
+    page("Language and region", "regionlanguage", "globe", "locale layout keyboard format"),
+    page("Game Mode", "gaming-gamemode", "settings", "gaming performance"),
+    page("Captures", "gaming-gamedvr", "settings", "record screen game bar clips"),
+    page("Accessibility", "easeofaccess", "settings", "ease of access"),
+    page("Text size", "easeofaccess-display", "settings", "bigger font larger accessibility"),
+    page("Magnifier", "easeofaccess-magnifier", "settings", "zoom accessibility"),
+    page("Narrator", "easeofaccess-narrator", "settings", "screen reader accessibility"),
+    page("Privacy", "privacy", "lock", "permissions tracking security"),
+    page("Camera privacy", "privacy-webcam", "lock", "webcam permission"),
+    page("Microphone privacy", "privacy-microphone", "lock", "mic permission"),
+    page("Location", "privacy-location", "lock", "gps privacy"),
+    page("Windows Security", "windowsdefender", "lock", "antivirus defender virus firewall"),
+    page("Windows Update", "windowsupdate", "refresh-cw", "update updates restart patch"),
+    page("Update history", "windowsupdate-history", "refresh-cw", "windows uninstall patch"),
+    page("For developers", "developers", "code", "developer mode"),
+];

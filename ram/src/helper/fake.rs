@@ -1,0 +1,172 @@
+//! Made-up sticks that behave the way the receipt says the real ones do, on a made-up set of wires. Every test uses these.
+//! It keeps every message, and it's as slow as the real wires are at 100,000 bits a second.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use crate::guard::{Guard, NAME, Place, Result, Transfer, What, Wires};
+use crate::job::Pc;
+
+pub struct Chip {
+    pub address: u8,
+    pub slot: u8,
+    pub registers: BTreeMap<u16, u8>,
+    point: u16,
+    picked: bool,
+}
+
+pub struct World {
+    pub chips: Vec<Chip>,
+    pub controller: u32,
+    pub protected: bool,
+    pub game: Option<String>,
+    /// Something at this address that isn't a light chip.
+    pub stranger: Option<u8>,
+    pub sent: Vec<(u8, What)>,
+    /// The same, as the driver would get them.
+    pub raw: Vec<Transfer>,
+    pub opened: u32,
+    /// Handles on the driver that are open now.
+    pub open: u32,
+    /// Break the wires after this many messages.
+    pub fails_after: Option<usize>,
+    pub slow: bool,
+}
+
+#[derive(Clone)]
+pub struct Fake(pub Rc<RefCell<World>>);
+
+impl Fake {
+    /// Two sticks at these addresses, showing the rainbow they start with.
+    pub fn at(addresses: [u8; 2]) -> Fake {
+        let chip = |(i, address): (usize, u8)| {
+            let mut registers: BTreeMap<u16, u8> = NAME.iter().enumerate().map(|(i, b)| (0x1000 + i as u16, *b)).collect();
+            registers.extend([(0x8020, 0), (0x8021, 5)]);
+            Chip { address, slot: [1, 3][i], registers, point: 0, picked: false }
+        };
+        let chips = addresses.into_iter().enumerate().map(chip).collect();
+        let (controller, protected) = (0x7A23_8086, true);
+        Fake(Rc::new(RefCell::new(World { chips, controller, protected, game: None, stranger: None, sent: vec![], raw: vec![], opened: 0, open: 0, fails_after: None, slow: false })))
+    }
+
+    pub fn guard(&self) -> Guard<Fake> {
+        self.0.borrow_mut().open += 1;
+        Guard::new(self.clone(), &[]).unwrap()
+    }
+
+    pub fn register(&self, stick: usize, register: u16) -> u8 {
+        self.0.borrow().chips[stick].registers.get(&register).copied().unwrap_or(0)
+    }
+
+    /// Everything that was written since the last time, as address, register, and bytes. Names being asked for are left out.
+    pub fn written(&self) -> Vec<(u8, u16, Vec<u8>)> {
+        let (mut out, mut point) = (vec![], 0);
+        for (at, what) in self.0.borrow_mut().sent.drain(..) {
+            match what {
+                What::Point(r) => point = r,
+                What::Write(b) => out.push((at, point, vec![b])),
+                What::WriteThree(b) => out.push((at, point, b.to_vec())),
+                What::Listen | What::Read(_) => {}
+            }
+        }
+        out
+    }
+}
+
+impl Wires for Fake {
+    fn controller(&mut self) -> Result<u32> {
+        Ok(self.0.borrow().controller)
+    }
+
+    fn identity_is_protected(&mut self) -> Result<bool> {
+        Ok(self.0.borrow().protected)
+    }
+
+    fn transfer(&mut self, t: Transfer) -> Result<Option<u8>> {
+        let mut w = self.0.borrow_mut();
+        let (at, what) = (t.address(), t.what());
+        w.sent.push((at, what));
+        w.raw.push(t);
+        if w.slow {
+            // 9 bits a byte, and a start and a stop: address, command, then what follows.
+            let bytes = match what {
+                What::Listen => 2,
+                What::Read(_) | What::Point(_) => 4,
+                What::Write(_) => 3,
+                What::WriteThree(_) => 6,
+            };
+            let until = Instant::now() + Duration::from_micros((bytes * 9 + 2) * 10);
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
+        if w.fails_after.is_some_and(|n| w.sent.len() > n) {
+            return Err("the wires were busy".into());
+        }
+        let stranger = w.stranger == Some(at);
+        let mut answer = stranger.then_some(0x55);
+        for chip in w.chips.iter_mut().filter(|c| c.address == at) {
+            answer = Some(match what {
+                What::Listen => 0,
+                What::Read(0x81) => chip.registers.get(&chip.point).copied().unwrap_or(0),
+                What::Read(c) => c.wrapping_sub(0xA0),
+                What::Point(r) => {
+                    chip.point = r;
+                    0
+                }
+                What::Write(b) => {
+                    match chip.point {
+                        0x80F8 => chip.picked = b == chip.slot,
+                        0x80F9 if chip.picked => chip.address = b >> 1,
+                        r => drop(chip.registers.insert(r, b)),
+                    }
+                    0
+                }
+                What::WriteThree(three) => {
+                    chip.registers.extend((chip.point..).zip(three));
+                    0
+                }
+            });
+        }
+        Ok(answer)
+    }
+}
+
+/// The driver's handle, so a test can see that it's closed again.
+pub struct Opened(Fake);
+
+impl Wires for Opened {
+    fn controller(&mut self) -> Result<u32> {
+        self.0.controller()
+    }
+    fn identity_is_protected(&mut self) -> Result<bool> {
+        self.0.identity_is_protected()
+    }
+    fn transfer(&mut self, t: Transfer) -> Result<Option<u8>> {
+        self.0.transfer(t)
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.0.0.borrow_mut().open -= 1;
+    }
+}
+
+impl Pc for Fake {
+    type Wires = Opened;
+
+    fn game(&mut self) -> Option<String> {
+        self.0.borrow().game.clone()
+    }
+
+    fn open(&mut self) -> Result<Opened> {
+        let mut w = self.0.borrow_mut();
+        (w.opened, w.open) = (w.opened + 1, w.open + 1);
+        Ok(Opened(self.clone()))
+    }
+}
+
+pub const PLACES: [Place; 3] = [Place::First, Place::Second, Place::Start];

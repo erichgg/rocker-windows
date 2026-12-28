@@ -1,0 +1,92 @@
+[package]
+name = "rocker-dock"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Rocker's floating dock: open apps, the mic, sound, and the clock. Drawn by hand, and still when nothing changes."
+publish = false
+
+[lib]
+name = "rocker_dock"
+
+[[bin]]
+name = "rocker-dock"
+path = "src/main.rs"
+
+# Measures any program on a hidden desktop: memory, processor time, wake-ups, threads, size, and time to first frame.
+[[bin]]
+name = "dock-bench"
+path = "src/bin/dock_bench.rs"
+
+# Made-up app windows for the tests, so none of them touches a real one.
+[[bin]]
+name = "dock-fake"
+path = "src/bin/dock_fake.rs"
+
+[dependencies]
+rocker-theme = { path = "../theme" }
+# Fills our own icons' shapes. The window toolkit the rest of Rocker uses already has it, so it's no new library.
+zeno = "0.3"
+# Only because search/src/apps.rs, which this shares, saves its list with it. The dock itself never calls it.
+serde_json = "1"
+# The part of `windows` below that its own code for answering a screen reader names directly. It's already there.
+windows-core = "0.62"
+
+[features]
+released = ["rocker-theme/released"]
+
+# The same version the app uses.
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# The same as the app's, so sizes can be compared.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = 0
+
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+[profile.walk]
+inherits = "release"

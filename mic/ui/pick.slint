@@ -1,0 +1,70 @@
+// "Press the keys you want", for the shortcut and for the talk key. It takes the next thing he presses. Enter keeps the
+// one he has, and Esc changes nothing.
+
+import "../../app/brand/font/Barlow-Regular.ttf";
+import "../../app/brand/font/Barlow-SemiBold.ttf";
+import { T, Txt, Bold, Soft } from "../../app/ui/parts.slint";
+
+export { T }
+
+export component PickWindow inherits Window {
+    title: root.head;
+    no-frame: true;
+    always-on-top: true;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+
+    in property <string> head;
+    in property <string> now;
+    // Why the last one can't be used.
+    in property <string> trouble;
+    in property <string> hint;
+    out property <length> wide: T.rem * 400 / 15;
+    out property <length> tall: T.rem * 164 / 15;
+    width: root.wide;
+    height: root.tall;
+    // The key's text, then ctrl, alt, and shift.
+    callback key(string, bool, bool, bool);
+    // "Mouse back"
+    callback mouse(string);
+    callback start();
+    start => { keys.focus(); }
+
+    keys := FocusScope {
+        capture-key-pressed(e) => {
+            if (!e.repeat) { root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift); }
+            accept
+        }
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    if (e.button == PointerEventButton.back) { root.mouse("Mouse back"); }
+                    if (e.button == PointerEventButton.forward) { root.mouse("Mouse forward"); }
+                    if (e.button == PointerEventButton.middle) { root.mouse("Mouse middle"); }
+                }
+            }
+        }
+        Bold { x: T.rem * 14 / 15; y: T.rem * 14 / 15; text: root.head; font-size: T.rem * 18 / 15; }
+        Rectangle {
+            x: T.rem * 14 / 15;
+            y: T.rem * 50 / 15;
+            width: parent.width - 2 * self.x;
+            height: T.rem * 48 / 15;
+            border-radius: T.rem * 5 / 15;
+            background: T.ctl;
+            border-width: 1px;
+            border-color: T.hot-text;
+            Bold { x: (parent.width - self.width) / 2; text: root.now; font-size: T.rem * 18 / 15; }
+        }
+        Text {
+            x: T.rem * 14 / 15;
+            y: T.rem * 110 / 15;
+            width: parent.width - 2 * self.x;
+            text: root.trouble == "" ? root.hint : root.trouble;
+            color: root.trouble == "" ? T.soft : T.bad;
+            font-size: T.rem * 13.5 / 15;
+            wrap: word-wrap;
+        }
+    }
+}

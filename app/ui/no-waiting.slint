@@ -1,0 +1,14 @@
+// What the public build has in place of a part of the tray panel that's only in the private one: nothing, and no height.
+// build.rs picks the file that "@waiting" is.
+
+export global Waiting {
+    out property <length> row-tall: 0px;
+    out property <length> plans-tall: 0px;
+    out property <bool> choosing: false;
+}
+
+export component WaitingRow inherits Rectangle { }
+
+export component WaitingMenu inherits Rectangle { }
+
+export component PlanLines inherits Rectangle { }
