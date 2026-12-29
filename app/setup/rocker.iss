@@ -3,7 +3,7 @@
 ; It installs nothing by itself. It unpacks to a temporary folder and runs app\install.ps1, which asks Windows once, adds Rocker
 ; to Installed apps, and takes care of updates and removal. So this has no uninstaller of its own.
 ; Without a person: Rocker-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES. It ends with 0 when Rocker is installed, and with something
-; else when it isn't. Windows still asks, unless it's started by an administrator.
+; else when it isn't. Run it as the person who'll use Rocker. Windows still asks, unless it's started as an administrator.
 #ifndef Version
   #error Say which version with /DVersion=
 #endif
@@ -126,7 +126,8 @@ begin
   Shell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   { The installer writes its result straight to the console, so only a PowerShell around it can catch it. }
   Words := '-NoProfile -ExecutionPolicy Bypass -Command "$out = & ' + Quoted(Shell) + ' -NoProfile -ExecutionPolicy Bypass -File ' +
-    Quoted(ExpandConstant('{tmp}\rocker\app\install.ps1')) + ' -NoBuild -Json 2>$null; $code = $LASTEXITCODE; $text = ''''; try { $text = [string]($out | Out-String | ConvertFrom-Json).message } catch { }; ' +
+    Quoted(ExpandConstant('{tmp}\rocker\app\install.ps1')) + ' -NoBuild -Json 2>&1 | ForEach-Object { [string]$_ }; $code = $LASTEXITCODE; $last = @($out) -like ''{*'' | Select-Object -Last 1; ' +
+    '$text = if ($last) { [string]($last | ConvertFrom-Json).message } else { (@($out) | Select-Object -Last 4) -join '' '' }; ' +
     '[IO.File]::WriteAllText(' + Quoted(Heard) + ', $text); exit $code"';
   if not Exec(Shell, Words, '', SW_HIDE, ewWaitUntilTerminated, Result) then
   begin

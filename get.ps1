@@ -24,6 +24,7 @@
         $system = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
         & "$env:SystemRoot\$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $folder 'rocker\app\install.ps1') -NoBuild | Out-Host
         if ($LASTEXITCODE -eq 0) { Write-Host "Rocker is ready. It's by the clock and in the Start menu." }
-        elseif ($LASTEXITCODE -eq 3) { Write-Host "Rocker wasn't installed. Do what it says above, then paste the same line again." }
+        elseif ($LASTEXITCODE -eq 4) { Write-Host 'Rocker is installed, but one part of it needs a look. It says which above.' }
+        else { throw "Rocker wasn't installed. The lines above say why. Put that right, then paste the same line again." }
     } finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
 }

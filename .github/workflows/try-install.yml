@@ -172,8 +172,8 @@ jobs:
               Start-Process $program
               Say (Show-Rocker) "Rocker's window opened"
               Start-Sleep 5; Save-Picture '1-rocker'
-              & $shell -NoProfile -Command $line | Tee-Object -Variable said | Out-Host
-              Say ("$said" -match 'Close its window' -and "$said" -notmatch 'is ready') 'with the window open, it says to close it'
+              & $shell -NoProfile -Command $line 2>&1 | Tee-Object -Variable said | Out-Host
+              Say ($LASTEXITCODE -ne 0 -and "$said" -match 'Close its window' -and "$said" -notmatch 'is ready') "with the window open, it says to close it, and ends with $LASTEXITCODE"
               Close-Rocker
               & $shell -NoProfile -Command $line | Tee-Object -Variable said | Out-Host
               Say ("$said" -match 'Rocker is ready') 'the same line again is fine'
