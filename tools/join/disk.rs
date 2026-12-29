@@ -194,7 +194,28 @@ impl Disks {
         request
     }
 
+    pub fn delayed_fixture(self: &Rc<Self>, folder: std::path::PathBuf, fail: bool) {
+        // A scan that was already running finishes before the first history
+        // read returns. Its replacement must keep the original wait alive.
+        self.begin_read(false);
+        let request = self.begin_read(true);
+        let disks = self.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(3), move || {
+            if disks.history_request.get() != request { return; }
+            if fail {
+                disks.opened(Err(std::io::ErrorKind::PermissionDenied.into()), || None, None, false);
+            } else {
+                disks.open_fixture(&folder);
+            }
+        });
+    }
+
+    fn reading(&self, yes: bool) {
+        if let Some(ui) = self.ui.upgrade() { ui.global::<Disk>().set_reading(yes); }
+    }
+
     pub fn open_with(&self, kept: &Kept, scanner: Option<Scanner>) {
+        self.reading(true);
         self.sample.set(false);
         self.live.borrow_mut().open = false;
         let request = self.next_read();
@@ -273,10 +294,17 @@ impl Disks {
         if self.s.borrow().page.as_ref().is_none_or(|p| p.scans.is_empty() || p.big.is_none()) { Start::First } else { Start::Behind }
     }
 
+    fn begin_read(&self, again: bool) -> u64 {
+        // A scan can finish before the first read. Keep that wait, or the
+        // headline and figures if they're already here, until opened().
+        if !again { self.reading(true); }
+        self.next_read()
+    }
+
     /// `again` when it's the same page with newer figures in it, so it stays where he left it.
     fn read(&self, again: bool) {
         let Some(from) = self.live.borrow().from.clone() else { return };
-        let request = self.next_read();
+        let request = self.begin_read(again);
         if from.kept.drive != Drive::This {
             self.loaded(disk::open_on(&from.kept, &from.root), None, again);
             return;
@@ -319,6 +347,7 @@ impl Disks {
     }
 
     fn opened(&self, result: std::io::Result<Page>, fallback_space: impl FnOnce() -> Option<(u64, u64)>, empty_note: Option<&'static str>, again: bool) {
+        self.reading(false);
         match result {
             Ok(page) => {
                 if !page.damaged.is_empty() {
@@ -454,6 +483,7 @@ impl Disks {
 
     /// The page went away, so nothing goes on.
     pub fn leave(&self) {
+        self.reading(false);
         self.next_read();
         self.reads.cancel();
         self.live.borrow_mut().open = false;
@@ -915,7 +945,13 @@ impl Disks {
         disk.set_words(words.into());
         // Only while there's a drive to look on.
         let there = !gone && page.drive != Drive::None;
-        let line = |name: &str, folder: bool, size: f64, change: Option<f64>| DiskInside { name: name.into(), folder: folder && there, size: gb(size).into(), change: change.filter(|c| c.abs() >= 0.1).map(plus).unwrap_or_default().into() };
+        let most = match (looked, &saved) {
+            (Some((_, inside, _)), _) => inside.iter().map(|p| p.bytes as f64 / GB).fold(0.0, f64::max),
+            (None, Some(saved)) => saved.iter().map(|(_, size, _)| *size).fold(0.0, f64::max),
+            _ => 0.0,
+        };
+        let share = |size: f64| if most > 0.0 { (size / most) as f32 } else { 0.0 };
+        let line = |name: &str, folder: bool, size: f64, change: Option<f64>| DiskInside { name: name.into(), share: share(size), folder: folder && there, size: gb(size).into(), change: change.filter(|c| c.abs() >= 0.1).map(plus).unwrap_or_default().into() };
         let inside = match (looked, saved) {
             (Some((_, inside, _)), _) => inside.iter().map(|p| line(&p.name, p.folder, p.bytes as f64 / GB, None)).collect(),
             (None, Some(saved)) => saved.iter().map(|(name, size, change)| line(name, true, *size, *change)).collect(),

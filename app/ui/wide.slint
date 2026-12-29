@@ -1,0 +1,1058 @@
+// The second layout, for a wide touch screen: a rail down the left, and pages that a finger can work. When it shows is Wide.fits
+// in parts.slint. It has nothing of its own but where things are: every reading, setting, and callback is the same one the
+// ordinary layout uses.
+//
+// The pages follow the pictures the owner approved on 29 December 2026. Sizes are theirs, in plain pixels at 2560 by 720. The middle
+// column gives way when it's narrower, and the tall parts do when it's lower.
+
+import { T, I, Icon, Tip, Wide, Press, Mini, LookRow, Field, Input, Chip } from "parts.slint";
+import { Desk, Device, Choice, Paint } from "desk.slint";
+import { Pc } from "pc.slint";
+import { Volume, VolumeRow, VolumeOutput, VolumeIcons } from "../../tools/ui/volume.slint";
+import { Mic, MicLine } from "../../mic/ui/mic.slint";
+import { WideWaiting, FlatDesk } from "@waiting";
+import { Screens, ScreenRow } from "screens.slint";
+import { Theme } from "theme.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, BigSwitch, BigSeg, Drag, Slide, Fader, Sheet, Off } from "touch.slint";
+
+// Which pages are finished: compiled, drawn, and beside their pictures. Each one's switch is here and only here. While it's off,
+// the rail opens the ordinary page beside it.
+export global Built {
+    in-out property <bool> lights: true;
+    in-out property <bool> running: true;
+    in-out property <bool> jobs: true;
+    in-out property <bool> storage: true;
+    in-out property <bool> apps: true;
+    in-out property <bool> search: true;
+    in-out property <bool> clipboard: true;
+    in-out property <bool> theme: true;
+    in-out property <bool> settings: true;
+}
+
+// What's only true while Lights is wide: the screen that's picked on its desk, 1 for the main one and 2 for this one.
+export global WideDesk {
+    in-out property <int> screen;
+}
+
+component RailItem inherits Press {
+    in property <string> text;
+    in property <string> shape;
+    label: root.text;
+    corner: 14px;
+    min-height: 58px;
+    vertical-stretch: 1;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    background: root.on ? T.ink : root.down ? T.ctl : transparent;
+    property <color> fore: root.on ? T.on-ink : root.down ? T.ink : T.soft;
+    Icon { y: parent.height / 2 - 28px; size: 30px; shape: root.shape; colour: root.fore; }
+    W { y: parent.height / 2 + 5px; width: 100%; height: 23px; horizontal-alignment: center; text: root.text; font-size: 18px; font-weight: root.on ? 600 : 400; color: root.fore; }
+}
+
+export component Rail inherits Rectangle {
+    background: T.strip;
+    property <bool> low: root.height < 710px;
+    property <bool> setup: Desk.panel == "setup";
+    // The mark opens what the ordinary layout has in its title bar and at the end of its list.
+    Tap {
+        x: 12px;
+        y: root.low ? 4px : 8px;
+        width: parent.width - 24px;
+        height: root.low ? 56px : 62px;
+        fill: transparent;
+        label: "Rocker menu";
+        clicked => { Desk.wide-menu = !Desk.wide-menu; }
+        Image { width: root.low ? 44px : 50px; height: self.width; source: Theme.mark(-1, -1, self.width, Theme.version); }
+    }
+    VerticalLayout {
+        x: 12px;
+        y: root.low ? 62px : 74px;
+        width: parent.width - 24px;
+        height: parent.height - self.y - (root.low ? 10px : 14px);
+        spacing: 2px;
+        RailItem { text: "Quick"; label: "Quick controls"; shape: I.sliders; on: Desk.quick && !root.setup; clicked => { Desk.top-picked(6); } }
+        if Desk.private-build: RailItem { text: "Lights"; label: "Lights and mouse"; shape: I.sun; on: Desk.top == 0 && !root.setup; clicked => { Desk.top-picked(0); } }
+        RailItem { text: "Running"; label: "Running now"; shape: I.monitor; on: Desk.top == 1 && Pc.page != "jobs" && !root.setup; clicked => { Desk.top-picked(1); } }
+        if Pc.has-jobs: RailItem { text: "Jobs"; shape: I.list; on: Desk.top == 1 && Pc.page == "jobs" && !root.setup; clicked => { Desk.top-picked(5); } }
+        RailItem { text: "Storage"; shape: I.drive; on: Desk.top == 2 && !root.setup; clicked => { Desk.top-picked(2); } }
+        if Desk.apps-page || Desk.top == 3: RailItem { text: "Apps"; label: "Installed apps"; shape: I.grid; on: Desk.top == 3 && !root.setup; clicked => { Desk.top-picked(3); } }
+        RailItem { text: "Search"; shape: I.search; on: Desk.top == 9 && !root.setup; clicked => { Desk.top-picked(9); } }
+        RailItem { text: "Clipboard"; label: "Clipboard history"; shape: I.clipboard; on: Desk.top == 10 && !root.setup; clicked => { Desk.top-picked(10); } }
+        if Desk.private-build: RailItem { text: "Theme"; shape: I.drop; on: Desk.top == 4 && !root.setup; clicked => { Desk.top-picked(4); } }
+        RailItem { text: "Settings"; shape: I.setup; on: root.setup; clicked => { Desk.settings-from("list"); } }
+    }
+}
+
+// What the mark opens. It's how the window is made smaller and put away, because the wide layout has no title bar.
+export component RailMenu inherits Rectangle {
+    if Desk.wide-menu: TouchArea { clicked => { Desk.wide-menu = false; } }
+    if Desk.wide-menu: Rectangle {
+        x: 12px;
+        y: 76px;
+        width: 380px;
+        height: lines.preferred-height;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: T.line;
+        background: T.ctl;
+        init => { keys.focus(); }
+        TouchArea { }
+        keys := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { Desk.wide-menu = false; return accept; }
+                reject
+            }
+        }
+        lines := VerticalLayout {
+            padding: 8px;
+            for one in [
+                { what: "map", text: "Map", shape: "M9 3L3 6V21L9 18L15 21L21 18V3L15 6L9 3ZM9 3V18M15 6V21", there: Desk.has-pc-map },
+                { what: "library", text: "Library", shape: "M4 4H8V20H4ZM8 4H12V20H8ZM13 5L17 4L21 19L17 20Z", there: Desk.has-library },
+                { what: "size", text: Desk.zoomed ? "Make the window smaller" : "Fill the screen", shape: I.app, there: true },
+                { what: "small", text: "Minimize", shape: "M5 12h14", there: true },
+                { what: "close", text: "Hide", shape: I.close, there: true },
+                { what: "quit", text: "Exit Rocker", shape: I.power, there: true },
+            ]: Tap {
+                height: !one.there ? 0px : one.what == "quit" ? 92px : 68px;
+                visible: one.there;
+                label: one.text;
+                clicked => {
+                    Desk.wide-menu = false;
+                    if (one.what == "map") { Desk.open-pc-map(false); }
+                    else if (one.what == "library") { Desk.open-pc-map(true); }
+                    else { Desk.window-do(one.what); }
+                }
+                Icon { x: 20px; size: 28px; shape: one.shape; }
+                W { x: 66px; y: one.what == "quit" ? 10px : 0px; width: parent.width - 80px; height: one.what == "quit" ? 32px : parent.height; text: one.text; }
+                if one.what == "quit": WSoft { x: 66px; y: 42px; width: parent.width - 80px; height: 44px; vertical-alignment: top; wrap: word-wrap; font-size: 17px; text: "Search and clipboard history stop until you open it again"; }
+            }
+        }
+    }
+}
+
+// ---- Quick ----
+
+component WideLook inherits Press {
+    in property <LookRow> look;
+    label: "Look " + root.look.name;
+    on: root.look.in-use;
+    corner: 16px;
+    height: 142px;
+    background: transparent;
+    if root.on: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: 110px;
+        border-radius: 19px;
+        border-width: 4px;
+        border-color: T.ink;
+    }
+    Mini { y: 0px; width: 100%; height: 104px; border-radius: 16px; look: root.look; lit: root.down; }
+    // It was only just saved, so it's being given a name.
+    in property <bool> naming;
+    if !root.naming: W { y: 114px; width: 100%; height: 28px; font-size: 22px; text: root.look.name; color: root.on ? T.ink : T.soft; }
+    if root.naming: name := Input {
+        y: 109px;
+        width: 100%;
+        height: 33px;
+        pad: 8px;
+        letters: 22px;
+        label: "Name";
+        text: root.look.name;
+        accepted(t) => { Desk.look-rename(root.look.name, t); Tip.clicks += 1; }
+        left(t) => { Desk.look-rename(root.look.name, t); }
+        changed editing => { Desk.typing = self.editing; }
+        Timer {
+            property <bool> done;
+            interval: 30ms;
+            running: !self.done;
+            triggered => {
+                self.done = true;
+                name.start();
+            }
+        }
+    }
+}
+
+// Four across. The rest slide in, and a slide never picks one.
+export component WideLooks inherits Rectangle {
+    in property <length> gap: 18px;
+    property <length> each: (root.width - 3 * root.gap) / 4;
+    height: 142px;
+    // One that was just saved is slid to, so it can be named.
+    property <int> naming: Desk.naming;
+    changed naming => { if (root.naming >= 0) { slides.content-x = -clamp((root.naming - 3) * (root.each + root.gap), 0px, max(0px, slides.content-width - slides.width)); } }
+    // The ring round the first and the last one is a little outside it.
+    slides := Flickable {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 4px;
+        content-width: max(self.width, Desk.looks.length * (root.each + root.gap) - root.gap + 8px);
+        content-height: self.height;
+        for look[i] in Desk.looks: WideLook {
+            x: 4px + i * (root.each + root.gap);
+            y: 4px;
+            width: root.each;
+            look: look;
+            naming: Desk.naming == i;
+            about: look.name;
+            clicked => { Desk.look-use(look.name); }
+        }
+    }
+}
+
+// The lights' brightness and their switch, on Quick and on Lights.
+export component WideBrightness inherits HorizontalLayout {
+    spacing: 20px;
+    height: 64px;
+    if !Desk.has-brightness: Rectangle { horizontal-stretch: 1; }
+    if Desk.has-brightness: Slide {
+        horizontal-stretch: 1;
+        what: "brightness";
+        icon: I.sun;
+        text: "Brightness";
+        value: Desk.brightness;
+        says: Desk.brightness-text == "Mixed" && !self.live ? "Mixed" : round(self.shown * 100);
+        opacity: Desk.lit ? 1 : 0.5;
+        held => { Desk.held(); }
+        moved(v) => { Desk.brightness-moved(v); }
+        let-go => { Desk.let-go("brightness"); }
+    }
+    BigSwitch { label: ["All lights", "Keyboard lights", "Mousemat light", "Motherboard lights"][clamp(Desk.selected, 0, 3)]; on: Desk.lit; clicked => { Desk.power(); } }
+}
+
+component QuickSound inherits Rectangle {
+    property <int> all: Volume.apps.length;
+    property <int> from: clamp(root.first, 0, max(0, root.all - 3));
+    property <int> first;
+    property <bool> mic;
+    changed mic => { Wide.open = root.mic; }
+    // Whose output is being picked. The model only has its key.
+    property <string> asked;
+    property <length> pitch: (root.width - 68px - 112px) / 4;
+    property <length> tall: root.height - 26px - 56px - 20px - 85px;
+    function turn(by: int) { root.first = clamp(root.from + by * 3, 0, max(0, root.all - 3)); }
+    function place(button: length) {
+        Volume.by-keys = false;
+        Volume.at = { x: button, y: 0px };
+    }
+    WHead { x: 34px; y: 26px; height: 56px; width: self.preferred-width; text: "Sound"; }
+    if Volume.wrong != "": W { x: 124px; y: 26px; height: 56px; width: turns.x - self.x - 14px; font-size: 20px; text: Volume.wrong; color: T.bad; accessible-role: text; accessible-label: self.text; accessible-live-region: polite; }
+    turns := HorizontalLayout {
+        x: parent.width - self.width - 34px;
+        y: 25px;
+        width: self.preferred-width;
+        height: 58px;
+        spacing: 10px;
+        if root.all > 3: BigBtn { height: 58px; width: 58px; icon: I.before; label: "Apps before these"; enabled: root.from > 0; clicked => { root.turn(-1); } }
+        if root.all > 3: BigBtn { height: 58px; width: 58px; icon: I.after; label: "More apps"; enabled: root.from + 3 < root.all; clicked => { root.turn(1); } }
+        BigBtn {
+            height: 58px;
+            text: Volume.everything.place == "" ? "Where it plays" : Volume.everything.place;
+            label: "Where to play, " + Volume.everything.place;
+            after: "M6 9l6 6 6 -6";
+            enabled: Volume.ready;
+            clicked => { root.place(self.absolute-position.x); Volume.choose(""); }
+        }
+    }
+    Fader {
+        x: 34px;
+        y: 102px;
+        height: root.tall;
+        name: "Everything";
+        shape: Volume.everything.muted ? VolumeIcons.muted : VolumeIcons.loud;
+        enabled: Volume.ready && Volume.has-output;
+        value: Volume.ready ? Volume.everything.volume : 0;
+        note: Volume.everything.note;
+        dim: Volume.everything.muted;
+        muted: Volume.everything.muted;
+        held => { Volume.held(""); }
+        moved(v) => { Volume.moved("", v); }
+        let-go => { Volume.let-go(); }
+        mute => { Volume.mute(""); }
+    }
+    W { x: 24px; y: parent.height - 71px; width: 132px; height: 28px; horizontal-alignment: center; font-size: 22px; text: "Everything"; }
+    for i in max(0, min(3, root.all - root.from)): cell := Rectangle {
+        property <VolumeRow> one: Volume.apps[root.from + i];
+        x: 34px + (i + 1) * root.pitch;
+        y: 102px;
+        width: 112px;
+        height: parent.height - self.y;
+        app := Fader {
+            x: 0px;
+            y: 0px;
+            height: root.tall;
+            name: cell.one.name;
+            has-picture: cell.one.has-icon;
+            picture: cell.one.icon;
+            shape: I.app;
+            value: cell.one.volume;
+            note: cell.one.note;
+            dim: cell.one.quiet || cell.one.muted;
+            muted: cell.one.muted;
+            about: cell.one.key;
+            turns: root.all > 3;
+            held => { Volume.held(cell.one.key); }
+            moved(v) => { Volume.moved(cell.one.key, v); }
+            let-go => { Volume.let-go(); }
+            mute => { Volume.mute(cell.one.key); }
+            turned(by) => { root.turn(by); }
+        }
+        // Its own output is behind its name.
+        Tap {
+            x: -7px;
+            y: root.tall + 1px;
+            width: 126px;
+            height: 58px;
+            fill: transparent;
+            enabled: cell.one.can-move;
+            opacity: 1;
+            about: cell.one.key;
+            label: cell.one.name + ", plays on " + cell.one.place + (cell.one.can-move ? ". Choose where" : "");
+            clicked => { root.place(self.absolute-position.x); root.asked = cell.one.name; Volume.choose(cell.one.key); }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                W { width: min(self.preferred-width, 98px); font-size: 22px; text: cell.one.name; color: app.dim ? T.soft : T.ink; }
+                if cell.one.can-move: VerticalLayout { alignment: center; Icon { size: 18px; shape: "M6 9l6 6 6 -6"; colour: T.soft; } }
+            }
+        }
+    }
+    if Volume.ready && root.all == 0: WSoft {
+        x: 34px + root.pitch;
+        y: 161px;
+        width: 3 * root.pitch - 20px;
+        height: root.tall - 59px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        text: "No apps to adjust right now.";
+    }
+    // The microphone. One big button, red while it's open.
+    if Desk.mic: open := Rectangle {
+        property <color> colour: Mic.muted ? T.ink : T.bad;
+        x: 34px + 4 * root.pitch;
+        y: 102px;
+        width: 112px;
+        height: parent.height - self.y;
+        WBold { y: 0px; width: 100%; height: 45px; horizontal-alignment: center; text: Mic.button == "" ? "" : Mic.muted ? "Muted" : "Live"; font-size: Mic.muted ? 30px : 36px; color: open.colour; }
+        Tap {
+            x: 4px;
+            y: 59px;
+            width: 104px;
+            height: root.tall - 59px;
+            corner: 28px;
+            fill: Mic.muted ? T.ctl : T.panel.mix(T.bad, 0.86);
+            lit: Mic.muted ? T.ctl-hover : T.panel.mix(T.bad, 0.72);
+            label: Mic.button == "" ? "Checking microphones…" : Mic.button;
+            enabled: Mic.button != "";
+            clicked => { Mic.press(); }
+            Icon { y: parent.height / 2 - 53px; size: 58px; shape: Mic.muted ? Mic.off : Mic.on; colour: open.colour; }
+            WBold { y: parent.height / 2 + 23px; width: 100%; height: 30px; horizontal-alignment: center; text: Mic.muted ? "Unmute" : "Mute"; color: open.colour; }
+        }
+        // Who's using it, and its settings.
+        Tap {
+            x: -7px;
+            y: root.tall + 1px;
+            width: 126px;
+            height: 58px;
+            fill: transparent;
+            label: Mic.head + ". Show mic details";
+            clicked => { root.mic = true; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                W { font-size: 22px; text: "Mic"; }
+                VerticalLayout { alignment: center; Icon { size: 18px; shape: "M6 9l6 6 6 -6"; colour: T.soft; } }
+            }
+        }
+    }
+    if !Desk.mic: Tap {
+        x: 38px + 4 * root.pitch;
+        y: 161px;
+        width: 104px;
+        height: root.tall - 59px;
+        corner: 28px;
+        label: "Turn on mic controls";
+        clicked => { Desk.flip("mic"); }
+        Icon { y: parent.height / 2 - 76px; size: 50px; shape: Mic.on; colour: T.soft; }
+        W { x: 6px; y: parent.height / 2 - 10px; width: parent.width - 12px; height: 96px; horizontal-alignment: center; wrap: word-wrap; font-size: 20px; text: "Turn on mic controls"; }
+    }
+    if Volume.choosing: Sheet {
+        width: 100%;
+        height: 100%;
+        title: Volume.levels ? "Where to play" : "Where " + root.asked + " plays";
+        closed => { Volume.close(); }
+        Flickable {
+            x: 34px;
+            y: 100px;
+            width: parent.width - 68px;
+            height: parent.height - self.y - 20px;
+            content-height: max(self.height, (Volume.levels ? Volume.outputs.length : Volume.choices.length) * 80px);
+            for one[i] in Volume.levels ? Volume.outputs : []: Rectangle {
+                property <bool> used: Volume.chosen == i;
+                y: i * 80px;
+                height: 68px;
+                if one.known: Slide {
+                    x: 0px;
+                    width: parent.width - 162px;
+                    height: 68px;
+                    what: "sound";
+                    about: one.key;
+                    text: one.name;
+                    label: one.name + " volume";
+                    value: one.volume;
+                    held => { Volume.held(one.key); }
+                    moved(v) => { Volume.moved(one.key, v); }
+                    let-go => { Volume.let-go(); }
+                }
+                if !one.known: WSoft { x: 22px; width: parent.width - 200px; text: one.name + ". Windows didn't say how loud it is"; }
+                BigBtn {
+                    x: parent.width - self.width;
+                    width: 148px;
+                    height: 68px;
+                    on: parent.used;
+                    about: one.key;
+                    text: parent.used ? "In use" : "Use this";
+                    label: one.name + (parent.used ? ", in use" : ", use this");
+                    clicked => { Volume.picked(i); }
+                }
+            }
+            for name[i] in Volume.levels ? [] : Volume.choices: Tap {
+                y: i * 80px;
+                height: 68px;
+                on: Volume.chosen == i;
+                about: name;
+                label: name;
+                clicked => { Volume.picked(i); }
+                W { x: 24px; width: parent.width - 90px; text: name; color: Volume.chosen == i ? T.on-ink : T.ink; }
+                if Volume.chosen == i: Icon { x: parent.width - 50px; size: 28px; shape: I.check; colour: T.on-ink; }
+            }
+        }
+    }
+    if root.mic && Desk.mic: Sheet {
+        width: 100%;
+        height: 100%;
+        title: Mic.head;
+        closed => { root.mic = false; }
+        WSoft { x: 34px; y: 92px; width: parent.width - 68px; height: 34px; font-size: 22px; text: Mic.sub; }
+        Flickable {
+            x: 34px;
+            y: 140px;
+            width: parent.width - 68px;
+            height: parent.height - self.y - 116px;
+            content-height: max(self.height, Mic.lines.length * 68px);
+            for line[i] in Mic.lines: Rectangle {
+                y: i * 68px;
+                height: 68px;
+                accessible-role: text;
+                accessible-label: line.name + ", " + line.says;
+                Rectangle { y: 0px; height: 1px; background: T.rule; }
+                if line.has-icon: Image { x: 0px; width: 36px; height: 36px; source: line.icon; }
+                if !line.has-icon: Icon { x: 0px; size: 34px; shape: I.app; }
+                W { x: 54px; width: does.x - self.x - 12px; text: line.name; font-weight: line.dot == 0 ? 600 : 400; accessible-role: none; }
+                does := W {
+                    x: parent.width - self.width;
+                    width: min(self.preferred-width, parent.width * 0.5);
+                    text: line.dot == 0 ? "Using the mic" : line.says == "Open, not listening" ? "Open, not using it" : line.says;
+                    color: line.dot == 0 ? T.bad : T.soft;
+                    accessible-role: none;
+                }
+            }
+        }
+        BigBtn { x: 34px; y: parent.height - 94px; text: "Mic settings"; after: I.after; clicked => { Mic.settings(self.absolute-position.x + self.width / 2, self.absolute-position.y); } }
+    }
+}
+
+// One slider for each screen under each other, up to three at once, where there's no desk to have them. Without a screen that answers there's nothing here.
+component WideScreens inherits Rectangle {
+    in property <bool> stacked;
+    property <int> all: Screens.rows.length;
+    property <int> first;
+    property <int> from: clamp(root.first, 0, max(0, root.all - 3));
+    property <int> fit: min(3, root.all);
+    property <length> room: root.width - (root.all > 3 ? 84px : 0px);
+    property <length> each: root.stacked ? root.width : (root.room - (root.fit - 1) * 16px) / max(1, root.fit);
+    init => { Screens.look(); }
+    height: root.all == 0 ? 0px : root.stacked ? root.fit * 78px - 14px : 64px;
+    for i in root.fit: Slide {
+        property <ScreenRow> one: Screens.rows[root.from + i];
+        x: root.stacked ? 0px : i * (root.each + 16px);
+        y: root.stacked ? i * 78px : 0px;
+        width: root.each;
+        what: "screen";
+        about: self.one.id;
+        // Three beside each other need the room for their names.
+        icon: self.width < 300px ? "" : I.monitor;
+        telling: self.one.note != "";
+        text: self.one.note != "" ? self.one.note : self.one.here ? "This screen" : self.one.name;
+        label: self.one.name + " brightness" + (self.one.note != "" ? ", " + self.one.note : "");
+        value: self.one.level;
+        held => { Screens.held(self.one.id); }
+        moved(v) => { Screens.moved(self.one.id, v); }
+        let-go => { Screens.let-go(); }
+    }
+    if root.all > 3 && !root.stacked: BigBtn { x: parent.width - self.width; icon: I.after; label: "More screens"; clicked => { root.first = root.from + 3 >= root.all ? 0 : root.from + 3; } }
+}
+
+// The desk from above, as it is now.
+export component Rig inherits FlatDesk {
+    gone: [Desk.devices[0].gone, Desk.devices[1].gone, Desk.devices[2].gone, Desk.devices[3].gone];
+    memory: Desk.memory-count == 2;
+    memory-there: Desk.devices.length > 4 && !Desk.devices[4].gone;
+    memory-wrong: Desk.devices[4].wrong;
+    version: Desk.picture-version;
+    picture(wide, tall, across, version) => { Desk.flat-picture(wide, tall, across, version) }
+    glass(edge, wide) => { Desk.flat-glass(edge, wide) }
+    running => { Desk.top-picked(1); }
+    storage => { Desk.top-picked(2); }
+}
+
+// Turns the lights on and off, in one touch.
+component WidePower inherits Press {
+    label: ["All lights", "Keyboard lights", "Mousemat light", "Motherboard lights"][clamp(Desk.selected, 0, 3)];
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: Desk.lit;
+    corner: 16px;
+    width: 112px;
+    height: 104px;
+    background: Desk.lit ? (root.down ? T.hot-hover : T.hot) : root.down ? Off.lit : Off.back;
+    clicked => { Desk.power(); }
+    Icon { size: 46px; shape: I.power; colour: Desk.lit ? T.on-hot : Off.fore; }
+}
+
+// The middle of Quick: the desk, one row of sliders that are all as long, and the lights' power beside the looks.
+component QuickDesk inherits Rectangle {
+    clip: true;
+    background: T.panel;
+    // What's lost when it's lower than the picture comes out of the desk.
+    property <length> desk: 470px - max(0px, 720px - root.height);
+    property <bool> blocked: Desk.blocked != "";
+    property <bool> bright: Desk.has-brightness && !root.blocked;
+    property <int> all: Screens.rows.length;
+    property <int> first;
+    property <int> from: clamp(root.first, 0, max(0, root.all - 3));
+    property <int> screens: min(3, root.all);
+    property <int> sliders: root.screens + (root.bright ? 1 : 0);
+    // More than three screens take turns, with a button to go on.
+    property <length> turn: root.all > 3 ? 78px : 0px;
+    property <length> each: (root.width - 44px - root.turn - max(0, root.sliders - 1) * 14px) / max(1, root.sliders);
+    init => { Screens.look(); }
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: root.desk;
+        background: #33261D;
+        Rig {
+            width: 100%;
+            height: 100%;
+            does: ", open its lights";
+            device(n) => { Desk.top-picked(0); Desk.select(n); }
+        }
+        if Desk.beside-lights: Rectangle {
+            x: 14px;
+            y: parent.height - 58px;
+            width: parent.width - 28px;
+            height: 46px;
+            border-radius: 12px;
+            background: T.panel;
+            W { x: 16px; width: parent.width - 32px; text: Desk.message; color: T.bad; font-size: 22px; }
+        }
+    }
+    for i in root.screens: Slide {
+        property <ScreenRow> one: Screens.rows[root.from + i];
+        x: 22px + i * (root.each + 14px);
+        y: root.desk + 18px;
+        width: root.each;
+        what: "screen";
+        about: self.one.id;
+        // Four beside each other need the room for their names.
+        icon: self.width < 280px ? "" : I.monitor;
+        telling: self.one.note != "";
+        text: self.one.note != "" ? self.one.note : self.one.here ? "This screen" : self.one.name;
+        label: self.one.name + " brightness" + (self.one.note != "" ? ", " + self.one.note : "");
+        value: self.one.level;
+        held => { Screens.held(self.one.id); }
+        moved(v) => { Screens.moved(self.one.id, v); }
+        let-go => { Screens.let-go(); }
+    }
+    if root.all > 3: BigBtn {
+        x: 22px + root.screens * (root.each + 14px);
+        y: root.desk + 18px;
+        icon: I.after;
+        label: "More screens";
+        clicked => { root.first = root.from + 3 >= root.all ? 0 : root.from + 3; }
+    }
+    if root.bright: Slide {
+        x: parent.width - self.width - 22px;
+        y: root.desk + 18px;
+        width: root.each;
+        what: "brightness";
+        icon: self.width < 280px ? "" : I.sun;
+        text: "Lights";
+        label: "Lights' brightness";
+        value: Desk.brightness;
+        says: Desk.brightness-text == "Mixed" && !self.live ? "Mixed" : round(self.shown * 100);
+        opacity: Desk.lit ? 1 : 0.5;
+        held => { Desk.held(); }
+        moved(v) => { Desk.brightness-moved(v); }
+        let-go => { Desk.let-go("brightness"); }
+    }
+    if root.blocked: Rectangle {
+        x: 22px;
+        y: root.desk + 100px;
+        width: parent.width - 44px;
+        height: 142px;
+        WHead { x: 0px; y: 0px; width: 100%; height: 36px; text: Desk.blocked; }
+        if Desk.blocked-more != "": WSoft { x: 0px; y: 38px; width: 100%; height: 30px; font-size: 20px; text: Desk.blocked-more; }
+        BigBtn { x: 0px; y: 74px; go: true; icon: I.refresh; text: Desk.blocked-way == "take" ? "Turn off Windows Dynamic Lighting" : "Check again"; clicked => { Desk.unblock(); } }
+    }
+    if !root.blocked: WidePower { x: 22px; y: root.desk + 100px; }
+    if !root.blocked: W { x: 22px; y: root.desk + 214px; width: 112px; height: 28px; font-size: 22px; text: Desk.lit ? "Lights on" : "Lights off"; }
+    if !root.blocked && Desk.looks.length > 0: WideLooks { x: 148px; y: root.desk + 100px; width: parent.width - 170px; gap: 14px; }
+}
+
+// The whole of it is the switch. What's at its end opens Windows' own page for it, as its words do in the ordinary layout.
+component WideRadio inherits Rectangle {
+    in property <bool> wifi;
+    in property <string> text;
+    in property <string> shape;
+    in property <bool> on;
+    in property <string> says;
+    in property <string> wrong;
+    property <string> under: root.wrong != "" ? root.wrong : root.says != "" ? root.says : root.on ? "On" : "Off";
+    horizontal-stretch: 1;
+    Tap {
+        width: 100%;
+        height: 100%;
+        corner: 18px;
+        fill: T.ctl;
+        background: self.down ? self.lit : self.fill;
+        accessible-role: switch;
+        accessible-checkable: true;
+        accessible-checked: root.on;
+        label: root.text + (root.wrong != "" || root.says != "" ? ", " + root.under : "");
+        clicked => { Desk.switch-radio(root.wifi, !root.on); }
+        Rectangle {
+            x: 16px;
+            width: 54px;
+            height: 54px;
+            border-radius: 14px;
+            background: root.on ? T.hot : Off.back;
+            Icon { size: 30px; shape: root.shape; colour: root.on ? T.on-hot : Off.fore; }
+        }
+        WBold { x: 86px; y: parent.height / 2 - 29px; width: parent.width - self.x - 60px; height: 30px; text: root.text; }
+        W { x: 86px; y: parent.height / 2 + 2px; width: parent.width - self.x - 60px; height: 26px; font-size: 20px; text: root.under; color: root.wrong != "" ? T.bad : T.soft; }
+    }
+    Tap {
+        x: parent.width - self.width;
+        width: 58px;
+        height: 100%;
+        corner: 18px;
+        fill: transparent;
+        label: root.wifi ? "Choose a network in Windows Settings" : "Add a device in Windows Settings";
+        clicked => { Desk.radio-page(root.wifi); }
+        Icon { size: 24px; shape: I.after; colour: T.soft; }
+    }
+}
+
+component QuickSide inherits Rectangle {
+    // What's lost when it's lower than the picture comes out of the chart.
+    property <length> chart: 206px - max(0px, 720px - root.height);
+    property <int> count: Pc.memory-bands.length;
+    property <length> pitch: min(33.5px, root.chart / max(1, root.count));
+    property <length> after: 96px + root.chart;
+    init => { Desk.check-radios(); }
+    Timer { interval: 3s; running: !Desk.asleep; triggered => { Desk.check-radios(); } }
+    head := WHead { x: 34px; y: 26px; width: self.preferred-width; height: 56px; text: "Memory"; }
+    WSoft { x: head.x + head.width + 14px; y: 26px; width: busy.x - self.x - 14px; height: 56px; text: Pc.memory-says; }
+    busy := WSoft { x: parent.width - self.width - 34px; y: 26px; width: self.preferred-width; height: 56px; text: Pc.busy-says == "" ? "" : "Processor " + Pc.busy-says; }
+    Image {
+        x: 34px;
+        y: 96px;
+        width: 354px;
+        height: root.chart;
+        source: Pc.memory-picture(self.width, self.height, Pc.memory-version);
+        accessible-role: image;
+        accessible-label: "What has used the memory over the last hour";
+    }
+    for band[i] in Pc.memory-bands: Rectangle {
+        x: 414px;
+        y: 96px + (root.chart - root.count * root.pitch) / 2 + i * root.pitch;
+        width: parent.width - self.x - 34px;
+        height: root.pitch;
+        Rectangle { x: 0px; width: 16px; height: 16px; border-radius: 5px; background: T.graph[band.colour]; }
+        W { x: 30px; width: much.x - self.x - 10px; font-size: 22px; text: band.name; }
+        much := WSoft { x: parent.width - self.width; width: self.preferred-width; font-size: 22px; text: band.now; }
+    }
+    // The public build has no picture of the desk, so its screens are here.
+    if !Desk.private-build: WideScreens { x: 34px; y: root.after + 24px; width: parent.width - 68px; stacked: true; }
+    if Desk.private-build: WideWaiting { x: 34px; y: root.after + 14px; width: parent.width - 68px; height: 268px; }
+    HorizontalLayout {
+        x: 34px;
+        y: root.after + 286px;
+        width: parent.width - 68px;
+        height: 84px;
+        spacing: 14px;
+        if Desk.has-wifi: WideRadio { wifi: true; text: "Wi-Fi"; shape: I.wifi; on: Desk.wifi; wrong: Desk.wifi-error; says: Desk.wifi && !Desk.wifi-joined ? "Not connected" : ""; }
+        if Desk.has-bluetooth: WideRadio { text: "Bluetooth"; shape: I.bluetooth; on: Desk.bluetooth; wrong: Desk.bluetooth-error; }
+    }
+}
+
+export component WideQuick inherits Rectangle {
+    // The public build has no lights, so what's left shares the room.
+    property <length> sound: Desk.private-build ? 704px : root.width * 0.55;
+    property <length> side: Desk.private-build ? 698px : root.width - root.sound;
+    QuickSound { x: 0px; width: root.sound; height: 100%; }
+    if Desk.private-build: QuickDesk { x: root.sound; width: max(0px, root.width - root.sound - root.side); height: 100%; }
+    QuickSide { x: root.width - root.side; width: root.side; height: 100%; }
+}
+
+// ---- Lights ----
+//
+// The desk's picture, painting keys, the mouse, and the memory are the ordinary layout's own parts. window.slint puts them where
+// they go here, and these are what's round them.
+
+component WideTab inherits Press {
+    in property <string> text;
+    in property <Device> device;
+    in property <bool> mouse;
+    in property <bool> unsaved;
+    property <color> fore: root.device.gone ? T.bad : root.on ? T.on-ink : root.down ? T.ink : T.soft;
+    property <bool> marked: root.device.gone || root.mouse || root.device.dot != "";
+    label: root.text + (root.device.gone ? ", not connected" : root.unsaved ? ", changes not saved" : "");
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    corner: 16px;
+    height: 72px;
+    width: words.preferred-width + 56px + (root.marked ? 38px : 0px);
+    background: root.on ? T.ink : root.down ? T.ctl : T.strip;
+    if root.device.gone || root.mouse: Icon { x: 26px; size: 26px; shape: root.device.gone ? I.close : I.mouse; colour: root.fore; }
+    if root.unsaved && !root.device.gone: Rectangle { x: 44px; y: 18px; width: 14px; height: 14px; border-radius: 7px; background: T.hot; }
+    if !root.device.gone && !root.mouse && root.device.dot != "": Rectangle {
+        x: 28px;
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+        border-width: root.device.dot == "dark" ? 2px : 0px;
+        border-color: T.faint;
+        background: root.device.dot == "plain" ? root.device.first
+            : root.device.dot == "half" ? @linear-gradient(90deg, root.device.first 0%, root.device.first 50%, root.device.second 50%, root.device.second 100%)
+            : root.device.dot == "rainbow" ? @linear-gradient(90deg, #FF3B3B 0%, #FFD02E 25%, #3BE06B 50%, #2EC8FF 75%, #8A4DFF 100%)
+            : transparent;
+    }
+    words := W { x: root.marked ? 60px : 28px; width: self.preferred-width; text: root.text; color: root.fore; font-weight: root.on ? 600 : 400; }
+}
+
+export component WideTabs inherits HorizontalLayout {
+    spacing: 10px;
+    alignment: start;
+    WideTab { text: "Whole desk"; on: Desk.selected == 0; clicked => { Desk.select(0); } }
+    for t[i] in ["Keyboard", "Mousemat", "Motherboard", "Mouse", "Memory"]: WideTab {
+        text: t;
+        device: Desk.devices[i];
+        mouse: i == 3;
+        unsaved: i == 3 && Desk.changes.length > 0;
+        on: Desk.selected == i + 1;
+        clicked => { Desk.select(i + 1); }
+    }
+}
+
+component WideSwatch inherits Press {
+    in property <Paint> paint;
+    width: 58px;
+    height: 58px;
+    corner: 14px;
+    background: root.paint.colour;
+    label: root.paint.name;
+    on: root.paint.on;
+    about: root.paint.hex;
+    clicked => { Desk.colour-used(root.paint.hex); }
+    if root.paint.on || root.down: Rectangle { x: -5px; y: -5px; width: parent.width + 10px; height: parent.height + 10px; border-radius: 19px; border-width: 3px; border-color: root.paint.on ? T.ink : T.line; }
+}
+
+// Undo, the colour's code, and the colours he kept and used. The approved picture leaves these out, and Rocker has them, so
+// they're behind a button beside the colours, with the looks' own list under them.
+export component WideColours inherits Rectangle {
+    property <bool> colour: Desk.blocked == "" && !(Desk.no-colour && Desk.lit);
+    height: 82px;
+    border-radius: 18px;
+    background: T.strip;
+    undo := BigBtn { x: 12px; height: 58px; width: 58px; icon: I.undo; label: Desk.undo-name == "" ? "Undo" : "Undo " + Desk.undo-name; enabled: Desk.can-undo; clicked => { Desk.undo(); } }
+    if root.colour: Input {
+        x: 82px;
+        width: 148px;
+        height: 58px;
+        pad: 16px;
+        letters: 22px;
+        label: "Color code";
+        hint: "Mixed";
+        text: Desk.hex;
+        property <string> real: Desk.hex;
+        changed real => { if (!self.editing) { self.text = self.real; } }
+        accepted(t) => { Desk.hex-entered(t); Tip.clicks += 1; }
+        left(t) => { Desk.hex-entered(t); self.text = Desk.hex; }
+        changed editing => { Desk.typing = self.editing; }
+    }
+    // They slide when there are more than fit, and a slide never picks one.
+    if root.colour: Flickable {
+        x: 244px;
+        width: parent.width - self.x - 14px;
+        height: 100%;
+        content-width: max(self.width, row.preferred-width);
+        row := HorizontalLayout {
+            x: 0px;
+            width: self.preferred-width;
+            padding: 12px;
+            spacing: 12px;
+            alignment: start;
+            WSoft { font-size: 20px; text: "Saved"; }
+            for c in Desk.saved: WideSwatch { paint: c; }
+            if Desk.can-keep: BigBtn { height: 58px; width: 58px; icon: Desk.kept ? I.bin : I.plus; label: Desk.kept ? "Remove this color" : "Save this color"; clicked => { Desk.keep(); } }
+            if Desk.recent.length > 0: WSoft { font-size: 20px; text: "Recent"; }
+            for c in Desk.recent: WideSwatch { paint: c; }
+        }
+    }
+}
+
+// The looks he saved, to name, copy, send, and throw away. The same as LooksPanel in window.slint, one to a line.
+component WideLookList inherits Rectangle {
+    WHead { x: 0px; y: 0px; width: 300px; height: 64px; text: "Looks"; }
+    BigBtn { x: parent.width - self.width; y: 0px; icon: I.download; text: "Import"; clicked => { Desk.look-import(); } }
+    if Desk.looks.length == 0: WSoft { x: 0px; y: 78px; height: 40px; text: "Nothing saved yet"; }
+    Flickable {
+        x: -4px;
+        y: 76px;
+        width: parent.width + 8px;
+        height: parent.height - self.y;
+        content-width: self.width;
+        content-height: max(self.height, Desk.looks.length * 74px + 8px);
+        for l[i] in Desk.looks: Rectangle {
+            x: 4px;
+            y: 4px + i * 74px;
+            width: parent.width - 8px;
+            height: 64px;
+            Mini { x: 0px; width: 124px; height: 64px; border-radius: 12px; look: l; }
+            Input {
+                x: 140px;
+                width: parent.width - self.x - 218px;
+                height: 64px;
+                border-radius: 14px;
+                pad: 20px;
+                letters: 24px;
+                label: "Name";
+                text: l.name;
+                accepted(t) => { Desk.look-rename(l.name, t); Tip.clicks += 1; }
+                left(t) => { Desk.look-rename(l.name, t); }
+                changed editing => { Desk.typing = self.editing; }
+            }
+            for b[n] in [{ icon: I.copy, tip: "Duplicate" }, { icon: I.upload, tip: "Export to a file" }, { icon: I.bin, tip: "Delete" }]: BigBtn {
+                x: parent.width - (3 - n) * 70px + 6px;
+                icon: b.icon;
+                tip: b.tip;
+                label: b.tip + " " + l.name;
+                clicked => {
+                    if (b.tip == "Duplicate") { Desk.look-copy(l.name); }
+                    else if (b.tip == "Delete") { Desk.look-forget(l.name); }
+                    else { Desk.look-export(l.name); }
+                }
+            }
+        }
+    }
+}
+
+component WideEffect inherits Press {
+    in property <Choice> choice;
+    in property <string> detail;
+    property <string> words: root.choice.id == "solid" ? "One color" : root.choice.label;
+    label: root.words + (root.detail == "" ? "" : ", " + root.detail);
+    corner: 16px;
+    height: 118px;
+    background: root.down ? T.ctl-hover : T.ctl;
+    opacity: Desk.lit || root.down ? 1 : 0.45;
+    Chip { x: 18px; y: 18px; width: parent.width - 36px; height: 36px; stretch: true; effect: root.choice.id; now: Desk.now; }
+    WBold { x: 18px; y: root.detail == "" ? 70px : 58px; width: parent.width - 36px; height: 30px; text: root.words; }
+    if root.detail != "": WSoft { x: 18px; y: 88px; width: parent.width - 36px; height: 22px; font-size: 17px; text: root.detail; }
+    if root.on: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 19px; border-width: 4px; border-color: T.ink; }
+}
+
+// One screen, picked on the desk: its brightness, as big as the panel.
+component WideScreen inherits Rectangle {
+    property <int> which: WideDesk.screen == 1 ? Screens.main-row : Screens.edge-row;
+    property <ScreenRow> one: Screens.rows[root.which];
+    changed which => { if (root.which < 0) { WideDesk.screen = 0; } }
+    background: T.panel;
+    TouchArea { }
+    WBold { x: 34px; y: 26px; width: parent.width - 150px; height: 44px; font-size: 34px; text: WideDesk.screen == 1 ? "Main screen" : "This screen"; }
+    W { x: 34px; y: 72px; width: parent.width - 150px; height: 32px; text: root.one.note != "" ? root.one.note : root.one.name == "Main screen" ? "" : root.one.name; color: root.one.note != "" ? T.bad : T.soft; }
+    BigBtn { x: parent.width - self.width - 34px; y: 34px; icon: I.close; label: "Whole desk"; clicked => { WideDesk.screen = 0; } }
+    big := Drag {
+        x: 34px;
+        y: 132px;
+        width: parent.width - 68px;
+        height: parent.height - self.y - 48px;
+        what: "screen";
+        about: root.one.id;
+        label: root.one.name + " brightness";
+        value-text: round(self.shown * 100);
+        value: root.one.level;
+        held => { Screens.held(root.one.id); }
+        moved(v) => { Screens.moved(root.one.id, v); }
+        let-go => { Screens.let-go(); }
+        property <length> filled: self.shown * self.width;
+        property <length> pull: self.filled >= 72px ? 0px : 36px - sqrt(max(0, 1296 - pow(36 - self.filled / 2px, 2))) * 1px;
+        property <bool> covered: self.filled > self.width - 250px;
+        Rectangle { border-radius: 36px; background: big.live ? T.ctl-hover : T.ctl; }
+        if big.filled > 0px: Rectangle { x: 0px; y: big.pull; width: big.filled; height: parent.height - 2 * big.pull; border-radius: min(36px, self.width / 2); background: T.ink; }
+        for dark in [false, true]: Rectangle {
+            x: 0px;
+            width: dark ? big.filled : big.width;
+            clip: true;
+            Icon { x: 36px; y: big.height - 72px; size: 40px; shape: I.sun; colour: dark ? T.on-ink : T.ink; }
+            WBold { x: 94px; y: big.height - 76px; width: 260px; height: 48px; font-size: 32px; text: "Brightness"; color: dark ? T.on-ink : T.ink; }
+        }
+        // Never half on the edge, as on the other sliders.
+        WBold {
+            property <length> place: big.width - self.width - 44px;
+            property <bool> reached: big.filled > self.place - 16px;
+            x: self.reached ? min(self.place, big.filled - self.width - 20px) : self.place;
+            y: 24px;
+            width: self.preferred-width;
+            height: 116px;
+            font-size: 108px;
+            text: round(big.shown * 100);
+            color: self.reached ? T.on-ink : T.ink;
+        }
+    }
+}
+
+// The right side of Lights.
+export component WideLights inherits Rectangle {
+    background: T.panel;
+    // The same "looks" the ordinary layout has open over the desk, so Escape and his way back are the same too.
+    property <bool> colours: Desk.panel == "looks";
+    changed colours => { Wide.open = root.colours; }
+    // Without a screen that answers, everything's a row higher.
+    property <length> down: Screens.rows.length > 0 ? 82px : 0px;
+    // A press between two of them isn't one on the window.
+    TouchArea { }
+    property <length> inner: root.width - 68px;
+    property <bool> more: Desk.colour-count >= 0 || Desk.has-speed || Desk.has-direction;
+    // More than three, and a part of the next one shows that they slide.
+    property <length> each: Desk.effects.length > 3 ? (root.inner - 42px) / 3.35 : (root.inner - 28px) / 3;
+    WideScreens { x: 34px; y: 26px; width: root.inner; }
+    if Desk.blocked != "": Rectangle {
+        x: 34px;
+        y: 26px + root.down;
+        width: root.inner;
+        height: 240px;
+        WHead { x: 0px; y: 0px; width: 100%; height: 48px; text: Desk.blocked; }
+        if Desk.blocked-more != "": WSoft { x: 0px; y: 52px; width: 100%; height: 70px; vertical-alignment: top; wrap: word-wrap; text: Desk.blocked-more; }
+        BigBtn { x: 0px; y: 136px; go: true; icon: Desk.blocked-way == "take" ? I.keyboard : I.refresh; text: Desk.blocked-way == "take" ? "Turn off Windows Dynamic Lighting" : "Check again"; clicked => { Desk.unblock(); } }
+    }
+    if Desk.blocked == "": Flickable {
+        x: 30px;
+        y: 22px + root.down;
+        width: root.inner + 8px;
+        height: 126px;
+        content-width: max(self.width, Desk.effects.length * (root.each + 14px) - 6px);
+        content-height: self.height;
+        for e[i] in Desk.effects: WideEffect {
+            x: 4px + i * (root.each + 14px);
+            y: 4px;
+            width: root.each;
+            choice: e;
+            about: e.id;
+            detail: Desk.selected == 3 && e.id == "solid" && Desk.orders.length > 0 ? Desk.orders.length + " × 5V and 2 × 12V together" : "";
+            on: Desk.lit && Desk.effect == e.id;
+            clicked => { Desk.effect-picked(e.id); }
+        }
+    }
+    if Desk.blocked == "": field := Field {
+        what: "colour";
+        x: 34px;
+        y: 162px + root.down;
+        width: root.inner - 74px;
+        height: root.height - self.y - 266px - (root.more ? 80px : 0px);
+        opacity: Desk.no-colour && !self.hover ? 0.45 : 1;
+        corner: 18px;
+        handle: 58px;
+        other-handle: 44px;
+        near: 32px;
+        inside: 38px;
+        has-colour: !Desk.no-colour && !Desk.mixed;
+        hue: Desk.hue;
+        sat: Desk.sat;
+        now: Desk.now;
+        two: Desk.colour-count == 2;
+        other-hue: Desk.other-hue;
+        other-sat: Desk.other-sat;
+        other: Desk.other;
+        name: Desk.colour-name;
+        swapped => { Desk.slot-picked(1 - Desk.slot); }
+        held => { Desk.held(); }
+        picked(h, s) => { Desk.colour-picked(h, s); }
+        let-go => { Desk.let-go("colour"); }
+    }
+    if Desk.blocked == "" && root.more: HorizontalLayout {
+        x: 34px;
+        y: root.height - 330px;
+        width: root.inner;
+        height: 64px;
+        spacing: 16px;
+        alignment: start;
+        if Desk.colour-count >= 0: BigSeg {
+            options: ["One", "Two", "Random"];
+            chosen: Desk.colour-count == 0 ? 2 : Desk.colour-count - 1;
+            picked(n) => { Desk.count-picked(n == 2 ? 0 : n + 1); }
+        }
+        if Desk.has-speed: BigSeg { options: ["Slow", "Normal", "Fast"]; chosen: Desk.speed; picked(n) => { Desk.speed-picked(n); } }
+        if Desk.has-direction: BigSeg { options: ["Left", "Right"]; icons: [I.left, I.right]; chosen: Desk.direction; picked(n) => { Desk.direction-picked(n); } }
+    }
+    HorizontalLayout {
+        x: 34px;
+        y: root.height - 248px;
+        width: root.inner;
+        height: 64px;
+        spacing: 20px;
+        if Desk.blocked == "": WideBrightness { horizontal-stretch: 1; }
+        if Desk.blocked != "": Rectangle { horizontal-stretch: 1; }
+        BigBtn { icon: I.plus; text: "Save look"; go: Desk.can-save; enabled: Desk.can-save; clicked => { Desk.look-save(); } }
+    }
+    WideLooks { x: 34px; y: root.height - 166px; width: root.inner; }
+    BigBtn {
+        x: parent.width - self.width - 34px;
+        y: 162px + root.down;
+        width: 58px;
+        height: 58px;
+        icon: I.undo;
+        label: Desk.undo-name == "" ? "Undo" : "Undo " + Desk.undo-name;
+        enabled: Desk.can-undo;
+        clicked => { Desk.undo(); }
+    }
+    BigBtn {
+        x: parent.width - self.width - 34px;
+        y: 162px + root.down + 68px;
+        width: 58px;
+        height: 58px;
+        icon: I.pencil;
+        label: "Color code, saved colors, and looks";
+        property <int> regain: Desk.focus-looks;
+        changed regain => { self.focus-tab(); }
+        clicked => { Desk.panel = "looks"; }
+    }
+    if root.colours: Sheet {
+        width: 100%;
+        height: 100%;
+        title: "Colors and looks";
+        closed => { Desk.back(); }
+        WideColours { x: 34px; y: 104px; width: parent.width - 68px; }
+        WideLookList { x: 34px; y: 208px; width: parent.width - 68px; height: parent.height - self.y; }
+    }
+    if WideDesk.screen > 0: WideScreen { width: 100%; height: 100%; }
+}

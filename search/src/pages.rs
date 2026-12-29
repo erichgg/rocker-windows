@@ -15,6 +15,7 @@ const fn page(name: &'static str, link: &'static str, icon: &'static str, words:
 }
 
 pub const PAGES: &[Page] = &[
+    page("Settings", "", "settings", "windows"),
     page("Display", "display", "monitor", "screen resolution brightness scale monitor hdr refresh rate"),
     page("Night light", "nightlight", "moon", "blue warm display orange"),
     page("Sound", "sound", "volume-2", "volume audio speakers microphone output input headphones"),

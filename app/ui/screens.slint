@@ -1,0 +1,78 @@
+// How bright each screen is. The Rust side, src/brightness.rs, fills and reads the global below, on threads of its own: a screen
+// can take a long time to answer, or never do it. Nothing here ever changes a screen by itself.
+
+import { T, I, Txt, Icon, Slider } from "parts.slint";
+
+export struct ScreenRow {
+    // Which one it is, whatever it's called and wherever it is in the list. He could have two of the same.
+    id: string,
+    name: string,
+    // The one Rocker's window is on.
+    here: bool,
+    // Windows' main one.
+    main: bool,
+    level: float, // 0 to 1
+    // Why it didn't change. Empty when all is well.
+    note: string,
+}
+
+export global Screens {
+    // Only the ones that answered.
+    in property <[ScreenRow]> rows;
+    // Which rows the two screens on the picture of the desk are: Windows' main one, which always comes first, and the one the
+    // window is on. -1 when that one didn't answer.
+    out property <int> main-row: self.rows.length > 0 && self.rows[0].main ? 0 : -1;
+    out property <int> edge-row: self.rows.length > 0 && self.rows[0].here ? 0 : self.rows.length > 1 && self.rows[1].here ? 1
+        : self.rows.length > 2 && self.rows[2].here ? 2 : self.rows.length > 3 && self.rows[3].here ? 3 : -1;
+    callback look();
+    callback held(string);
+    callback moved(string, float);
+    callback let-go();
+    // How much room the lines below take: nothing without a screen. Three show, and the rest scroll.
+    out property <length> each: T.rem * (self.rows.length > 2 ? 30 : 34) / 14;
+    out property <length> tall: self.rows.length == 0 ? 0px : min(3, self.rows.length) * self.each + T.rem * 9 / 14;
+}
+
+// One line for each, in the ordinary layout's Quick controls and over the tray icon.
+export component ScreenLines inherits Rectangle {
+    property <length> one: T.rem / 14;
+    // Clear of the edges, where the line above it goes.
+    in property <length> inset;
+    height: Screens.tall;
+    init => { Screens.look(); }
+    if Screens.rows.length > 0: Rectangle { x: root.inset; y: 0; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
+    if Screens.rows.length > 0: Flickable {
+        x: 0;
+        y: 5 * root.one;
+        width: 100%;
+        height: min(3, Screens.rows.length) * Screens.each;
+        content-height: Screens.rows.length * Screens.each;
+        for screen[i] in Screens.rows: Rectangle {
+            y: i * Screens.each;
+            height: Screens.each;
+            Icon { x: T.rem; size: 20 * root.one; shape: I.monitor; }
+            Txt {
+                x: 52 * root.one;
+                width: 112 * root.one;
+                text: screen.note != "" ? screen.note : screen.name;
+                color: screen.note != "" ? T.bad : T.ink;
+                accessible-role: AccessibleRole.text;
+                accessible-label: screen.name + (screen.note != "" ? ", " + screen.note : "");
+                accessible-live-region: polite;
+            }
+            Slider {
+                x: 172 * root.one;
+                width: parent.width - self.x - T.rem * 3.7;
+                height: 22 * root.one;
+                label: screen.name + " brightness";
+                value: screen.level;
+                value-text: round(screen.level * 100);
+                wheel: true;
+                held => { Screens.held(screen.id); }
+                moved(v) => { Screens.moved(screen.id, v); }
+                let-go => { Screens.let-go(); }
+            }
+            Txt { x: parent.width - self.width - T.rem; width: self.preferred-width; text: round(screen.level * 100); }
+        }
+    }
+}

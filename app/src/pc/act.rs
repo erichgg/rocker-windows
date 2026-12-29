@@ -147,6 +147,10 @@ pub fn close(keys: &[Key]) -> Result<Option<usize>> {
     if pretend("close", keys) {
         return Ok((!pretended(keys).is_empty()).then_some(1));
     }
+    close_really(keys)
+}
+
+fn close_really(keys: &[Key]) -> Result<Option<usize>> {
     let here = Now::look()?.allow(keys)?;
     if here.is_empty() {
         return Ok(None);
@@ -164,6 +168,11 @@ pub fn still_running(keys: &[Key]) -> Result<Vec<Key>> {
         let left = pretended(keys);
         return Ok(keys.iter().copied().filter(|k| left.admin.contains(k) || left.failed.iter().any(|f| f.0 == *k)).collect());
     }
+    running(keys)
+}
+
+/// The same from Windows' own list, whether or not the stand-ins are on. It only reads.
+fn running(keys: &[Key]) -> Result<Vec<Key>> {
     let here: HashSet<Key> = read::processes()?.processes.iter().map(|p| p.key).collect();
     Ok(keys.iter().copied().filter(|k| here.contains(k)).collect())
 }
@@ -180,8 +189,12 @@ pub fn show(keys: &[Key]) -> Front {
     if pretend("show", keys) {
         return if pretended(keys).is_empty() { Front::Closed } else { Front::Shown };
     }
+    show_really(keys)
+}
+
+fn show_really(keys: &[Key]) -> Front {
     let Some(w) = windows_of(keys).first().copied() else {
-        return if still_running(keys).is_ok_and(|k| k.is_empty()) { Front::Closed } else { Front::NoWindow };
+        return if running(keys).is_ok_and(|k| k.is_empty()) { Front::Closed } else { Front::NoWindow };
     };
     unsafe {
         if IsIconic(w as HWND) != 0 {
@@ -210,7 +223,7 @@ fn windows_of(keys: &[Key]) -> Vec<isize> {
     let mut search = Search { ids: keys.iter().map(|k| k.id).collect(), found: Vec::new() };
     unsafe { EnumWindows(Some(each), &raw mut search as LPARAM) };
     // Asked afterwards: one that's still running now had its number the whole time, so the window is its own.
-    let here = if search.found.is_empty() { Vec::new() } else { still_running(keys).unwrap_or_default() };
+    let here = if search.found.is_empty() { Vec::new() } else { running(keys).unwrap_or_default() };
     only_theirs(search.found, &here)
 }
 
@@ -224,6 +237,10 @@ pub fn end(keys: &[Key]) -> Result<Ended> {
     if pretend("end", keys) {
         return Ok(pretended(keys));
     }
+    end_really(keys)
+}
+
+fn end_really(keys: &[Key]) -> Result<Ended> {
     end_these(Now::look()?.allow(keys)?)
 }
 
@@ -497,6 +514,7 @@ mod tests {
         assert!(!Kind::Windows.can_end() && !Kind::Shared.can_end() && !Kind::Own.can_end());
     }
 
+    /// The stand-ins never look at what's really running, so this asks past them, and only ever about a program that isn't there.
     #[test]
     fn a_number_that_is_used_again_is_a_stranger() {
         let id = std::process::id();
@@ -505,13 +523,13 @@ mod tests {
         let drives = read::drives();
         assert!(read::program_of(me, &drives).is_some());
         assert_eq!(read::program_of(before, &drives), None);
-        assert_eq!(still_running(&[before, me]).unwrap(), [me]);
+        assert_eq!(running(&[before, me]).unwrap(), [me]);
         // Its window goes to nobody once the one he meant has gone.
-        assert_eq!(only_theirs(vec![(id, 7)], &still_running(&[before]).unwrap()), Vec::<isize>::new());
-        assert_eq!(only_theirs(vec![(id, 7)], &still_running(&[me]).unwrap()), [7]);
-        assert_eq!(show(&[before]), Front::Closed);
-        assert_eq!(close(&[before]).unwrap(), None);
-        assert!(end(&[before]).unwrap().is_empty());
+        assert_eq!(only_theirs(vec![(id, 7)], &running(&[before]).unwrap()), Vec::<isize>::new());
+        assert_eq!(only_theirs(vec![(id, 7)], &running(&[me]).unwrap()), [7]);
+        assert_eq!(show_really(&[before]), Front::Closed);
+        assert_eq!(close_really(&[before]).unwrap(), None);
+        assert!(end_really(&[before]).unwrap().is_empty());
     }
 
     #[test]

@@ -1,0 +1,365 @@
+// Everything the window knows and can do. The Rust side fills and reads the Desk global, and both layouts show it: window.slint,
+// and wide.slint for a wide touch screen. It's in a file of its own so that each of them can import it.
+
+import { T, LookRow } from "parts.slint";
+import { Pc } from "pc.slint";
+import { Mic } from "../../mic/ui/mic.slint";
+import { Waiting } from "@waiting";
+
+export struct Part {
+    at: int, // its place in the mouse's memory
+    name: string,
+    shape: string,
+    x: float, // where its line ends, in millimetres
+    y: float,
+}
+
+export global Parts {
+    out property <[Part]> left: [
+        { at: 0, name: "Left button", x: 38, y: 30, shape: "M30.5 5.5C34 2 42 1 46.6 2.6L46.6 60.5C39 62.5 30 62 25.6 60.2C26.4 40 28 18 30.5 5.5Z" },
+        { at: 9, name: "Edge button, front", x: 25.5, y: 21, shape: "M28.4 13.5L24.8 15.2C23.7 19 23 23.5 22.6 28L26.5 28.4C27 23 27.6 18 28.4 13.5Z" },
+        { at: 10, name: "Edge button, rear", x: 23.8, y: 37, shape: "M26.4 30L22.4 29.6C21.9 34 21.6 39 21.4 43.5L25.4 44C25.7 39 26 34.5 26.4 30Z" },
+        { at: 4, name: "Thumb trigger", x: 13, y: 56, shape: "M17.6 46L13.2 50C10.6 54 9.6 59 9.4 63.6L15.4 62.6C16.4 57 17.2 51 17.6 46Z" },
+        { at: 5, name: "Side button, front", x: 21.8, y: 53.5, shape: "M25.2 46L20.2 45.4C19.6 50 19 55 18.2 60.6L23.8 62.4C24.4 57 24.9 51 25.2 46Z" },
+        { at: 3, name: "Side button, rear", x: 19.6, y: 73, shape: "M23.6 64.4L18 62.6C17 69 16.2 75.5 16 82L21.6 82.6C22 76.5 22.8 70 23.6 64.4Z" },
+    ];
+    out property <[Part]> right: [
+        { at: 6, name: "Wheel left", x: 49, y: 25, shape: "M48.2 17L50 15.4L50 35L48.2 33.4Z" },
+        { at: 2, name: "Wheel press", x: 52, y: 25, shape: "M50 13.5a2 2 0 0 1 4 0V37a2 2 0 0 1 -4 0Z" },
+        { at: 7, name: "Wheel right", x: 55, y: 25, shape: "M55.8 17L54 15.4L54 35L55.8 33.4Z" },
+        { at: 1, name: "Right button", x: 67, y: 34, shape: "M57.4 2.6C63 1 68 3 69.8 8C74 28 77 44 77.8 57.5C72 61.6 64 62.4 57.4 60.5Z" },
+        { at: 8, name: "Button behind the wheel", x: 52, y: 56, shape: "M48.6 51.5h6.8a1 1 0 0 1 1 1V58a4.4 4.4 0 0 1 -8.8 0V52.5a1 1 0 0 1 1 -1Z" },
+    ];
+    pure public function name(at: int) -> string {
+        return at == 0 ? "Left button" : at == 1 ? "Right button" : at == 2 ? "Wheel press" : at == 3 ? "Side button, rear" : at == 4 ? "Thumb trigger" : at == 5 ? "Side button, front" : at == 6 ? "Wheel left" : at == 7 ? "Wheel right" : at == 8 ? "Button behind the wheel" : at == 9 ? "Edge button, front" : "Edge button, rear";
+    }
+}
+
+export struct Device {
+    name: string,
+    kind: string,
+    // For a screen reader.
+    state: string,
+    gone: bool,
+    // What's wrong with it, beside its name.
+    wrong: string,
+    // Its light, as a spot on its tab: none, plain, rainbow, half, or dark.
+    dot: string,
+    first: color,
+    second: color,
+}
+
+// One key on the keyboard, in millimetres from its corner.
+export struct KeyBox {
+    name: string,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+}
+
+export struct Choice {
+    id: string,
+    label: string,
+    tip: string,
+}
+
+export struct Paint {
+    name: string,
+    hex: string,
+    colour: color,
+    on: bool,
+}
+
+export struct Change {
+    what: string,
+    now: string,
+}
+
+export global Desk {
+    // Keyboard, mousemat, board, and mouse.
+    in property <[Device]> devices: [{}, {}, {}, {}];
+    // 0 is every light together, then the three lights, and 4 is the mouse.
+    in-out property <int> selected: 0;
+    // Only the small panel over the tray icon.
+    in property <bool> panel-only;
+    in property <bool> private-build;
+    // The checked state comes from the tray. While it’s changing the knob previews the request.
+    in property <bool> dock-available;
+    in property <bool> dock-known;
+    in property <bool> dock-busy;
+    in property <string> dock-error;
+    in property <string> dock-note;
+    in property <string> dock-upgrade;
+    in property <bool> dock-pending;
+    in property <bool> dock-restoring;
+    out property <bool> dock-selected: self.dock-enabled || self.dock-pending || self.dock-restoring;
+    in property <int> dock-request;
+    in property <bool> dock-reading;
+    callback check-dock();
+    callback switch-dock(bool);
+    out property <length> taskbar-height: self.dock-available ? T.rem * 48 / 14 : 0px;
+    in property <bool> dock-enabled;
+    // Wi-Fi and Bluetooth. A PC without one doesn't show its line.
+    in property <bool> has-wifi;
+    in property <bool> wifi;
+    in property <bool> wifi-joined;
+    in property <bool> has-bluetooth;
+    in property <bool> bluetooth;
+    // What went wrong with the last switch, on its own line.
+    in property <string> wifi-error;
+    in property <string> bluetooth-error;
+    callback check-radios();
+    // Wi-Fi, or else Bluetooth.
+    callback switch-radio(bool, bool);
+    callback radio-page(bool);
+    out property <length> panel-radios: !self.has-wifi && !self.has-bluetooth ? 0px
+        : T.rem * (12 + (self.has-wifi ? 34 : 0) + (self.has-bluetooth ? 34 : 0)) / 14;
+    // How tall the lights' part of it is: brightness, and the looks when there are any. Each number is a part of 14.
+    out property <length> panel-lights: self.panel-mic + self.panel-waiting + T.rem * (!self.private-build ? 0 : self.blocked != "" ? 44 : 66) / 14 + (self.panel-low ? 0px : self.panel-looks);
+    // The looks' row, when it's there.
+    out property <length> panel-looks: self.private-build && self.blocked == "" && self.looks.length > 0 ? T.rem * 66 / 14 : 0px;
+    // The screen is too low for all of it, so the looks give up their row. They're in the window too.
+    in property <bool> panel-low;
+    // The two parts that only the private build has.
+    out property <length> panel-waiting: self.private-build ? Waiting.row-tall : 0px;
+    out property <length> panel-plans: self.private-build ? Waiting.plans-tall + T.rem * 4 / 14 : 0px;
+    // The lines that aren't always there: Installed apps, and Jobs.
+    out property <length> panel-apps: self.apps-page ? T.rem * 34 / 14 : 0px;
+    out property <length> panel-jobs: self.panel-apps + (Pc.has-jobs ? T.rem * 34 / 14 : 0px);
+    // The microphone's row above them, when that's switched on.
+    out property <length> panel-mic: self.mic ? T.rem * 48 / 14 + Mic.extra : 0px;
+    // The shortcut that opens the search now, or "Off". The tray knows, and says so when it starts the panel.
+    in property <string> search-words;
+    // The menu under the panel's three dots is open.
+    in-out property <bool> panel-more;
+    // The tool to open, "open" for the window, "setup" for its settings, "quit", or "" when it's only being closed.
+    callback panel-done(string);
+    callback panel-step(bool);
+    callback remeasure();
+    callback read-quick(bool);
+    callback observe-window();
+    in property <bool> asleep;
+    in-out property <int> quick-previous;
+    out property <bool> quick: !self.panel-only && self.top == 6;
+    // 0 Lights and mouse, 1 Running now, 2 Storage, 3 Installed apps, 4 Theme, 5 Jobs, 6 Quick controls,
+    // 9 Search, 10 Clipboard history. 7 and 8 open Settings. Keep the existing settings.json names.
+    in-out property <int> top: self.private-build ? 0 : 1;
+    out property <bool> search-ready: self.search || (self.dock-enabled && self.search-words != "Off");
+    // Without it the Installed apps page is only in the list while Startup has it open.
+    in property <bool> apps-page;
+    in property <bool> has-pc-map;
+    in property <bool> has-library;
+    callback open-pc-map(library: bool);
+    callback windows-startup();
+    // Whether Ctrl+Shift+Esc opens This PC, and whether this copy has what that takes.
+    in property <bool> can-take-over;
+    in property <bool> takes-over;
+    callback take-over();
+    in property <bool> win-v;
+    in-out property <bool> win-v-needs-history;
+    callback flip-win-v();
+    callback windows-own();
+    callback top-picked(int);
+    // The title bar is ours to draw. The number is the button under the pointer: 8 minimise, 9 maximise, or 20 close.
+    in property <bool> own-title;
+    in property <int> title-hover;
+    in property <bool> zoomed;
+    // What's open over the desk: "", "setup", or "looks".
+    in-out property <string> panel;
+    callback select(int);
+
+    // The drawing: width, height, and a number that changes with the lights.
+    pure callback picture(length, length, float, int) -> image;
+    in property <int> picture-version;
+    // The keyboard up close, for painting its keys. The number in the middle is how many millimetres it's across.
+    pure callback keys-picture(length, length, float, int) -> image;
+    in property <bool> can-paint;
+    out property <bool> painting: self.can-paint && self.panel == "" && !self.panel-only;
+    in-out property <bool> erasing;
+    // Millimetres from the keyboard's corner.
+    callback paint-at(float, float);
+    callback paint-key(int);
+    // Where a key is on the keyboard, in millimetres, and the one an arrow leads to from it.
+    pure callback key-box(int) -> KeyBox;
+    pure callback key-beside(int, int, int) -> int;
+    callback paint-group(string);
+    pure callback mouse-picture(length) -> image;
+    // The wide layout's desk, from above, and what's on its two screens: true for the wide one. Only in the private build.
+    pure callback flat-picture(length, length, float, int) -> image;
+    pure callback flat-glass(bool, length) -> image;
+    in property <string> dpi-now;
+    in property <int> memory-count;
+    in property <bool> memory-animations;
+    // Why the memory's page can't say what the sticks show. Empty when it can.
+    in property <string> memory-unsure;
+    // His colour is on its way, and the sticks haven't answered yet.
+    in property <bool> memory-sending;
+
+    // When what's chosen can't be used: why, what else there is to say, and "again" or "take".
+    in property <string> blocked;
+    in property <string> blocked-more;
+    in property <string> blocked-way;
+    callback unblock();
+
+    // The change Undo would take back. Empty when there's none.
+    in property <string> undo-name;
+    in property <bool> can-undo;
+    callback undo();
+    // The start and end of a change, so a whole drag is one step. The end says what it was.
+    callback held();
+    callback let-go(string);
+
+    // The lights that are chosen.
+    in property <bool> lit;
+    callback power();
+    in property <[Choice]> effects;
+    in property <string> effect; // empty when they differ
+    callback effect-picked(string);
+    in property <bool> no-colour; // the effect has its own colours, or it's off
+    in property <bool> mixed; // the colours differ
+    in property <int> colour-count: -1; // -1 when the effect takes one, otherwise 0 (random), 1, or 2
+    in property <int> slot;
+    in property <float> hue;
+    in property <float> sat;
+    in property <color> now;
+    in property <float> other-hue;
+    in property <float> other-sat;
+    in property <color> other;
+    in property <string> hex;
+    in property <string> colour-name;
+    // A text box has the keyboard, so live state mustn't overwrite it.
+    in-out property <bool> typing;
+    callback count-picked(int);
+    callback slot-picked(int);
+    callback colour-picked(float, float);
+    callback colour-used(string);
+    callback hex-entered(string);
+    in property <[Paint]> saved;
+    in property <[Paint]> recent;
+    in property <bool> can-keep;
+    in property <bool> kept;
+    callback keep();
+    in property <bool> has-brightness: true;
+    in property <float> brightness; // 0 to 1
+    in property <string> brightness-text;
+    callback brightness-moved(float);
+    in property <bool> has-speed;
+    in property <int> speed: -1; // slow, normal, fast
+    callback speed-picked(int);
+    in property <bool> has-direction;
+    in property <int> direction: -1;
+    callback direction-picked(int);
+
+    // Looks
+    in property <[LookRow]> looks;
+    in-out property <int> naming: -1;
+    in property <bool> can-save;
+    callback look-use(string);
+    callback look-save();
+    callback look-rename(string, string);
+    callback look-copy(string);
+    callback look-forget(string);
+    callback look-export(string);
+    callback look-import();
+
+    // Setup
+    in-out property <int> setup-tab;
+    in property <int> settings-edition;
+    // The position is fixed. Only the return address depends on the launcher.
+    callback settings-from(string);
+    callback back() -> bool;
+    in property <string> launcher;
+    in property <int> focus-gear;
+    in property <int> focus-lights;
+    in property <int> focus-list;
+    in property <int> focus-looks;
+    in-out property <int> keep-focus: -1;
+    out property <bool> setup-wide: root.setup-tab == 1 && root.match-light == 2 && root.orders.length > 0;
+    in-out property <int> match-light;
+    in property <float> depth; // 0 to 100, and -50 to 50 for the other two
+    in property <float> warmth;
+    in property <float> tint;
+    // The colour orders there are, and which one each strip on the board uses.
+    in property <[string]> order-names;
+    in property <[int]> orders;
+    callback match-picked(int);
+    callback tune-moved(int, float);
+    callback tune-reset();
+    callback order-picked(int, int);
+    callback try-colour(string);
+    in property <bool> has-sign-in;
+    in property <bool> sign-in;
+    in property <bool> lock-off;
+    in property <bool> stay;
+    in property <bool> search;
+    in property <bool> space;
+    in property <bool> mic;
+    in property <bool> steam-leaves;
+    in property <bool> red-listening;
+    // "Ctrl+Alt+O", or nothing while there's no shortcut for it.
+    in property <string> output-keys;
+    // "forget" or "clips", which only the program in the tray can do.
+    callback ask-tray(string);
+    // Move the window with the mouse, as its title bar does.
+    callback drag();
+    // The settings came up, so what they say has to be true now.
+    callback setup-opened();
+    callback flip(string);
+    callback show-icon();
+
+    // The mouse. Jobs are in the order its memory lists the buttons.
+    in property <bool> mouse-known;
+    in property <[string]> jobs;
+    in property <[bool]> job-changed;
+    in-out property <int> part: 8;
+    in property <bool> own-keys; // this button's job is a combination that isn't in the list
+    callback part-picked(int);
+    pure public function part-name(at: int) -> string { return Parts.name(at); }
+    callback job-picked(string);
+    in property <[int]> levels;
+    in property <[bool]> level-changed;
+    in-out property <int> level;
+    in property <float> level-place;
+    in property <int> starts;
+    in property <int> shifts;
+    callback level-moved(float);
+    callback level-typed(string);
+    callback level-picked(int);
+    callback start-here();
+    callback shift-here();
+    in property <[string]> rates;
+    in property <int> rate-place: -1;
+    callback rate-picked(int);
+    in property <[Change]> changes;
+    in property <string> mouse-note;
+    in property <bool> mouse-bad;
+    in property <bool> saving;
+    in property <bool> can-put-back;
+    callback mouse-save();
+    callback mouse-put-back();
+    in property <bool> mouse-test;
+    in-out property <bool> mouse-test-capture;
+    in property <[bool]> mouse-test-buttons;
+    in property <int> mouse-test-count;
+    in property <string> mouse-test-expected;
+    in property <string> mouse-test-note;
+    in property <string> mouse-test-input;
+    callback mouse-test-run(bool);
+    callback mouse-test-retry();
+    callback mouse-test-pointer(string);
+    in-out property <bool> recording;
+    in property <[string]> recorded;
+    callback key-heard(string, bool, bool, bool);
+    callback keys-used();
+
+    // The wide layout's menu under the mark is open, and what it does to the window: "size", "small", "close", or "quit".
+    in-out property <bool> wide-menu;
+    callback window-do(string);
+
+    in-out property <string> message;
+    in property <bool> message-bad;
+    in property <bool> light-message;
+    out property <bool> beside-lights: self.light-message && self.message != "" && (self.quick || self.panel-only) && self.blocked == "";
+    in property <image> mark; // our own icon, for the title bar
+}

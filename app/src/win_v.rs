@@ -14,8 +14,8 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -145,11 +145,24 @@ pub const START: u8 = 2;
 #[derive(Default)]
 pub struct Chord {
     v: Cell<bool>,
+    /// When V last went down or came up, on Windows' clock for keys.
+    v_at: Cell<u32>,
     // Zero after any other key. A repeat must never turn a chord back into a tap.
     tap: Cell<u16>,
 }
 
+/// No keyboard repeats a held key slower than this. Two seconds is the longest that Windows allows, with Filter Keys.
+const REPEAT_MS: u32 = 2_100;
+
 impl Chord {
+    /// Call this with every key, before `route`. V's release can go missing: Windows keeps it to itself when it locks, or asks for
+    /// a yes, while V is held. So V going down this long after the last one is a new press and not a repeat.
+    #[inline]
+    pub fn at(&self, vk: u32, flags: u32, time: u32) {
+        if vk != VK_V as u32 || flags & LLKHF_INJECTED != 0 { return }
+        if time.wrapping_sub(self.v_at.replace(time)) > REPEAT_MS && flags & LLKHF_UP == 0 { self.v.set(false); }
+    }
+
     #[inline]
     pub fn route(&self, enabled: u8, vk: u32, flags: u32, held: impl Fn(u16) -> bool, open: impl FnOnce(u16) -> bool) -> bool {
         let key = vk as u16;
@@ -191,15 +204,24 @@ static BEAT: AtomicU64 = AtomicU64::new(0);
 static START_BEAT: AtomicU64 = AtomicU64::new(0);
 const SILENT_MS: u64 = 3000;
 
+/// Milliseconds since Windows started, without the time the PC slept. With that time in it, every tray had been silent for hours
+/// when the PC woke, and the first Windows key or Win+V went to Windows' own.
+#[inline]
+fn awake_ms() -> u64 {
+    let mut time = 0;
+    // SAFETY: it only writes the one number.
+    unsafe { QueryUnbiasedInterruptTime(&mut time) };
+    time / 10_000
+}
+
 /// The tray says this from its own message loop, once a second while it has either shortcut.
 pub fn beat() {
-    // SAFETY: a plain number.
-    BEAT.store(unsafe { GetTickCount64() }, Ordering::Release);
+    BEAT.store(awake_ms(), Ordering::Release);
 }
 
 /// Called only on Start's window thread, never by the tray or the hook.
 pub fn start_beat() {
-    START_BEAT.store(unsafe { GetTickCount64() }, Ordering::Release);
+    START_BEAT.store(awake_ms(), Ordering::Release);
 }
 
 fn answering(last: u64, now: u64) -> bool {
@@ -215,14 +237,13 @@ fn available(flags: u8, tray: u64, start: u64, now: u64) -> u8 {
 /// No work is sent to either window from the hook to check readiness.
 #[inline]
 pub fn live_shortcuts(flags: u8) -> u8 {
-    let now = unsafe { GetTickCount64() };
-    available(flags, BEAT.load(Ordering::Acquire), START_BEAT.load(Ordering::Acquire), now)
+    available(flags, BEAT.load(Ordering::Acquire), START_BEAT.load(Ordering::Acquire), awake_ms())
 }
 
 thread_local! {
     static TRAY: Cell<(HWND, u32, u32)> = const { Cell::new((null_mut(), 0, 0)) };
     static ENABLED: OnceCell<Arc<AtomicU8>> = const { OnceCell::new() };
-    static CHORD: Chord = const { Chord { v: Cell::new(false), tap: Cell::new(0) } };
+    static CHORD: Chord = const { Chord { v: Cell::new(false), v_at: Cell::new(0), tap: Cell::new(0) } };
 }
 
 // Like PowerToys Keyboard Manager, mask a lone Win tap with an unassigned key pair.
@@ -271,7 +292,11 @@ unsafe extern "system" fn shortcut(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let held = |vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 };
         let flags = ENABLED.with(|f| f.get().map_or(0, |f| f.load(Ordering::Acquire)));
         let enabled = live_shortcuts(flags);
-        if CHORD.with(|c| c.route(enabled, key.vkCode, key.flags, held, show)) { return 1 }
+        let ours = CHORD.with(|c| {
+            c.at(key.vkCode, key.flags, key.time);
+            c.route(enabled, key.vkCode, key.flags, held, show)
+        });
+        if ours { return 1 }
     }
     // SAFETY: pass the original arguments along unchanged.
     unsafe { CallNextHookEx(null_mut(), code, w, l) }
@@ -347,7 +372,15 @@ impl Drop for Hook {
         self.enable(0);
         // SAFETY: the thread has created its queue before sending its ID. No data pointers cross threads.
         if self.alive() && unsafe { PostThreadMessageW(self.id, WM_QUIT, 0, 0) } != 0
-            && let Some(worker) = self.worker.take() { let _ = worker.join(); }
+            && let Some(worker) = self.worker.take() {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+            // SAFETY: the worker owns this handle through the wait. If it
+            // can't finish promptly its flags are already disabled.
+            if unsafe { WaitForSingleObject(worker.as_raw_handle(), 250) } == WAIT_OBJECT_0 {
+                let _ = worker.join();
+            }
+        }
     }
 }
 
@@ -430,6 +463,40 @@ mod tests {
         assert!(!c.route(0, VK_V as u32, 0, win, |_| panic!()));
         assert!(!c.route(0, VK_LWIN as u32, 0, |_| false, |_| panic!()));
         assert!(!c.route(0, VK_LWIN as u32, LLKHF_UP, win, |_| panic!()));
+    }
+
+    #[test]
+    fn v_works_again_after_a_lock_took_its_release() {
+        let press = |c: &Chord, up: u32, at: u32, opened: &Cell<u32>| {
+            c.at(VK_V as u32, up, at);
+            c.route(CLIPS, VK_V as u32, up, |k| k == VK_LWIN, |_| { opened.set(opened.get() + 1); true })
+        };
+        // The second start is close to where Windows' clock for keys begins again.
+        for start in [5_000, u32::MAX - 700] {
+            let (c, opened) = (Chord::default(), Cell::new(0));
+            let at = |ms: u32| start.wrapping_add(ms);
+            // Held for four seconds, with the longest wait there is before the first repeat. It opens once.
+            for ms in [0, 2_000, 2_500, 3_000, 3_500, 4_000] {
+                assert!(press(&c, 0, at(ms), &opened));
+            }
+            assert_eq!(opened.get(), 1);
+            // Windows locks and keeps the release. He signs in and presses it again.
+            assert!(press(&c, 0, at(9_000), &opened));
+            assert_eq!(opened.get(), 2, "the first press after the lock was swallowed");
+            assert!(press(&c, LLKHF_UP, at(9_080), &opened));
+            // And a plain V is just a letter, even when it's the first after a lock.
+            assert!(press(&c, 0, at(9_500), &opened));
+            c.at(VK_V as u32, 0, at(20_000));
+            assert!(!c.route(CLIPS, VK_V as u32, 0, |_| false, |_| panic!()));
+        }
+    }
+
+    #[test]
+    fn the_clock_for_beats_goes_on_while_the_pc_is_awake() {
+        let before = awake_ms();
+        thread::sleep(Duration::from_millis(60));
+        let gone = awake_ms() - before;
+        assert!(before > 0 && (40..10_000).contains(&gone), "{gone} ms");
     }
 
     #[test]

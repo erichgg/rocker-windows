@@ -29,6 +29,7 @@ pub const MULTIPLE: u32 = 48;
 pub const RETRY_TIMER: usize = 108;
 pub const LOOP_TIME: &str = "Rocker.Watcher.LastLoop";
 pub const PING: u32 = 0x8000 + 86;
+pub const CHECK_BAR: u32 = 0x8000 + 111;
 pub const ARMED: u32 = 0x8000 + 109;
 pub const HANDOVER: u32 = 0x8000 + 87;
 pub const RETURN: u32 = 0x8000 + 88;
@@ -66,6 +67,7 @@ pub const STOP: usize = 13;
 pub const THEME: usize = 14;
 pub const APPLY_ALWAYS_ON: usize = 15;
 pub const APPLY_ALWAYS_OFF: usize = 16;
+pub const UNLOCKED: usize = 29;
 pub const STATUS_DATA: usize = 0x5244_5301;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

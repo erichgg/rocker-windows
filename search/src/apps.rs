@@ -310,7 +310,7 @@ pub fn match_windows(apps: &[App], open: &[Open]) -> HashMap<String, (isize, u32
 }
 
 /// Read up to three file destinations from an app's Windows Recent list. No shortcut or app is run.
-pub fn recent_files(app: &str) -> Vec<std::path::PathBuf> {
+pub fn recent_files(app: &str) -> Result<Vec<std::path::PathBuf>, ()> {
     let read = || -> windows::core::Result<_> {
         // Safety: runs on the COM worker. The shell owns each object until its reference is released.
         unsafe {
@@ -334,7 +334,7 @@ pub fn recent_files(app: &str) -> Vec<std::path::PathBuf> {
             Ok(files)
         }
     };
-    read().unwrap_or_default()
+    read().map_err(|_| ())
 }
 
 #[cfg(test)]

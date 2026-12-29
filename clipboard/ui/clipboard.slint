@@ -17,6 +17,10 @@ export struct ClipRow {
     pinned: bool,
     // The copy it's about, whatever its words say.
     id: int,
+    // Only for cards, which show what's in each: the start of its text with its lines, or its picture.
+    words: string,
+    picture: image,
+    has-picture: bool,
 }
 
 // Lucide icons (ISC licence), the ones in the mockup.
@@ -113,25 +117,35 @@ component Ring inherits Rectangle {
     }
 }
 
-// Underlined words that can be pressed.
+// Underlined words that can be pressed. A press that began on something else does nothing.
 component Link inherits Rectangle {
     in property <string> text;
+    in property <string> about: root.text;
     out property <bool> has-focus: keys.has-focus;
-    callback clicked();
+    // The last string is the key that pressed it, and empty after a click.
+    callback clicked(string);
     width: words.preferred-width;
     height: T.rem * 1.5;
     forward-focus: keys;
     keys := FocusScope {
         accessible-role: button;
         accessible-label: root.text;
-        accessible-action-default => { root.clicked(); }
+        accessible-action-default => { root.clicked(""); }
         key-pressed(e) => {
-            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            if (e.text == Key.Return || e.text == " ") {
+                if (!e.repeat) { root.clicked(e.text); }
+                return accept;
+            }
             reject
         }
     }
     words := Txt { x: 0; text: root.text; accessible-role: none; }
-    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    TouchArea {
+        mouse-cursor: pointer;
+        property <string> had;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { self.had = root.about; } }
+        clicked => { if (self.had == root.about) { root.clicked(""); } }
+    }
     if keys.has-focus: Ring { }
     Rectangle { x: 0; y: parent.height - T.rem * 0.15; width: 100%; height: 1px; background: T.ink; }
 }
@@ -144,13 +158,22 @@ component Settings inherits Rectangle {
     in property <int> all;
     in property <int> loose;
     callback kept(int);
-    callback done();
+    // The string is the key that pressed the button, and empty after a click.
+    callback done(string);
     in property <bool> on;
     in property <bool> retry-off;
-    callback turn(bool);
+    // What its button said when it was last drawn: 0 for "Turn on", and -1 for nothing yet.
+    in property <int> drawn-on;
+    callback turn(bool, string);
     callback clear-loose();
     callback clear-all();
+    // The question took the button's place.
+    callback asked-first();
     in-out property <int> asking; // 1 for all but pinned, 2 for all
+    // Which set of copies this is. The question is only about the ones that were there when it was asked.
+    in property <int> edition;
+    property <int> asked;
+    property <int> sure: root.asked == root.edition ? root.asking : 0;
     public function start() { days.focus(); }
 
     property <length> half: root.flat ? (root.width - T.rem * 3.6) / 2 : root.width - T.rem * 2.4;
@@ -201,32 +224,36 @@ component Settings inherits Rectangle {
     property <bool> pins: root.all > root.loose;
     property <bool> one-row: root.flat && done.width + off.width + loose.width + wipe.width + 3 * root.gap <= root.width - 2 * root.left;
     property <length> last: root.height - T.rem * 3.25;
-    done := Btn { x: root.left; y: root.one-row ? root.last : root.last - self.height - root.gap; text: "Done"; clicked => { root.done(); } }
+    done := Btn { x: root.left; y: root.one-row ? root.last : root.last - self.height - root.gap; text: "Done"; clicked => { root.done(self.key); } }
     off := Btn {
         x: done.x + done.width + root.gap;
         y: done.y;
         text: root.retry-off ? "Retry turning off" : root.on ? "Turn off" : "Turn on";
-        clicked => { root.turn(!root.on && !root.retry-off); }
+        about: root.drawn-on;
+        clicked => { if (root.drawn-on >= 0) { root.turn(root.drawn-on == 0, self.key); } }
     }
     loose := Btn {
         x: root.one-row ? off.x + off.width + root.gap : root.left;
         y: root.last;
-        text: root.asking == 1 ? "Clear " + root.loose + "?" : "Clear all but pinned";
-        go: root.asking == 1;
+        about: self.text + (root.sure == 1 ? root.edition : "");
+        text: root.sure == 1 ? "Clear " + root.loose + "?" : "Clear all but pinned";
+        go: root.sure == 1;
         enabled: root.loose > 0;
-        clicked => { if (root.asking == 1) { root.asking = 0; root.clear-loose(); } else { root.asking = 1; } }
+        clicked => { if (root.sure == 1) { root.asking = 0; root.clear-loose(); } else { root.asked = root.edition; root.asking = 1; root.asked-first(); } }
     }
     wipe := Btn {
         x: loose.x + loose.width + root.gap;
         y: root.last;
-        text: root.asking == 2 ? "Clear all " + root.all + (root.pins ? ", including pinned items?" : "?")
+        about: self.text + (root.sure == 2 ? root.edition : "");
+        text: root.sure == 2 ? "Clear all " + root.all + (root.pins ? ", including pinned items?" : "?")
             : root.pins ? "Clear everything, including pinned items" : "Clear everything";
-        go: root.asking == 2;
-        clicked => { if (root.asking == 2) { root.asking = 0; root.clear-all(); } else { root.asking = 2; } }
+        go: root.sure == 2;
+        clicked => { if (root.sure == 2) { root.asking = 0; root.clear-all(); } else { root.asked = root.edition; root.asking = 2; root.asked-first(); } }
     }
 }
 
 export component ClipBody inherits Rectangle {
+    in property <bool> reading-history;
     background: T.panel;
     in property <bool> copy-only;
     in property <bool> copied;
@@ -237,6 +264,7 @@ export component ClipBody inherits Rectangle {
     in property <int> chosen;
     in property <int> count;
     in property <string> found;
+    in property <int> loading-picture;
     in property <string> note;
     in property <string> trouble;
     in property <string> foot;
@@ -264,6 +292,14 @@ export component ClipBody inherits Rectangle {
     changed known => { if (!root.known && root.settings) { root.hide-settings(); } }
     in property <int> all;
     in property <int> loose;
+    // Each set of copies has its own number, and no other set ever gets it. The same for each copy from Firefox.
+    in property <int> edition;
+    in property <int> offer-number;
+    // What the page said when it was last drawn. A press on a button is for the words he could see, and another window can change
+    // them just before it. The one that draws sets these: 0 for "Turn on", 1 for "Change" and "Turn off", 2 for "Retry turning
+    // off", and -1 for nothing yet. Then the number of the copy that could be kept, -1 for none, and -2 for nothing yet.
+    in property <int> drawn-on: -1;
+    in property <int> drawn-offer: -2;
 
     callback edited();
     callback move(int, bool);
@@ -272,15 +308,45 @@ export component ClipBody inherits Rectangle {
     callback do(string);
     callback escape();
     callback turn(bool);
+    callback key-ready(bool) -> bool;
     callback keep-for(int);
     callback clear(bool);
+    callback asked-first();
     out property <length> trouble-tall: trouble.tall;
 
-    public function start() { field.start(); }
+    // It can be asked for again while Settings covers the list, and then Enter in the box would be for a copy he can't see.
+    public function start() { root.fresh(); if (root.settings) { pane.start(); } else { field.start(); } }
     function show-settings() {
+        root.fresh();
         root.settings = true;
         pane.asking = 0;
         pane.start();
+    }
+    // Done, Turn off, and Turn on give the keyboard back to the box, so the second press of a double one would be for a copy, or
+    // turn history on again. That second press does nothing: the same key, once, within SECOND_PRESS (search/src/stage.rs). And
+    // while he holds the key it's still the first press, however late Windows begins to repeat it. The window sees every click
+    // and wheel movement before Slint sends it to the control under the pointer. That ends the wait, not the held key.
+    //
+    // Decision (29 December 2026): it's here, where the press is, and not by when history was last turned on or off. Another window
+    // can do that too, and then his Enter was taken for a second press. It's only the one press, because one that took every Enter
+    // and Space for 0.7 seconds lost the Enters he meant for a copy.
+    property <string> pressed-by;
+    property <bool> held;
+    in-out property <bool> waiting;
+    function fresh() { root.waiting = false; }
+    function pressed-button(key: string) {
+        root.hide-settings();
+        root.fresh();
+        if (key != "") {
+            root.pressed-by = key;
+            root.held = true;
+            root.waiting = true;
+            root.key-ready(true);
+        }
+    }
+    pure function modifier(key: string) -> bool {
+        return key == Key.Shift || key == Key.ShiftR || key == Key.Control || key == Key.ControlR
+            || key == Key.Alt || key == Key.AltGr || key == Key.Meta || key == Key.MetaR;
     }
     function hide-settings() {
         root.settings = false;
@@ -297,12 +363,27 @@ export component ClipBody inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         // These come here before the box gets them.
+        capture-key-released(e) => {
+            if (e.text == root.pressed-by) { root.held = false; }
+            reject
+        }
         capture-key-pressed(e) => {
+            // Check before Shift+Enter and before Settings. A modifier or the wheel can come between two repeats.
+            if (e.repeat && (e.text == Key.Return || (root.held && e.text == root.pressed-by))) { return accept; }
+            if (!e.repeat && !root.modifier(e.text)) { root.held = false; }
             if (e.text == Key.Escape && root.settings) { root.hide-settings(); return accept; }
             if (root.settings) { return reject; }
+            if (!e.repeat && root.waiting && e.text == root.pressed-by && !root.key-ready(false)
+                && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                root.waiting = false;
+                root.held = true;
+                return accept;
+            }
+            root.fresh();
             if (e.text == Key.Return && e.modifiers.shift && !e.modifiers.control) { root.do(root.copy-only ? "enter-plain" : "plain"); return accept; }
-            if (e.modifiers.control && e.text == "p") { root.do(root.copy-only ? "key-pin" : "pin"); return accept; }
-            if (e.text == Key.Delete && (root.typed == "" || e.modifiers.shift)) { root.do(root.copy-only ? "key-forget" : "forget"); return accept; }
+            // Holding these is one press, because the next copy may be one he hasn't seen.
+            if (e.modifiers.control && e.text == "p") { if (!e.repeat) { root.do(root.copy-only ? "key-pin" : "pin"); } return accept; }
+            if (e.text == Key.Delete && (root.typed == "" || e.modifiers.shift)) { if (!e.repeat) { root.do(root.copy-only ? "key-forget" : "forget"); } return accept; }
             if (e.text == Key.Tab && root.known) {
                 if (extra.visible && !extra.has-focus && (root.offer || change.has-focus)) { extra.focus(); } else { change.focus(); }
                 return accept;
@@ -328,9 +409,11 @@ export component ClipBody inherits Rectangle {
             field := Field {
                 y: 0;
                 hint: "Search clipboard history";
+                selection: root.loading-picture;
+                pending: root.reading-history ? "Still reading clipboard history." : root.loading-picture != 0 ? "Still loading the picture." : "";
                 status: root.found;
                 edited => { root.settings = false; root.edited(); }
-                moved(by, page) => { root.settings = false; root.move(by, page); }
+                moved(by, page) => { root.fresh(); root.settings = false; root.move(by, page); }
                 pressed(what) => { if (what == "run") { root.do(root.copy-only ? "enter" : "paste"); } }
                 escaped => { root.escape(); }
             }
@@ -340,12 +423,7 @@ export component ClipBody inherits Rectangle {
                 width: root.list-wide;
                 height: root.body-tall;
                 clip: true;
-                Blank {
-                    scroll-event(e) => {
-                        if (e.delta-y != 0) { root.move(e.delta-y > 0 ? -1 : 1, false); }
-                        accept
-                    }
-                }
+                Blank { notch: 1; rolled(by) => { root.fresh(); root.move(by, false); } }
                 for row[i] in root.rows: Line {
                     x: T.rem * 0.7;
                     y: T.rem * 0.7 + i * T.rem * 2.6;
@@ -356,8 +434,8 @@ export component ClipBody inherits Rectangle {
                     on: root.from + i == root.chosen;
                     number: root.from + i;
                     count: root.count;
-                    picked => { root.settings = false; root.pick(root.from + i); }
-                    run => { root.do(root.copy-only ? "copy" : "paste"); }
+                    picked => { root.fresh(); root.settings = false; root.pick(root.from + i); }
+                    run => { root.fresh(); root.do(root.copy-only ? "copy" : "paste"); }
                 }
                 if root.note != "": Say {
                     x: T.rem * 1.3;
@@ -457,10 +535,11 @@ export component ClipBody inherits Rectangle {
                 first: root.pinned ? "Unpin" : "Pin";
                 first-keys: "Ctrl+P";
                 second: "Forget";
+                about: root.rows[root.chosen - root.from].id + (root.pinned ? " pinned" : "");
                 // With both shortcuts on the smallest screen, the buttons would take the preview's room.
                 second-keys: root.typed == "" ? "Del" : root.body-tall < T.rem * 14 ? "" : "Shift+Del";
-                first-clicked => { root.do("pin"); }
-                second-clicked => { root.do("forget"); }
+                first-clicked => { root.fresh(); root.do("pin"); }
+                second-clicked => { root.fresh(); root.do("forget"); }
             }
         }
         pane := Settings {
@@ -474,13 +553,16 @@ export component ClipBody inherits Rectangle {
             keep: root.keep;
             all: root.all;
             loose: root.loose;
+            edition: root.edition;
             kept(days) => { root.keep-for(days); }
-            done => { root.hide-settings(); }
+            done(key) => { root.pressed-button(key); }
             on: root.on;
+            drawn-on: root.drawn-on;
             retry-off: root.retry-off;
-            turn(value) => { root.hide-settings(); root.turn(value); }
+            turn(value, key) => { root.pressed-button(key); root.turn(value); }
             clear-loose => { root.clear(false); }
             clear-all => { root.clear(true); }
+            asked-first => { root.asked-first(); }
         }
         trouble := Trouble {
             y: parent.height - root.foot-tall - self.height;
@@ -505,18 +587,26 @@ export component ClipBody inherits Rectangle {
             }
             // Keep the clear commands available without turning history back on.
             extra := Link {
-                visible: !root.settings && (root.offer || (root.manage && !root.on && !root.retry-off));
+                visible: !root.settings && (root.offer || (root.manage && root.drawn-on == 0));
                 x: change.x - self.width - T.rem;
                 y: (parent.height - self.height) / 2;
                 text: root.offer ? "Keep it" : "Settings";
-                clicked => { if (root.offer) { root.keep-firefox(); } else { root.show-settings(); } }
+                about: root.drawn-offer;
+                clicked => {
+                    if (root.drawn-on == 0 && root.drawn-offer == -1) { root.show-settings(); }
+                    else if (root.offer && root.drawn-offer == root.offer-number) { root.fresh(); root.keep-firefox(); }
+                }
             }
             change := Link {
                 visible: root.known;
                 x: parent.width - self.width - T.rem * 1.2;
                 y: (parent.height - self.height) / 2;
                 text: root.on || root.retry-off ? "Change" : "Turn on";
-                clicked => { if (root.on || root.retry-off) { root.show-settings(); } else { root.hide-settings(); root.turn(true); } }
+                about: root.drawn-on;
+                clicked(key) => {
+                    if (root.drawn-on > 0) { root.show-settings(); }
+                    else if (root.drawn-on == 0) { root.pressed-button(key); root.turn(true); }
+                }
             }
         }
     }
@@ -537,10 +627,13 @@ export component ClipWindow inherits Window {
     in property <int> chosen;
     in property <int> count;
     in property <string> found;
+    in property <int> loading-picture;
     in property <string> note;
     in property <string> trouble;
     in property <string> foot;
     in property <bool> offer;
+    // The page says that Enter turns history on. Only window.rs reads it, when the window is drawn.
+    in property <bool> offers;
     in property <bool> on: true;
     in property <bool> retry-off;
     in property <bool> manage;
@@ -553,9 +646,14 @@ export component ClipWindow inherits Window {
     in property <string> about;
     in property <bool> pinned;
     in-out property <bool> settings <=> body.settings;
+    in-out property <bool> waiting <=> body.waiting;
     in property <int> keep: 7;
     in property <int> all;
     in property <int> loose;
+    in property <int> edition;
+    in property <int> offer-number;
+    in property <int> drawn-on: -1;
+    in property <int> drawn-offer: -2;
     out property <length> trouble-tall: body.trouble-tall;
     callback keep-firefox();
     callback edited();
@@ -564,8 +662,10 @@ export component ClipWindow inherits Window {
     callback do(string);
     callback escape();
     callback turn(bool);
+    callback key-ready(bool) -> bool;
     callback keep-for(int);
     callback clear(bool);
+    callback asked-first();
     public function start() { body.start(); }
     body := ClipBody {
         rows: root.rows;
@@ -573,6 +673,7 @@ export component ClipWindow inherits Window {
         chosen: root.chosen;
         count: root.count;
         found: root.found;
+        loading-picture: root.loading-picture;
         note: root.note;
         trouble: root.trouble;
         foot: root.foot;
@@ -591,6 +692,10 @@ export component ClipWindow inherits Window {
         keep: root.keep;
         all: root.all;
         loose: root.loose;
+        edition: root.edition;
+        offer-number: root.offer-number;
+        drawn-on: root.drawn-on;
+        drawn-offer: root.drawn-offer;
         keep-firefox => { root.keep-firefox(); }
         edited => { root.edited(); }
         move(a, b) => { root.move(a, b); }
@@ -598,7 +703,9 @@ export component ClipWindow inherits Window {
         do(a) => { root.do(a); }
         escape => { root.escape(); }
         turn(a) => { root.turn(a); }
+        key-ready(start) => { return root.key-ready(start); }
         keep-for(a) => { root.keep-for(a); }
         clear(a) => { root.clear(a); }
+        asked-first => { root.asked-first(); }
     }
 }

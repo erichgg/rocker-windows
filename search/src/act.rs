@@ -39,6 +39,8 @@ pub use crate::apps::Windows;
 
 /// Everything that reaches out to Windows, so a test can stand in for it.
 pub trait Doer: Send + Sync {
+    /// A stand-in can hold the first read on its own thread.
+    fn before_names(&self) {}
     /// An empty error means he declined the Windows prompt.
     fn run(&self, deed: &Deed) -> Result<(), String>;
     /// Whether a window is still there to switch to.
@@ -52,7 +54,7 @@ pub trait Doer: Send + Sync {
         Windows { apps, titles: Vec::new() }
     }
     fn icon(&self, app: &str, px: u32) -> Option<Picture>;
-    fn recent_files(&self, _app: &str) -> Vec<PathBuf> { Vec::new() }
+    fn recent_files(&self, _app: &str) -> Result<Vec<PathBuf>, ()> { Ok(Vec::new()) }
     fn browser_name(&self) -> &'static str { "Your browser" }
     fn uses_foreground(&self) -> bool { false }
     fn power(&self, _action: crate::start::Power) -> Result<(), String> {

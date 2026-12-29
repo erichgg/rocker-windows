@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, atomic::{AtomicU64, Ordering::SeqCst}};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::aura::Order;
 use crate::error::{Error, Result};
 use crate::look::{Colour, Effect, Light, LightId, Look, Looks};
+use crate::session::Lock;
 use crate::tune::Tune;
 
 const FILE: &str = "settings.json";
@@ -211,12 +213,13 @@ impl Settings {
 
     /// What Undo can put back: everything he chose, and nothing the program only noticed.
     pub fn choices(&self) -> Settings {
-        Settings { mouse: None, last: Look::default(), before_off: Look::default(), board_last_sent: None, recent: Vec::new(), locked: false, red_now: false, output_keys: None, ..self.clone() }
+        Settings { ram_waits: false, mouse: None, last: Look::default(), before_off: Look::default(), board_last_sent: None, recent: Vec::new(), locked: false, red_now: false, output_keys: None, ..self.clone() }
     }
 
     pub fn put_back_choices(&mut self, was: &Settings) {
         let now = std::mem::replace(self, was.clone());
         // The tray saves the output's keys, after its own window asked for them, so they aren't a step here either.
+        self.ram_waits = now.ram_waits;
         (self.mouse, self.last, self.before_off, self.recent, self.locked, self.red_now, self.output_keys) =
             (now.mouse, now.last, now.before_off, now.recent, now.locked, now.red_now, now.output_keys);
     }
@@ -322,6 +325,7 @@ pub fn load(home: &Path) -> Result<Settings> {
 pub fn add(home: &Path, from: &Path) -> Result<()> {
     let wrong = |e: serde_json::Error| Error::Settings(format!("{} has a mistake in it: {e}", from.display()));
     let more = read::<serde_json::Map<String, serde_json::Value>>(from)?.ok_or_else(|| Error::NotFound(format!("there's no {}", from.display())))?;
+    let _lock = crate::session::Lock::take_for("settings", 2_000)?;
     let mut all = serde_json::to_value(load(home)?).expect("settings always turn into JSON");
     all.as_object_mut().expect("they're a list of names").extend(more);
     save(home, &serde_json::from_value(all).map_err(wrong)?)
@@ -337,6 +341,171 @@ pub fn enable_mic_if_unset(home: &Path) -> Result<()> {
         save(home, &settings)?;
     }
     Ok(())
+}
+
+// A single, process-lifetime view per Rocker home. The tray keeps it alive after a panel closes.
+// One atomic word, so a killed writer leaves either complete choice. Zero means the file is current.
+pub(crate) fn pending(home: &Path) -> Result<&'static AtomicU64> { Ok(&shared(home)?[0]) }
+
+/// What's known about the last colour that went to the sticks, from any of Rocker's programs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Proof {
+    /// It was sent and read back the same.
+    Worked,
+    /// It was sent, and nobody saw it work: it was refused, the answer was lost, or the program ended first.
+    Refused,
+    /// Something else was sent last.
+    Another,
+    /// Nothing has been sent since Rocker started.
+    Nothing,
+}
+
+/// Decision (29 December 2026): this is kept beside the waiting colour and not in the settings file. The file has his choice in it
+/// whether the sticks took it or not, so a page that went by the file showed a refused colour as one that worked. The version before
+/// this one won't read a file with a field it doesn't know, and Undo has to keep working.
+///
+/// The number is different after every delivery, so the same colour sent again is news too.
+pub(crate) fn proof(home: &Path) -> u64 { shared(home).map_or(0, |s| s[1].load(SeqCst)) }
+
+impl Proof {
+    pub fn of(word: u64, light: &Light) -> Proof {
+        match word {
+            0 => Proof::Nothing,
+            _ if !LightId::Ram.effects().contains(&light.effect.name()) => Proof::Another,
+            // A colour sent without a brightness kept the one that was there, and the file has that one written out.
+            n if (n ^ packed(light)) & if n >> 32 & 127 == 127 { !0 >> 32 } else { WAIT - 1 } != 0 => Proof::Another,
+            n if n & REFUSED != 0 => Proof::Refused,
+            _ => Proof::Worked,
+        }
+    }
+}
+
+fn shared(home: &Path) -> Result<&'static [AtomicU64; 2]> {
+    use windows_sys::Win32::{Foundation::{CloseHandle, INVALID_HANDLE_VALUE}, System::Memory::*};
+    static SLOT: OnceLock<(PathBuf, Result<&'static [AtomicU64; 2]>)> = OnceLock::new();
+    let (folder, slot) = SLOT.get_or_init(|| {
+        let name: Vec<_> = format!("Local\\rocker-ram-{}-{}\0", crate::fake::on(), home.display().to_string().replace('\\', "/")).encode_utf16().collect();
+        // SAFETY: a terminated name, sixteen page-aligned bytes, and the view stays mapped until exit.
+        let view = unsafe {
+            let file = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, 16, name.as_ptr());
+            let view = MapViewOfFile(file, FILE_MAP_WRITE, 0, 0, 16);
+            // Keep one handle as well as the view until exit. Without a handle the name disappears.
+            if view.Value.is_null() && !file.is_null() { CloseHandle(file); }
+            view.Value.cast::<[AtomicU64; 2]>().as_ref()
+        };
+        (home.to_owned(), view.ok_or_else(|| Error::Settings("Memory lights unavailable".into())))
+    });
+    if folder != home { return Err(Error::Settings("Memory lights unavailable".into())); }
+    slot.clone()
+}
+
+// RGB, mode, seven bits of brightness (127 means unchanged), wait, then a 24-bit sequence.
+const WAIT: u64 = 1 << 39;
+/// In the second word, beside the colour that was sent last. It has that delivery's sequence too, without its top bit.
+const REFUSED: u64 = 1 << 63;
+const MODES: [Effect; 8] = {
+    use crate::look::{Direction::*, Speed::*, Effect::*};
+    [Off, Spectrum, Wave(Left, Slow), Wave(Left, Normal), Wave(Left, Fast), Wave(Right, Slow), Wave(Right, Normal), Wave(Right, Fast)]
+};
+
+fn packed(light: &Light) -> u64 {
+    let [r, g, b, mode] = match light.effect {
+        Effect::Solid(Colour(r, g, b)) => [r, g, b, 9],
+        _ => [0, 0, 0, 1 + MODES.iter().position(|m| m == &light.effect).expect("supported memory effect") as u8],
+    };
+    u64::from_le_bytes([r, g, b, mode, light.brightness.map(|b| b.min(100)).unwrap_or(127), 0, 0, 0])
+}
+
+/// The second word for this colour, with the sequence of the delivery that claimed it.
+fn sent(claimed: u64, light: &Light) -> u64 { (claimed & (!0 << 40) & !REFUSED) | packed(light) }
+
+/// How a delivery ended. Whether it still has to be saved is apart from this: that's the waiting word.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Went { Through, Wrong, NotYet }
+
+impl Went {
+    pub fn of<T>(result: &Result<T>) -> Went {
+        match result {
+            Ok(_) => Went::Through,
+            Err(e) if e.never_went() => Went::NotYet,
+            Err(_) => Went::Wrong,
+        }
+    }
+}
+
+pub(crate) struct Delivery {
+    slot: &'static AtomicU64,
+    claimed: u64,
+    /// What was known before this one, for when it never goes.
+    proof: (&'static AtomicU64, u64),
+    _lock: Lock,
+}
+
+impl Delivery {
+    pub fn start(home: &Path, light: &Light, automatic: bool) -> Result<(Self, Settings)> {
+        if !LightId::Ram.effects().contains(&light.effect.name()) { return Err(Error::Invalid("Memory lights unavailable".into())); }
+        let [slot, proof] = shared(home)?;
+        let busy = |_| Error::RamBusy("Memory lights unavailable".into());
+        // Publish before waiting. A later pick can supersede even a writer stuck on a lock.
+        let next = |old: u64| (old.wrapping_add(1 << 40) & (!0 << 40)) | packed(light) | WAIT;
+        let old = slot.fetch_update(SeqCst, SeqCst, |n| (!automatic || n == 0).then(|| next(n))).map_err(busy)?;
+        let lock = Lock::take("ram-delivery").map_err(|e| Error::RamBusy(e.to_string()))?;
+        let s = load(home)?;
+        let claimed = next(old) ^ WAIT;
+        slot.compare_exchange(next(old), claimed, SeqCst, SeqCst).map_err(busy)?;
+        if s.ram_waits { let _ = memory(home, light, false); }
+        if slot.load(SeqCst) != claimed { return Err(busy(claimed)); }
+        // From here until it has been read back, nobody has seen it work. That's also what's left if this program is ended now.
+        let before = proof.swap(sent(claimed, light) | REFUSED, SeqCst);
+        Ok((Self { slot, claimed, proof: (proof, before), _lock: lock }, s))
+    }
+
+    /// What this delivery leaves behind for `proof`.
+    pub fn leaves(&self, light: &Light, went: Went) -> u64 {
+        match went {
+            Went::Through => sent(self.claimed, light),
+            Went::Wrong => sent(self.claimed, light) | REFUSED,
+            Went::NotYet => self.proof.1,
+        }
+    }
+
+    pub fn finish(self, home: &Path, light: &Light, went: Went) -> Result<()> {
+        let waits = went == Went::NotYet;
+        // Before the file, so nobody reads this colour there without what's known about it.
+        self.proof.0.store(self.leaves(light, went), SeqCst);
+        let word = (self.claimed & (!0 << 40)) | packed(light) | if waits { WAIT } else { 0 };
+        if self.slot.compare_exchange(self.claimed, word, SeqCst, SeqCst).is_ok() {
+            memory(home, light, waits)?;
+            let _ = self.slot.compare_exchange(word, 0, SeqCst, SeqCst);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn flush(home: &Path) -> Result<()> {
+    let slot = pending(home)?;
+    if slot.load(SeqCst) == 0 { return Ok(()); }
+    let _lock = Lock::take("ram-delivery")?;
+    let word = slot.load(SeqCst);
+    if word == 0 { return Ok(()); }
+    let [r, g, b, mode, level, ..] = word.to_le_bytes();
+    let effect = if mode == 9 { Effect::Solid(Colour(r, g, b)) } else {
+        MODES.get(mode.wrapping_sub(1) as usize).cloned().ok_or_else(|| Error::Settings("Memory lights unavailable".into()))?
+    };
+    let light = Light { effect, brightness: (level & 127 <= 100).then_some(level & 127) };
+    memory(home, &light, word & WAIT != 0)?;
+    let _ = slot.compare_exchange(word, 0, SeqCst, SeqCst);
+    Ok(())
+}
+
+/// Hold ram-delivery across the send. The colour and its flag always move together.
+pub(crate) fn memory(home: &Path, light: &Light, waits: bool) -> Result<()> {
+    let _lock = crate::session::Lock::take("settings")?;
+    let mut s = load(home)?;
+    if s.ram_waits == waits && s.last.ram.as_ref() == Some(light) { return Ok(()); }
+    s.now_showing(LightId::Ram, light.clone());
+    s.ram_waits = waits;
+    save(home, &s)
 }
 
 pub fn save(home: &Path, settings: &Settings) -> Result<()> {
@@ -356,6 +525,9 @@ pub fn save(home: &Path, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The busy-file test deliberately outlasts the installer's timeout on this process's test lock.
+    static INSTALLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("desk-control-test-{}-{name}", std::process::id()));
@@ -403,6 +575,7 @@ mod tests {
 
     #[test]
     fn an_install_adds_settings_and_keeps_his() {
+        let _alone = INSTALLER.lock().unwrap_or_else(|e| e.into_inner());
         let home = folder("add");
         let mut s = Settings { lock_off: true, list_share: Some(0.4), ..Default::default() };
         save(&home, &s).unwrap();
@@ -415,6 +588,72 @@ mod tests {
         assert!(add(&home, &more).is_err());
         assert_eq!(load(&home).unwrap(), s, "a mistake changes nothing");
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn installer_and_window_saves_take_turns() {
+        let _alone = INSTALLER.lock().unwrap_or_else(|e| e.into_inner());
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::thread;
+        let home = folder("overlap");
+        let more = home.join("more.json");
+        let engine = crate::engine::Engine::new(Some(home.clone()));
+        let mut failures = Vec::new();
+        for (case, patch, expected) in [
+            ("same", r#"{"list_share":0.25}"#, (Some(0.25), false)),
+            ("late", r#"{"list_share":0.75}"#, (Some(0.75), false)),
+            ("different", r#"{"search":true}"#, (Some(0.25), true)),
+        ] {
+            save(&home, &Settings::default()).unwrap();
+            fs::write(&more, patch).unwrap();
+            // Pause the window after its read. A newer --set must wait for this older save to land.
+            let (go, start) = channel();
+            let (signal, events) = channel();
+            let mut waited = false;
+            thread::scope(|scope| {
+                let (home, more) = (&home, &more);
+                let install = scope.spawn(move || {
+                    start.recv().unwrap();
+                    signal.send(()).unwrap();
+                    let result = add(home, more);
+                    signal.send(()).unwrap();
+                    result
+                });
+                engine.edit_settings(|s| {
+                    s.list_share = Some(0.25);
+                    go.send(()).unwrap();
+                    events.recv_timeout(Duration::from_secs(5)).unwrap();
+                    waited = events.recv_timeout(Duration::from_millis(200)) == Err(RecvTimeoutError::Timeout);
+                }).unwrap();
+                install.join().unwrap().unwrap();
+            });
+            let s = load(&home).unwrap();
+            if !waited || (s.list_share, s.search) != expected { failures.push(case); }
+        }
+        fs::remove_dir_all(home).unwrap();
+        assert!(failures.is_empty(), "installer passed the window or lost a choice: {failures:?}");
+    }
+
+    #[test]
+    fn installer_saves_report_a_busy_file() {
+        let _alone = INSTALLER.lock().unwrap_or_else(|e| e.into_inner());
+        let home = folder("busy");
+        let more = home.join("more.json");
+        fs::write(&more, r#"{"search":true}"#).unwrap();
+        let (ready, started) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let window = std::thread::spawn(move || {
+            let _lock = crate::session::Lock::take("settings").unwrap();
+            ready.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let result = add(&home, &more);
+        let timely = release.send(()).is_ok();
+        window.join().unwrap();
+        let unchanged = !home.join(FILE).exists();
+        fs::remove_dir_all(home).unwrap();
+        assert!(timely && unchanged && matches!(result, Err(Error::Timeout(_))), "{result:?}");
     }
 
     #[test]

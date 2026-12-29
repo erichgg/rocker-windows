@@ -80,6 +80,8 @@ pub trait Sentence {
 #[serde(default)]
 pub struct Reservation {
     #[serde(deserialize_with = "loose")]
+    pub title: Option<String>,
+    #[serde(deserialize_with = "loose")]
     pub text: Option<String>,
     #[serde(rename = "for", deserialize_with = "loose")]
     pub reason: Option<String>,
@@ -320,6 +322,10 @@ pub struct Job {
     pub id: String,
     pub state: Option<String>,
     pub paused: Option<bool>,
+    #[serde(deserialize_with = "loose")]
+    pub front: Option<bool>,
+    #[serde(deserialize_with = "loose")]
+    pub background: Option<bool>,
     pub name: Option<String>,
     #[serde(deserialize_with = "reported_why")]
     pub why: Option<String>,
@@ -547,6 +553,16 @@ impl Job {
         self.runs() && self.paused == Some(true)
     }
 
+    // Decision: the flags say which priority was requested. Age and available space
+    // can change the order, so neither flag tells us who actually went first.
+    pub fn priority(&self) -> &'static str {
+        match (self.front, self.background) {
+            (_, Some(true)) => "Background",
+            (Some(true), _) => "Asked to go first",
+            _ => "",
+        }
+    }
+
     pub fn position(&self) -> Option<u32> {
         self.place.filter(|p| self.waits() && *p > 0)
     }
@@ -749,6 +765,12 @@ impl Job {
     /// The memory it needs, and what's free for jobs once the queue has kept its own share back. Both in GB. It's the
     /// graphics card's when `waiting_on` says so.
     pub fn short_of(&self) -> Option<(f64, f64)> {
+        self.memory_wait().map(|(need, free, floor)| (need, (free - floor).max(0.0)))
+    }
+
+    /// Requested, available after new starts, and kept free. The gap can be
+    /// larger than the request when even the queue's minimum isn't free.
+    pub fn memory_wait(&self) -> Option<(f64, f64, f64)> {
         let why = self.wait_reason()?;
         let (_, rest) = why.strip_prefix("RAM: ").or_else(|| why.strip_prefix("VRAM: "))?.split_once("1 x ")?;
         let (need, rest) = rest.split_once(" GB ")?;
@@ -761,8 +783,8 @@ impl Job {
         };
         let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
         let (need, left, kept) = (number(need)?, number(left)?, number(kept.split_once(" GB")?.0)?);
-        let room = need + left - kept;
-        (need > 0.0 && room < need).then_some((need, room.max(0.0)))
+        let free = need + left;
+        (need > 0.0 && kept >= 0.0 && left < kept).then_some((need, free, kept))
     }
 
     pub fn age(&self) -> Option<String> {
@@ -942,6 +964,19 @@ pub(super) mod tests {
         "other_ram_gb": 9.8, "problems": []}"#;
 
     #[test]
+    fn priority_doesnt_claim_a_job_has_overtaken_another() {
+        let data = Jobs::read(r#"{"version":1,"jobs":[
+            {"id":"line-1","state":"waiting","place":2,"front":true},
+            {"id":"3-4","state":"running","background":true},
+            {"id":"4-5","state":"running","front":false,"background":false},
+            {"id":"line-2","state":"waiting","front":"bad","background":null},
+            {"id":"line-3","state":"waiting"}
+        ]}"#).unwrap();
+        assert_eq!(data.jobs.iter().map(Job::priority).collect::<Vec<_>>(), ["Asked to go first", "Background", "", "", ""]);
+        assert_eq!(data.jobs[0].position(), Some(2));
+    }
+
+    #[test]
     fn what_a_job_needs_and_what_is_free_for_it_come_from_the_queues_own_figures() {
         let mut job = Job { state: Some("waiting".into()), ..Job::default() };
         let mut said = |why: &str| {
@@ -957,6 +992,15 @@ pub(super) mod tests {
         for why in ["RAM: short", "CPU threads: 1 idle, 1 x 1 reservation leaves 0, profile 'swarm' keeps 2 free", "line: another asked first"] {
             assert_eq!(said(why), None, "{why}");
         }
+    }
+
+    #[test]
+    fn memory_wait_keeps_the_full_shortfall_below_the_floor() {
+        let why = "RAM: 0.9 GB available, 1 x 3 GB reservation leaves -2.1 GB, profile 'work' keeps 3.2 GB free";
+        let job = Job { state: Some("waiting".into()), waiting_for: Some(why.into()), ..Job::default() };
+        let (need, free, floor) = job.memory_wait().unwrap();
+        assert_eq!(format!("{:.1}", need + floor - free), "5.3");
+        assert_eq!(job.short_of(), Some((3.0, 0.0)));
     }
 
     #[test]

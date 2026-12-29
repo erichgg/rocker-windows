@@ -154,6 +154,11 @@ pub fn middles(p: &Picture) -> Vec<f32> {
 
 /// A line with nothing behind it, or with a pale fill under it. Points go from 0 to 1 both ways.
 pub fn line(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: bool, w: usize, h: usize) -> Image {
+    filled(points, colour, thick, if fill { 0.16 } else { 0.0 }, w, h)
+}
+
+/// The same, with as strong a fill as it's given: 0 for none, and 1 for solid.
+pub fn filled(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: f32, w: usize, h: usize) -> Image {
     let mut c = Canvas::new(w, h, None);
     if points.is_empty() {
         return c.image();
@@ -181,8 +186,8 @@ pub fn line(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: bool, w: usize
         let Some(here) = columns[x] else { continue };
         let side = |x: Option<usize>| x.and_then(|x| *columns.get(x)?).unwrap_or(here);
         let (l, r) = (side(x.checked_sub(1)), side(Some(x + 1)));
-        if fill {
-            c.column(x, here, h as f32, colour, 0.16);
+        if fill > 0.0 {
+            c.column(x, here, h as f32, colour, fill);
         }
         // Halfway to each neighbour, so a jump is still joined up.
         let (low, high) = (here.min((here + l) / 2.0).min((here + r) / 2.0), here.max((here + l) / 2.0).max((here + r) / 2.0));

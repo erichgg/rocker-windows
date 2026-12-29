@@ -144,7 +144,7 @@ mod tests {
         });
         after_press(move || second.borrow_mut().push(2));
         let batch = BATCH.get();
-        DOWN.set(Instant::now().checked_sub(MOST));
+        DOWN.set(Instant::now().checked_sub(MOST + Duration::from_millis(1)));
         timeout(batch.wrapping_sub(1));
         assert!(order.borrow().is_empty());
         timeout(batch);

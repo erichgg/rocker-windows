@@ -1,0 +1,196 @@
+// Theme in the wide layout: the themes, then their colours, light or dark, and the text size, and on the right the desk with a few
+// controls in the theme that's on. Every reading and callback is Theme, the same as the ordinary page.
+
+import { T, I, Icon, Tip, Field, Input, Press } from "parts.slint";
+import { Desk } from "desk.slint";
+import { Theme, Card, Square } from "theme.slint";
+import { W, WSoft, WBold, WHead, Tap, BigSeg, Sheet } from "touch.slint";
+import { SetSwitchRow } from "wide_settings.slint";
+
+// The colour in use, written out. It opens every colour there is.
+component ThemeHex inherits Tap {
+    in property <color> colour;
+    in property <string> hex;
+    width: 146px;
+    height: 64px;
+    corner: 16px;
+    Rectangle { x: 16px; width: 22px; height: 22px; border-radius: 6px; background: root.colour; border-width: 1px; border-color: #88888866; }
+    W { x: 48px; width: parent.width - 58px; font-size: 21px; text: root.hex; }
+}
+
+// What the theme does to a slider, a switch, and a button. It's a picture, so nothing in it can be pressed.
+component ThemeSample inherits Rectangle {
+    height: 108px;
+    border-radius: 20px;
+    background: T.panel;
+    property <length> run: self.width - 44px - 84px - 100px - 32px;
+    Rectangle {
+        x: 22px;
+        width: root.run;
+        height: 64px;
+        border-radius: 18px;
+        background: T.ctl;
+        Rectangle { x: 0px; width: parent.width * 0.72; border-radius: 18px; background: T.ink; }
+        Icon { x: 20px; size: 30px; shape: I.sound; colour: T.on-ink; }
+        WBold { x: 62px; text: "Everything"; color: T.on-ink; accessible-role: none; }
+        W { x: parent.width - self.width - 22px; width: self.preferred-width; text: "72"; accessible-role: none; }
+    }
+    Rectangle {
+        x: 22px + root.run + 16px;
+        width: 84px;
+        height: 46px;
+        border-radius: 23px;
+        background: T.hot;
+        Rectangle { x: 42px; width: 38px; height: 38px; border-radius: 19px; background: #FFFFFF; }
+    }
+    Rectangle {
+        x: parent.width - self.width - 22px;
+        width: 100px;
+        height: 64px;
+        border-radius: 14px;
+        background: T.hot;
+        WBold { width: 100%; horizontal-alignment: center; font-size: 23px; text: "Open"; color: T.on-hot; accessible-role: none; }
+    }
+}
+
+export component WideTheme inherits Rectangle {
+    property <length> themes: 900px;
+    property <length> choices: 740px;
+    property <length> card: (root.themes - 68px - 40px) / 3;
+    // What's lost when it's lower than the picture comes out of the gaps.
+    property <length> less: max(0px, 720px - root.height);
+    background: T.panel;
+    clip: true;
+
+    WHead { x: 34px; y: 26px; width: 500px; height: 56px; text: "Theme"; }
+    for c[i] in Theme.cards: Rectangle {
+        x: 34px + mod(i, 3) * (root.card + 20px);
+        y: 102px + floor(i / 3) * (216px - root.less / 4);
+        width: root.card;
+        height: root.card * 58 / 120 + 48px;
+        Card { y: 0px; width: 100%; corner: 16px; ring: 4px; one: c; at: i; on: Theme.chosen == i; clicked => { Theme.picked(i); } }
+        W { accessible-role: none; y: parent.height - 38px; width: 100%; height: 34px; horizontal-alignment: center; text: c.name; color: Theme.chosen == i ? T.ink : T.soft; }
+    }
+    SetSwitchRow {
+        x: 34px;
+        y: parent.height - self.height - 26px;
+        width: root.themes - 68px;
+        height: 88px;
+        text: "Keyboard and mousemat lights follow the accent";
+        on: Theme.lights;
+        clicked => { Theme.lights-flipped(); }
+    }
+
+    Rectangle {
+        x: root.themes;
+        width: root.choices;
+        height: 100%;
+        property <length> step: 144px - root.less / 6;
+        property <length> inner: self.width - 68px;
+        Rectangle { x: 0px; width: 1px; height: 100%; background: T.line; }
+        for name[i] in ["Background", "Accent", "Light or dark", "Text size"]: WHead { x: 34px; y: 34px + i * parent.step; width: parent.inner; height: 44px; text: name; }
+        for c[i] in Theme.backgrounds: Square {
+            x: 34px + i * 76px;
+            y: 88px;
+            width: 64px;
+            corner: 16px;
+            ring: 4px;
+            colour: c;
+            pale: Theme.backgrounds-light[i];
+            halved: Theme.light;
+            label: "Background " + (i + 1);
+            on: c == Theme.background;
+            clicked => { Theme.colour-picked(1, c); }
+        }
+        ThemeHex { x: parent.width - self.width - 28px; y: 88px; label: "Background " + Theme.background-hex + ". Type or pick a color"; colour: Theme.background; hex: Theme.background-hex; clicked => { Theme.picking = 1; } }
+        for c[i] in Theme.accents: Square {
+            x: 34px + i * 76px;
+            y: 88px + parent.step;
+            width: 64px;
+            corner: 16px;
+            ring: 4px;
+            colour: c;
+            label: "Accent " + (i + 1);
+            on: c == Theme.accent;
+            clicked => { Theme.colour-picked(2, c); }
+        }
+        ThemeHex { x: parent.width - self.width - 28px; y: 88px + parent.step; label: "Accent " + Theme.accent-hex + ". Type or pick a color"; colour: Theme.accent; hex: Theme.accent-hex; clicked => { Theme.picking = 2; } }
+        BigSeg { x: 34px; y: 88px + 2 * parent.step; options: ["Dark", "Light", "Same as Windows"]; chosen: Theme.mode; picked(n) => { Theme.mode-picked(n); } }
+        BigSeg { x: 34px; y: 88px + 3 * parent.step; options: ["Normal", "Large", "Largest"]; chosen: Theme.text; picked(n) => { Theme.text-picked(n); } }
+        // These pages have sizes of their own.
+        WSoft { x: 34px; y: 162px + 3 * parent.step; width: parent.inner; font-size: 20px; text: "Changes Rocker's other windows. This layout is already large."; }
+    }
+
+    Rectangle {
+        x: root.themes + root.choices;
+        width: root.width - self.x;
+        height: 100%;
+        clip: true;
+        background: #33261D;
+        // The keyboard and the mouse, up close, so the color their lights follow is easy to see. The drawing's middle is 661 by
+        // 213 mm on the desk, and the keyboard starts at 66.
+        property <length> k: self.width / 735;
+        desk := Image {
+            x: 0px;
+            width: 1248 * parent.k;
+            height: 100%;
+            image-fit: fill;
+            source: Desk.picture(self.width, self.height, 1248, Desk.picture-version);
+        }
+        for d in [{ i: 2, x: 37, y: 58, w: 735, h: 294 }, { i: 1, x: 66, y: 118, w: 466, h: 155 }, { i: 4, x: 670, y: 128, w: 88, h: 132 }]: Press {
+            x: (d.x - 37) * parent.k;
+            y: desk.height / 2 + (d.y - 213) * parent.k;
+            width: d.w * parent.k;
+            height: d.h * parent.k;
+            corner: 16px;
+            label: Desk.devices[d.i - 1].name + ", open its lights";
+            background: self.down ? white.with-alpha(0.12) : transparent;
+            clicked => { Desk.top-picked(0); Desk.select(d.i); }
+        }
+        ThemeSample { x: 30px; y: parent.height - self.height - 30px; width: parent.width - 60px; }
+    }
+
+    // Every colour, over the choices. Anything else pressed puts it away.
+    if Theme.picking != 0: TouchArea { clicked => { Theme.picking = 0; } }
+    if Theme.picking != 0: Sheet {
+        x: root.themes + 1px;
+        width: root.choices - 1px;
+        height: 100%;
+        title: Theme.picking == 1 ? "Background" : "Accent";
+        closed => { Theme.picking = 0; }
+        typed := Input {
+            x: 34px;
+            y: 104px;
+            width: 260px;
+            height: 64px;
+            border-radius: 14px;
+            pad: 20px;
+            letters: 24px;
+            label: Theme.picking == 1 ? "Background color" : "Accent color";
+            hint: "#1B1A1D";
+            text: self.real;
+            property <string> real: Theme.picking == 1 ? Theme.background-hex : Theme.accent-hex;
+            changed real => { if (!self.editing) { self.text = self.real; } }
+            accepted(text) => { Theme.hex-entered(Theme.picking, text); Tip.clicks += 1; }
+            left(text) => { Theme.hex-entered(Theme.picking, text); self.text = self.real; }
+        }
+        Field {
+            what: "theme";
+            x: 34px;
+            y: 188px;
+            width: parent.width - 68px;
+            height: parent.height - self.y - 34px;
+            corner: 18px;
+            handle: 58px;
+            inside: 38px;
+            has-colour: true;
+            hue: Theme.picking == 1 ? Theme.background-hue : Theme.accent-hue;
+            sat: Theme.picking == 1 ? Theme.background-sat : Theme.accent-sat;
+            now: Theme.picking == 1 ? Theme.background : Theme.accent;
+            name: Theme.picking == 1 ? Theme.background-hex : Theme.accent-hex;
+            held => { Theme.held(Theme.picking); }
+            picked(h, s) => { Theme.moved(Theme.picking, h, s); }
+            let-go => { Theme.let-go(); }
+        }
+    }
+}

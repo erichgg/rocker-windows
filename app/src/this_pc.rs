@@ -24,7 +24,7 @@ use desk_control::pc::{Key, Process, Reader, Snapshot, read};
 use desk_control::place;
 use desk_control::takeover::{self, Takeover};
 use rocker_theme::{graph, now};
-use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -158,6 +158,11 @@ struct Press {
 }
 
 impl Shown {
+    /// The app that was chosen has left the list, so this shows another one.
+    fn lost(&self, was: &Shown) -> bool {
+        !was.chosen_id.is_empty() && self.chosen_id != was.chosen_id && !self.rows.iter().any(|r| r.id == was.chosen_id)
+    }
+
     fn press(&self, meant: Option<Detail>) -> Press {
         Press { meant, admin: self.admin_keys.clone(), asks: self.asks.clone(), said: self.said_id }
     }
@@ -168,6 +173,7 @@ impl Shown {
 struct Shown {
     sentence: String,
     bad: bool,
+    full: bool,
     network: String,
     tabs: [String; 4],
     count: String,
@@ -188,6 +194,8 @@ struct Shown {
     picture: Picture,
     /// Where each band's colour is in the theme's graph, so the theme can change under it.
     colours: Vec<usize>,
+    /// The memory over the last hour, for Quick in the wide layout. None when nobody's looking at it.
+    memory: Option<Memory>,
     minutes: f32,
     times: [String; 3],
     /// The end of the picture, as minutes or seconds since 1970, and how long it is.
@@ -214,6 +222,15 @@ struct Shown {
     jobs_feedback: String,
     stopping_job: bool,
     later: Later,
+}
+
+/// The memory on its own, whatever Running now is showing.
+#[derive(Clone, Default)]
+struct Memory {
+    picture: Picture,
+    colours: Vec<usize>,
+    says: String,
+    busy: String,
 }
 
 /// What T3 Code will start by itself, as Rocker reads it. A newer queue sends this list, and then it isn't read here.
@@ -292,7 +309,7 @@ fn whole_pc_taken(jobs: &Jobs, next: Option<&str>) -> Option<String> {
         r.whole_pc == Some(true) && r.state.as_deref() == Some("in_use") && r.ends().is_none_or(|end| end > now)
     })?;
     let until = r.ends().map_or_else(String::new, |end| format!(" until {}", read::job_time(end)));
-    Some(format!("The whole PC is reserved{until}.{}", next.map_or_else(String::new, |name| format!(" {name} is next in line."))))
+    Some(format!("The whole PC is reserved{until}.{}", next.map_or_else(String::new, |name| format!(" {name} is first in line."))))
 }
 
 /// Whether the PC is full, and otherwise what the first job in line needs. Empty when the queue hasn't said how full it is.
@@ -308,10 +325,10 @@ fn how_full(load: &Load, waiting: i32, next: Option<Next>) -> String {
         // Room is rounded down, so it never looks like enough.
         Some(Next { name, why, short: Some((need, room)) }) => {
             let of = if why == Some("graphics memory") { " of graphics memory" } else { "" };
-            format!("The PC isn't full. {name} is next, but it needs {need:.1} GB{of} and {:.1} GB is free for jobs.", (room * 10.0).floor() / 10.0)
+            format!("The PC isn't full. {name} is first in line, but it needs {need:.1} GB{of} and {:.1} GB is free for jobs.", (room * 10.0).floor() / 10.0)
         }
-        Some(Next { name, why: Some(why), .. }) => format!("The PC isn't full. {name} is next, and it's waiting for {why}."),
-        Some(Next { name, .. }) => format!("The PC isn't full. {name} is next in line."),
+        Some(Next { name, why: Some(why), .. }) => format!("The PC isn't full. {name} is first in line, and it's waiting for {why}."),
+        Some(Next { name, .. }) => format!("The PC isn't full. {name} is first in line."),
         None if waiting > 0 => "The PC isn't full.".into(),
         None => "The PC has room, and nothing is waiting.".into(),
     }
@@ -359,7 +376,7 @@ fn last_reservation(jobs: &Jobs) -> Option<(String, String)> {
 /// Rows that make no sense are counted, so a short list never looks like the whole one.
 fn cant_be_read(n: usize) -> LaterRow {
     let what = format!("{n} more can't be read");
-    LaterRow { what: what.as_str().into(), tip: what.into(), from: SharedString::new(), time: SharedString::new(), coming: true }
+    LaterRow { what: what.as_str().into(), title: what.as_str().into(), tip: what.into(), coming: true, ..Default::default() }
 }
 
 fn quiet_time(jobs: &Jobs, now: f64) -> QuietTime {
@@ -416,14 +433,14 @@ fn gb(n: Option<f64>) -> String {
     })
 }
 
-/// "4 cores, 7 GB, 8 GB graphics", or in full. Nothing at all isn't worth a word.
+/// "7 GB, 4 cores, 8 GB graphics", or in full. Nothing at all isn't worth a word.
 fn amounts(cores: Option<f64>, ram: Option<f64>, vram: Option<f64>, full: bool) -> String {
     let some = |n: Option<f64>| known(n).filter(|n| *n > 0.0);
     let short = |n| gb(Some(n)).replace(".0 GB", " GB");
     let count = |n: f64| format!("{n:.1}").trim_end_matches(".0").to_owned();
     [
-        some(cores).filter(|n| *n >= 0.05).map(|n| format!("{} {}", count(n), if count(n) == "1" { "core" } else { "cores" })),
         some(ram).map(|n| if full { format!("{} of memory", short(n)) } else { short(n) }),
+        some(cores).filter(|n| *n >= 0.05).map(|n| format!("{} {}", count(n), if count(n) == "1" { "core" } else { "cores" })),
         some(vram).map(|n| if full { format!("{} of graphics memory", short(n)) } else { format!("{} graphics", short(n)) }),
     ].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
@@ -578,6 +595,8 @@ struct Work {
     stopping_job: bool,
     later: Later,
     later_asked: Option<Instant>,
+    /// Quick in the wide layout is showing, and it has the memory on it.
+    on_quick: bool,
     home: PathBuf,
     tell: Sender<Msg>,
 }
@@ -620,6 +639,7 @@ impl Work {
             stopping_job: false,
             later: Later::default(),
             later_asked: None,
+            on_quick: false,
             home: setup.home,
             tell: setup.tell,
         }
@@ -763,9 +783,14 @@ impl Work {
         self.ask_jobs();
         #[cfg(feature = "jobs")]
         self.ask_later();
+        #[cfg(not(feature = "released"))]
+        if fake::on() && self.home.join("fail-processes").exists() {
+            self.failed(About::Reading, "Windows didn't answer: stand-in unavailable".into(), None);
+            return;
+        }
         match self.reader.read() {
             Ok(mut now) => {
-                if let Some((app, mb)) = fake::staged() {
+                for (app, mb) in fake::staged() {
                     pretend(&mut now, &app, mb << 20);
                 }
                 // The first reading is a baseline. Never draw or save it as
@@ -818,6 +843,24 @@ impl Work {
         self.ask.range = range;
     }
 
+    fn band_colours(&mut self, picture: &Picture) -> Vec<usize> {
+        let mut taken = HashSet::new();
+        // The ones with a colour of their own go first, so nothing else takes it.
+        let mut order: Vec<usize> = (0..picture.bands.len()).collect();
+        order.sort_by_key(|i| !PICKED.contains(&picture.bands[*i].name.as_str()));
+        let mut colours = vec![graph::SMALLER; picture.bands.len()];
+        for i in order {
+            let b = &picture.bands[i];
+            colours[i] = match (b.kind, &b.app) {
+                (Some(Kind::Windows), _) => graph::WINDOWS,
+                (Some(Kind::Shared), _) => graph::SHARED,
+                (_, None) => graph::SMALLER,
+                (_, Some(name)) => self.colour(name, &mut taken),
+            };
+        }
+        colours
+    }
+
     fn colour(&mut self, name: &str, taken: &mut HashSet<usize>) -> usize {
         let had = self.colours.get(name).copied().filter(|c| !taken.contains(c));
         let own = PICKED.iter().position(|p| *p == name).filter(|c| !taken.contains(c));
@@ -831,6 +874,10 @@ impl Work {
 
     fn shown(&mut self) -> Option<Shown> {
         self.fade(Instant::now());
+        if self.now.is_none() {
+            let error = self.failures.iter().find(|n| n.about == About::Reading)?;
+            return Some(Shown { sentence: error.text.clone(), bad: true, ask: self.ask.clone(), ..Default::default() });
+        }
         if !self.rates_ready && (self.ask.metric != Metric::Memory || !matches!(self.ask.sort, Sort::Name | Sort::Memory)) {
             return None;
         }
@@ -864,8 +911,8 @@ impl Work {
         // The one that's chosen may be out of the list while he's looking for another.
         let mut ask = self.ask.clone();
         ask.app = ask.app.filter(|a| rows.iter().any(|r| r.id == *a));
-        // What's wrong, or the biggest he can do something about.
-        let first = rows.iter().find(|r| r.growing).or_else(|| rows.iter().find(|r| !matches!(r.kind, Kind::Shared | Kind::Windows))).or(rows.first());
+        // What's wrong, or the biggest he can do something about. On a full PC it's the app the sentence starts with.
+        let first = rows.iter().find(|r| if self.verdict.is_full() { r.name == self.verdict.app() } else { r.growing }).or_else(|| rows.iter().find(|r| !matches!(r.kind, Kind::Shared | Kind::Windows))).or(rows.first());
         let mut detail = view::detail(&now, history, end, &ask, first.map(|r| r.id.as_str()), &self.verdict, &self.jobs);
         if let Some(d) = &mut detail {
             view::settle(d, &self.history, history::now(), &self.seconds, &self.verdict);
@@ -880,20 +927,16 @@ impl Work {
         }
         let (then_says, then_now) = then.as_ref().map(|t| view::since_then(t, &now)).unwrap_or_default();
         let picture = view::picture(&now, history, end, &self.ask);
-        let mut taken = HashSet::new();
-        // The ones with a colour of their own go first, so nothing else takes it.
-        let mut order: Vec<usize> = (0..picture.bands.len()).collect();
-        order.sort_by_key(|i| !PICKED.contains(&picture.bands[*i].name.as_str()));
-        let mut colours = vec![graph::SMALLER; picture.bands.len()];
-        for i in order {
-            let b = &picture.bands[i];
-            colours[i] = match (b.kind, &b.app) {
-                (Some(Kind::Windows), _) => graph::WINDOWS,
-                (Some(Kind::Shared), _) => graph::SHARED,
-                (_, None) => graph::SMALLER,
-                (_, Some(name)) => self.colour(name, &mut taken),
-            };
-        }
+        let memory = self.on_quick.then(|| {
+            // Three apps, the smaller ones, Windows, and what's shared: as many names as fit beside it.
+            let picture = view::picture_of(&now, &self.history, history::now(), &Ask::default(), 3);
+            let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+            let says = format!("{:.1} of {:.0} GB", gb(now.totals.memory_used), gb(now.totals.memory));
+            let busy = if self.rates_ready { view::tabs(&now)[1].clone() } else { String::new() };
+            (picture, says, busy)
+        });
+        let colours = self.band_colours(&picture);
+        let memory = memory.map(|(picture, says, busy)| Memory { colours: self.band_colours(&picture), picture, says, busy });
         let app = detail.as_ref().map(|d| d.app.clone()).unwrap_or_default();
         let id = detail.as_ref().map(|d| d.id.clone()).unwrap_or_default();
         let asks = self.asks.iter().find(|a| detail.as_ref().is_some_and(|d| d.whole && d.keys.iter().any(|k| a.keys.contains(k)))).map(|a| a.keys.clone()).unwrap_or_default();
@@ -923,6 +966,7 @@ impl Work {
         let shown = Shown {
             sentence,
             bad: self.verdict.is_bad(),
+            full: self.verdict.is_full(),
             network: if self.rates_ready { view::network(&now) } else { String::new() },
             tabs,
             count: format!("{count} app{}", if count == 1 { "" } else { "s" }),
@@ -944,7 +988,7 @@ impl Work {
                 r => read::clock((end - r.length() * n / 4) as u64 * 60),
             }),
             end,
-            growing: matches!(self.verdict, Verdict::Leak { .. }).then(|| self.verdict.app().to_string()),
+            growing: self.verdict.growing().map(|(app, _)| app.to_string()),
             facts: detail.as_ref().map(shown_facts).unwrap_or_default(),
             asks,
             big,
@@ -964,6 +1008,7 @@ impl Work {
             rows,
             picture,
             colours,
+            memory,
             detail: detail.clone(),
         };
         self.detail = detail;
@@ -1399,6 +1444,10 @@ fn holds_ctrl() -> bool {
 }
 
 fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
+    #[cfg(not(feature = "released"))]
+    if fake::on() && setup.home.join("delay-processes").exists() {
+        thread::sleep(Duration::from_secs(2));
+    }
     let mut w = Work::new(setup);
     // The first reading has nothing to compare with, so the processor and the files wait for the second.
     let started = Instant::now();
@@ -1539,7 +1588,11 @@ pub struct ThisPc {
     sized: RefCell<HashMap<(String, usize), Image>>,
     /// Which of the watch page's list is chosen.
     long: std::cell::Cell<usize>,
+    windows_last: std::cell::Cell<bool>,
     seen: RefCell<bool>,
+    quick: RefCell<bool>,
+    /// What the memory on Quick was last drawn from.
+    drawn: RefCell<Option<(Picture, Vec<usize>, rocker_theme::Palette)>>,
     has_jobs: bool,
     /// What was on the right when he began to hold, or when he was asked. That's what gets ended, and nothing that has taken
     /// its place on the page.
@@ -1561,7 +1614,10 @@ impl ThisPc {
             icons: RefCell::default(),
             sized: RefCell::default(),
             long: std::cell::Cell::new(0),
+            windows_last: std::cell::Cell::new(false),
             seen: RefCell::new(seen),
+            quick: RefCell::new(false),
+            drawn: RefCell::new(None),
             has_jobs,
             meant: RefCell::default(),
         };
@@ -1598,6 +1654,13 @@ impl ThisPc {
         let _ = self.tell.send(Msg::Seen(is));
     }
 
+    /// Quick in the wide layout has the memory on it, so the same reader runs there too.
+    pub fn on_quick(&self, is: bool) {
+        if self.quick.replace(is) != is {
+            self.ask(move |w| w.on_quick = is);
+        }
+    }
+
     fn ask(&self, how: impl FnOnce(&mut Work) + Send + 'static) {
         let _ = self.tell.send(Msg::Ask(Box::new(how)));
     }
@@ -1621,6 +1684,10 @@ impl ThisPc {
             if before.is_some_and(|b| !shown.detail.as_ref().is_some_and(|d| d.same(&b))) {
                 self.let_go(&ui.global::<Pc>());
             }
+            // The page picks another app by itself, and its Close is where the last one's was.
+            if shown.lost(&self.now.borrow()) {
+                crate::decided(ui);
+            }
             *self.now.borrow_mut() = Rc::new(shown);
             self.lay_out(ui);
         }
@@ -1640,12 +1707,34 @@ impl ThisPc {
             return;
         }
         let pc = ui.global::<Pc>();
+        // While nobody looks there's no picture, so the next one is drawn even if nothing changed meanwhile.
+        if s.memory.is_none() { self.drawn.take(); }
+        if let Some(m) = &s.memory {
+            // The biggest first, as they are in the picture from the top.
+            let bands = m.picture.bands.iter().zip(&m.colours).rev().map(|(b, colour)| BandLabel {
+                name: if b.kind == Some(Kind::Shared) { "Shared" } else { b.name.as_str() }.into(),
+                now: b.now.as_str().into(),
+                colour: *colour as i32,
+                ..Default::default()
+            });
+            fill(pc.get_memory_bands(), bands.collect(), |bands| pc.set_memory_bands(bands));
+            pc.set_memory_says(m.says.as_str().into());
+            pc.set_busy_says(m.busy.as_str().into());
+            // The numbers move every second and the history once a minute, so most of the time the picture is still right.
+            let palette = now().colours;
+            let same = self.drawn.borrow().as_ref().is_some_and(|(p, c, look)| p.moments == m.picture.moments && *c == m.colours && *look == palette);
+            if !same {
+                *self.drawn.borrow_mut() = Some((m.picture.clone(), m.colours.clone(), palette));
+                pc.set_memory_version(pc.get_memory_version() + 1);
+            }
+        }
         if pc.get_page() == "jobs" {
             Self::lay_out_jobs(&pc, &s);
             return;
         }
         pc.set_sentence(s.sentence.as_str().into());
         pc.set_bad(s.bad);
+        pc.set_full(s.full);
         pc.set_network(s.network.as_str().into());
         fill(pc.get_tabs(), s.tabs.iter().map(SharedString::from).collect(), |m| pc.set_tabs(m));
         pc.set_metric(Metric::ALL.iter().position(|m| *m == s.ask.metric).unwrap_or(0) as i32);
@@ -1721,6 +1810,9 @@ impl ThisPc {
 
     fn lay_out_jobs(pc: &Pc, s: &Shown) {
         let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
+        // Capture identity before replacing counts. The first waiting row moves when a job starts.
+        let selected = pc.get_jobs_chosen();
+        let old_index = pc.get_tab_index();
         let seconds_old = s.jobs.at.and_then(|at| (now as u64).checked_sub(at));
         let display = s.jobs_status.for_display(seconds_old);
         let fresh = matches!(display, JobsStatus::Idle | JobsStatus::Ready);
@@ -1741,14 +1833,12 @@ impl ThisPc {
         if helpers.is_empty() {
             pc.set_jobs_helpers(s.jobs.small_helpers.as_ref().and_then(|h| h.text.as_deref()).map(str::trim).unwrap_or_default().into());
         }
-        // What's running, with the most reserved first, then the line, then small helpers.
+        // Earliest finish first, then jobs with no estimate, helpers, and the waiting list.
         let group = |j: &desk_control::pc::jobs::Job| if j.waits() { 1 } else if j.is_small_helper() { 2 } else { 0 };
         let mut ordered = s.jobs.ordered();
         ordered.retain(|j| with_helpers || group(j) != 2);
-        let weight = |j: &desk_control::pc::jobs::Job| (known(j.reserved_ram_gb).unwrap_or(-1.0), known(j.reserved_vram_gb).unwrap_or(0.0));
-        ordered.sort_by(|a, b| group(a).cmp(&group(b)).then(if group(a) == 0 {
-            a.paused().cmp(&b.paused()).then(weight(b).partial_cmp(&weight(a)).unwrap_or(std::cmp::Ordering::Equal))
-        } else { std::cmp::Ordering::Equal }));
+        ordered.sort_by(|a, b| (a.waits(), a.is_small_helper()).cmp(&(b.waits(), b.is_small_helper()))
+            .then_with(|| a.expected_end().unwrap_or(f64::INFINITY).total_cmp(&b.expected_end().unwrap_or(f64::INFINITY))));
         let reports_why = ordered.iter().any(|job| job.why.is_some());
         let reports_ram = ordered.iter().any(|job| known(job.reserved_ram_gb).is_some());
         let mut waiting = ordered.iter().filter(|j| j.waits());
@@ -1780,9 +1870,14 @@ impl ThisPc {
             rank.1 = Some(group);
             let owner = j.whose();
             let machine = j.machine().filter(|_| several).unwrap_or_default();
-            let source = j.title().or_else(|| j.project()).unwrap_or("Unknown");
+            let source = j.lead_title().or_else(|| j.title()).or_else(|| j.project()).unwrap_or("Unknown");
             let source = if machine.is_empty() { source.to_owned() } else { format!("{source}, on {machine}") };
-            let reason = quiet.wait_reason(j);
+            let mut reason = quiet.wait_reason(j);
+            if let Some((need, free, floor)) = j.memory_wait()
+                && j.waiting_on() == Some("more memory") && free >= 0.0 && floor > 0.0 {
+                reason = format!("It needs {} free. {} is available after new starts. That's {} for the job and {} kept free.",
+                    gb(Some(need + floor)), gb(Some(free)), gb(Some(need)), gb(Some(floor)));
+            }
             let exact = queue_words(j.wait_reason().unwrap_or_default());
             let name = labels.remove(&j.id).unwrap();
             // Older queues show the amount requested from Windows. It isn't
@@ -1791,6 +1886,16 @@ impl ThisPc {
             let shared = j.booking().and_then(|id| shares.get(id)).is_some_and(|n| *n > 1);
             let held = |full| amounts(j.reserved_cpu_threads, ram.or(j.asked_gb), j.reserved_vram_gb.or(j.asked_vram_gb), full);
             let using = |full| if running { amounts(j.cores, j.ram_gb, j.vram_gb.filter(|_| full), full) } else { String::new() };
+            // Several jobs that share what's set aside can't each say how much of it is theirs.
+            let of = match (known(j.ram_gb), ram.or(known(j.asked_gb))) {
+                (Some(used), Some(asked)) if running && !shared && used > 0.0 && asked > 0.0 => {
+                    let (now, all) = (gb(Some(used)), gb(Some(asked)).replace(".0 GB", " GB"));
+                    let now = if all.ends_with(" GB") { now.trim_end_matches(" GB") } else { &now };
+                    let cores = amounts(j.cores, None, None, false);
+                    Some((format!("{now} of {all}{}{cores}", if cores.is_empty() { "" } else { ", " }), (used / asked).min(1.0) as f32))
+                }
+                _ => None,
+            };
             let unreserved = running && ram.is_none() && (j.asked == Some(false) || known(j.asked_gb).is_none());
             let (field, cell) = match held(false) {
                 // Nothing's set aside for it. What it's using is in the next column.
@@ -1807,8 +1912,27 @@ impl ThisPc {
             let state = if j.paused() { "Paused".into() } else if running { "Running".into() }
                 else { j.position().map_or_else(|| "Waiting".into(), |n| format!("Waiting {n}")) };
             let clock = |end: f64| read::job_time(end as u64);
+            let short = if let Some((need, free, floor)) = j.memory_wait() {
+                let kind = if j.waiting_on() == Some("graphics memory") { "graphics memory" } else { "memory" };
+                format!("{} more free {kind}", gb(Some(need + floor - free)))
+            } else if let Some((earlier, _)) = j.wait_reason().and_then(|w| w.strip_prefix("line: "))
+                .and_then(|w| w.split_once(" asked first")) {
+                format!("Its turn after {earlier}")
+            } else if j.waits() {
+                j.waiting_on().map_or_else(|| reason.clone(), capital)
+            } else { String::new() };
+            // The estimate and elapsed time belong to the same sample. Don't animate between readings.
+            let at = s.jobs.at.unwrap_or(now as u64) as f64;
+            let progress = end.and_then(|end| {
+                let start = j.since().map(|t| t as f64).or_else(|| known(j.seconds).map(|age| at - age))?;
+                (end > start).then(|| ((at - start) / (end - start)).clamp(0.0, 1.0) as f32)
+            });
             JobRow {
                 id: j.selection().into(),
+                place: j.position().map_or_else(String::new, |n| n.to_string()).into(),
+                priority: j.priority().into(),
+                progress: if late.is_some() { 1.0 } else { progress.unwrap_or(-1.0) },
+                short: short.into(),
                 label: capital(&name).into(),
                 name: j.name().into(),
                 source: source.into(),
@@ -1846,6 +1970,8 @@ impl ThisPc {
                 shared,
                 using: match using(false) { text if text.is_empty() => "–".into(), text => text.into() },
                 using_words: using(true).into(),
+                share: of.as_ref().map_or(-1.0, |of| of.1),
+                of: of.map_or_else(SharedString::new, |of| of.0.into()),
                 waits_for: j.waiting_on().map_or_else(|| "Not given".into(), capital).into(),
                 group,
                 rank: rank.0,
@@ -1877,8 +2003,16 @@ impl ThisPc {
             None => (used, String::new()),
         };
         let memory = load.memory();
+        pc.set_jobs_memory_free(memory.map_or_else(SharedString::new, |(_, total)|
+            format!("{} free of {}", gb(load.ram_free_gb), gb(Some(total))).into()));
         let (first, then) = reading(held.ram_gb.zip(memory).map(|(n, (_, total))| format!("{} set aside", of(n, total))),
             memory.map_or_else(String::new, |(used, total)| format!("{:.0}% in use, and the aim is {:.0} to {:.0}%", used / total * 100.0, AIM.0, AIM.1)));
+        pc.set_jobs_ram_now(memory.map_or_else(|| first.as_str().into(), |(used, total)| format!("{:.0}% full", used / total * 100.0).into()));
+        pc.set_jobs_ram_fill(memory.map_or(-1.0, |(used, total)| (used / total) as f32));
+        pc.set_jobs_ram_more(memory.map_or_else(SharedString::new, |_| {
+            let held = held.ram_gb.map_or_else(String::new, |n| format!(", {} set aside", gb(Some(n)).replace(".0 GB", " GB")));
+            format!("aim {:.0} to {:.0}%{held}", AIM.0, AIM.1).into()
+        }));
         pc.set_jobs_memory(first.into());
         pc.set_jobs_memory_use(then.into());
         // The sum over the queue's own jobs is far less than all that's running, so the share of the whole PC decides.
@@ -1891,6 +2025,10 @@ impl ThisPc {
             Some(pct) if threads.is_none() => (format!("{pct:.0}% busy"), cores.clone().unwrap_or_default()),
             _ => reading(threads, cores.clone().unwrap_or_default()),
         };
+        pc.set_jobs_cpu_now(cores.as_deref().unwrap_or(&first).replace("in use", "busy").into());
+        let busy = load.cpu_utilization().map(|pct| pct / 100.0).or_else(|| load.busy_cores().map(|(busy, total)| busy / f64::from(total)));
+        pc.set_jobs_cpu_fill(busy.map_or(-1.0, |share| share as f32));
+        pc.set_jobs_cpu_more(held.cores.filter(|_| cores.is_some()).map_or_else(SharedString::new, |n| format!("{n:.0} set aside").into()));
         pc.set_jobs_cpu(first.into());
         pc.set_jobs_cpu_use(then.into());
         let gpu = [
@@ -1898,6 +2036,15 @@ impl ThisPc {
             load.gpu_temp_c.filter(|n| n.is_finite()).map(|n| format!("{n:.0} °C")),
         ].into_iter().flatten().collect::<Vec<_>>().join(", ");
         let (first, then) = reading(held.vram_gb.zip(load.vram_total_gb.filter(|n| *n > 0.0)).map(|(n, total)| format!("{} set aside", of(n, total))), gpu);
+        let used = load.vram().map(|(used, total)| of(used, total));
+        let reserved = held.vram_gb.filter(|n| *n > 0.0 && used.is_some()).map(|n| format!("{} set aside", gb(Some(n)).replace(".0 GB", " GB")));
+        pc.set_jobs_gpu_fill(load.vram().map_or(-1.0, |(used, total)| (used / total) as f32));
+        pc.set_jobs_gpu_now(used.as_deref().unwrap_or(&first).into());
+        let extra = if used.is_none() { then.clone() } else {
+            [load.gpu_utilization().map(|n| format!("{n:.0}% busy")), load.gpu_temp_c.filter(|n| n.is_finite()).map(|n| format!("{n:.0} °C")), reserved]
+                .into_iter().flatten().collect::<Vec<_>>().join(", ")
+        };
+        pc.set_jobs_gpu_more(extra.into());
         pc.set_jobs_gpu(first.into());
         pc.set_jobs_gpu_use(then.into());
         pc.set_jobs_cores(cores.unwrap_or_default().into());
@@ -1906,7 +2053,6 @@ impl ThisPc {
         // An old reading can't say it's still open.
         let open = quiet.until.is_none() && quiet.note.starts_with("Open ");
         pc.set_jobs_quiet(if open && !fresh { SharedString::new() } else { quiet.note.as_str().into() });
-        Self::lay_out_reservations(pc, s, now as u64, fresh);
         Self::lay_out_later(pc, s, now, fresh);
         let mut guidance = quiet.details.clone();
         guidance.extend(s.jobs.reservations_in_order().into_iter().map(|r| SharedString::from(reservation_lines(r, several).join("\n"))));
@@ -1938,6 +2084,13 @@ impl ThisPc {
                 reason.filter(|_| full.is_empty())),
             _ => "Checking what's running…".into(),
         };
+        pc.set_jobs_next(if full.starts_with("The PC is full") {
+            first.map_or_else(SharedString::new, |row| {
+                if next.is_some_and(|j| j.memory_wait().is_some()) {
+                    format!("The PC is full. {name} is first in line and needs {}.", row.short).into()
+                } else { format!("{full} {name} is first in line.").into() }
+            })
+        } else { SharedString::new() });
         pc.set_jobs_summary(summary.into());
         pc.set_jobs_full(full.into());
         pc.set_jobs_why(first.filter(|_| current && !told).map_or_else(String::new, |row| {
@@ -1960,8 +2113,11 @@ impl ThisPc {
         pc.set_jobs_note(note.into());
         pc.set_jobs_bad(matches!(s.jobs_status, JobsStatus::Unavailable | JobsStatus::Incompatible));
         pc.set_jobs_empty(matches!(s.jobs_status, JobsStatus::Ready) && rows.is_empty() && s.jobs.unknown_states == 0);
-        let selected = pc.get_jobs_chosen();
         let fit = pc.get_jobs_fit().max(1);
+        let running = counts.0 - counts.1;
+        if pc.get_jobs_tab() != 2 && !pc.get_jobs_tab_picked() && !pc.get_jobs_picked() {
+            pc.set_jobs_tab(i32::from(running == 0 && counts.1 > 0));
+        }
         let found = rows.iter().position(|j| j.id == selected);
         if matches!(s.jobs_status, JobsStatus::Loading { .. }) {
             pc.set_jobs_departed(false);
@@ -1973,35 +2129,59 @@ impl ThisPc {
             else if s.jobs.unknown_states > 0 && !rows.is_empty() { "Some jobs have an unknown status." }
             else { "" };
         pc.set_jobs_feedback(feedback.into());
-        let index = found.map_or_else(|| pc.get_jobs_index().min((counts.0 - 1).max(0)), |i| i as i32);
-        pc.set_jobs_index(index);
-        pc.set_jobs_first(index / fit * fit);
         fill(pc.get_jobs_rows(), rows, |m| pc.set_jobs_rows(m));
+        let local = if pc.get_jobs_tab() == 2 {
+            pc.get_later_index()
+        } else {
+            if let Some(index) = found {
+                pc.set_jobs_tab(i32::from(index as i32 >= running));
+            }
+            let local = found.map_or(old_index, |i| i as i32 - pc.get_jobs_offset()).clamp(0, (pc.get_tab_count() - 1).max(0));
+            pc.set_jobs_index(pc.get_jobs_offset() + local);
+            local
+        };
+        pc.set_jobs_first(local / fit * fit);
     }
 
     /// Who has the PC, or a part of it, from a queue that says so. An older one has its line above the figures instead.
-    fn lay_out_reservations(pc: &Pc, s: &Shown, now: u64, fresh: bool) {
+    fn lay_out_reservations(pc: &Pc, s: &Shown, now: u64, fresh: bool) -> Vec<(u64, LaterRow)> {
         use desk_control::pc::jobs::Sentence;
         let told = &s.jobs.reservations;
         let several = s.jobs.several_machines();
-        let mut rows: Vec<LaterRow> = s.jobs.reservations_in_order().into_iter().map(|r| LaterRow {
+        let mut rows: Vec<_> = s.jobs.reservations_in_order().into_iter().map(|r| (r.starts().unwrap_or(u64::MAX - 1), LaterRow {
+            hold: true,
+            title: r.title.as_deref().filter(|t| !t.trim().is_empty()).or_else(|| r.text()).unwrap_or_default().into(),
+            why: r.purpose().unwrap_or_default().into(),
+            chat: r.chat_title().unwrap_or_default().into(),
+            lead: r.lead_title().unwrap_or_default().into(),
+            owner: r.lead_title().or_else(|| r.chat_title()).or_else(|| r.project()).unwrap_or("Owner unknown").into(),
+            machine: r.machine.as_deref().filter(|_| several).unwrap_or_default().into(),
+            project: r.project().unwrap_or_default().into(),
             what: r.text().unwrap_or_default().into(),
             from: if r.whole_pc == Some(true) { "The whole PC".into() } else {
                 match amounts(r.cores, r.ram_gb, r.vram_gb, false) { text if text.is_empty() => "Not given".into(), text => text.into() }
             },
+            status: match r.starts() {
+                Some(at) if fresh && at > now && r.state.as_deref() == Some("set") =>
+                    format!("Reserved, starts in {}", how_long((at - now) as i64)),
+                _ => reserved_when(r, now, fresh),
+            }.into(),
             time: reserved_when(r, now, fresh).into(),
             tip: reservation_lines(r, several).join("\n").into(),
             coming: r.state.as_deref() != Some("in_use"),
-        }).collect();
+            ..Default::default()
+        })).collect();
         let (note, bad) = match told {
             Told::NotSent => ("", false),
             Told::Unreadable => ("Reservations can't be read right now.", true),
             Told::Rows { damaged, .. } if *damaged > 0 => {
-                rows.push(cant_be_read(*damaged));
+                rows.push((u64::MAX, LaterRow { hold: true, ..cant_be_read(*damaged) }));
                 ("", false)
             }
             // An old answer can't say it's open now.
             Told::Rows { .. } if rows.is_empty() => (if fresh { "Open to everyone." } else { "Nothing was reserved at the last update." }, false),
+            Told::Rows { rows, damaged: 0 } if fresh && rows.iter().all(|r|
+                r.state.as_deref() == Some("set") && r.starts().is_some_and(|at| at > now)) => ("Open to everyone.", false),
             Told::Rows { .. } => ("", false),
         };
         pc.set_holds_sent(told.sent());
@@ -2010,10 +2190,27 @@ impl ThisPc {
         // The queue's words end with "and the PC is open to everyone", so an old answer can't repeat them either.
         pc.set_holds_last(last_reservation(&s.jobs).filter(|_| fresh && !note.is_empty() && !bad)
             .map_or_else(SharedString::new, |(at, text)| format!("{at}{text}").into()));
-        if pc.get_holds_first() >= rows.len() as i32 {
-            pc.set_holds_first(0);
-        }
-        fill(pc.get_holds_rows(), rows, |m| pc.set_holds_rows(m));
+        let last = pc.get_holds_last();
+        let since = s.jobs.last_reservation.as_ref().filter(|_| !last.is_empty()).and_then(|entry| {
+            let name = entry.text()?.strip_suffix(" is done, and the PC is open to everyone")?;
+            Some(format!("since {}, when {name} was done", read::job_time(entry.ended()?)))
+        });
+        pc.set_holds_since(since.map_or(last, SharedString::from));
+        pc.set_holds_head(if fresh {
+            let first = s.jobs.reservations_in_order().into_iter().next();
+            first.map_or_else(SharedString::new, |r| {
+                // A whole-PC booking can be announced as exclusive only when the report is unambiguous.
+                if !several && r.whole_pc == Some(true) && note == "Open to everyone."
+                    && let (Some(start), Some(end)) = (r.starts(), r.ends()) && start < end
+                    && let Some(owner) = r.lead_title().or_else(|| r.chat_title()) {
+                    let owner = owner.strip_suffix(" lead").unwrap_or(owner);
+                    return format!("The PC is {owner}'s from {} to {}. Until then it's open to everyone.",
+                        read::job_time(start), read::job_time(end)).into();
+                }
+                r.text().unwrap_or_default().into()
+            })
+        } else { SharedString::new() });
+        rows
     }
 
     /// What's set to start by itself: T3 Code's scheduled messages, and from an older queue the times the PC is reserved.
@@ -2022,13 +2219,23 @@ impl ThisPc {
         let several = s.jobs.several_machines();
         let row = |time: String, what: &str, from: &str, more: &[&str]| {
             let what: SharedString = if what.is_empty() { "No name given".into() } else { capital(what).into() };
-            LaterRow { tip: [&[what.as_str(), from], more].concat().join("\n").into(), time: time.into(), what, from: from.into(), coming: false }
+            LaterRow {
+                tip: [&[what.as_str(), from], more].concat().join("\n").into(),
+                time: time.into(), title: what.clone(), what, from: from.into(), owner: from.into(),
+                amount: "Nothing".into(), ..Default::default()
+            }
         };
         let mut rows: Vec<(u64, LaterRow)> = if s.jobs.starts.sent() {
             s.jobs.starts.rows().iter().map(|r| {
                 let (text, on) = (r.text().unwrap_or_default(), r.machine.as_deref().filter(|_| several).map(|m| format!("On, {m}")));
                 let more = [Some(text), Some("Repeats").filter(|_| r.repeats == Some(true)), on.as_deref(), Some("Nothing is reserved for it")];
-                (r.starts().unwrap_or(u64::MAX - 1), row(text.into(), r.title().unwrap_or_default(), &r.from(), &more.into_iter().flatten().collect::<Vec<_>>()))
+                let start = row(text.into(), r.title().unwrap_or_default(), &r.from(), &more.into_iter().flatten().collect::<Vec<_>>());
+                (r.starts().unwrap_or(u64::MAX - 1), LaterRow {
+                    machine: r.machine.as_deref().filter(|_| several).unwrap_or_default().into(),
+                    project: r.project.as_deref().unwrap_or_default().into(),
+                    repeats: r.repeats == Some(true),
+                    ..start
+                })
             }).collect()
         } else {
             s.later.starts.iter().map(|(at, what, from)| {
@@ -2042,9 +2249,12 @@ impl ThisPc {
             let Some((start, end)) = q.upcoming(now).filter(|(start, _)| *start > now) else { continue };
             let long = how_long((end - start) as i64);
             let what = q.purpose().map_or_else(|| format!("Reserved for {long}"), |why| format!("Reserved for {long}: {}", why.trim_end_matches('.')));
-            rows.push((start as u64, row(read::coming(start as u64, now as u64), &what, q.booked_by().unwrap_or("Owner unknown"), &[])));
+            let start_row = row(read::coming(start as u64, now as u64), &what, q.booked_by().unwrap_or("Owner unknown"), &[]);
+            rows.push((start as u64, LaterRow {
+                hold: true, amount: "The whole PC".into(), lead: q.lead_title().unwrap_or_default().into(),
+                project: q.project.as_deref().unwrap_or_default().into(), ..start_row
+            }));
         }
-        rows.sort_by_key(|(at, _)| *at);
         let (note, bad) = match &s.jobs.starts {
             Told::NotSent if s.later.failed => ("Rocker can't read T3 Code's schedule right now.", true),
             Told::NotSent if rows.is_empty() && s.later.known && s.jobs.has_snapshot() => ("Nothing is set to start later.", false),
@@ -2054,10 +2264,23 @@ impl ThisPc {
         };
         pc.set_later_note(note.into());
         pc.set_later_bad(bad);
-        if pc.get_later_first() >= rows.len() as i32 {
-            pc.set_later_first(0);
-        }
-        fill(pc.get_later_rows(), rows.into_iter().map(|(_, row)| row).collect(), |m| pc.set_later_rows(m));
+        rows.extend(Self::lay_out_reservations(pc, s, now as u64, fresh));
+        rows.sort_by_key(|(at, _)| *at);
+        let selected = pc.get_later_current().id;
+        let rows: Vec<_> = rows.into_iter().map(|(at, mut row)| {
+            if row.hold && row.amount.is_empty() { row.amount = row.from.clone(); }
+            row.when = if row.hold || at >= u64::MAX - 1 {
+                row.time.clone()
+            } else {
+                read::coming(at, now as u64).into()
+            };
+            row.id = format!("{at}:{}:{}:{}:{}", row.hold, row.machine, row.owner, row.title).into();
+            row
+        }).collect();
+        let index = rows.iter().position(|r| r.id == selected)
+            .or_else(|| rows.iter().position(|r| r.hold && !r.time.is_empty())).unwrap_or(0);
+        pc.set_later_index(index as i32);
+        fill(pc.get_later_rows(), rows, |m| pc.set_later_rows(m));
     }
 
     fn lay_out_right(&self, pc: &Pc, s: &Shown) {
@@ -2164,6 +2387,8 @@ impl ThisPc {
     pub fn connect(self: &Rc<Self>, ui: &DeskWindow, save_share: impl Fn(f32) + 'static) {
         let pc = ui.global::<Pc>();
         pc.set_has_jobs(self.has_jobs);
+        pc.on_job_facts(|job, start, later| job_facts(job, start, later, false));
+        pc.on_job_extra(|job, start, later| job_facts(job, start, later, true));
         *self.out.ui.lock().expect("nothing panics holding it") = Some(ui.as_weak());
         self.take(ui);
         let scale = {
@@ -2191,6 +2416,11 @@ impl ThisPc {
             let chosen = s.picture.bands.iter().position(|b| b.app.as_deref() == Some(&s.chosen));
             pc_paint::stack(&s.picture, &s.colours, &now().colours, chosen, s.minutes, px(w), px(h), sc())
         });
+        let (px, sc) = (pixels.clone(), scale.clone());
+        on!(on_memory_picture, |t, w, h, _version| {
+            let s = t.now.borrow().clone();
+            s.memory.as_ref().map_or_else(Image::default, |m| pc_paint::stack(&m.picture, &m.colours, &now().colours, None, Range::Hour.length() as f32, px(w), px(h), sc()))
+        });
         on!(on_label_at, |t, i, room, _version| labels(&pc_paint::middles(&t.now.borrow().picture), room).get(i as usize).copied().unwrap_or(0.0));
         let (px, sc) = (pixels.clone(), scale.clone());
         on!(on_line, |t, i, w, h, _version| {
@@ -2204,6 +2434,15 @@ impl ThisPc {
         on!(on_big_line, |t, w, h, _version| {
             let s = t.now.borrow().clone();
             s.detail.as_ref().map_or_else(Image::default, |d| pc_paint::line(&d.line, if d.growing { now().colours.bad } else { now().colours.soft }, 2.0 * sc(), true, px(w), px(h)))
+        });
+        let (px, sc) = (pixels.clone(), scale.clone());
+        on!(on_own_line, |t, w, h, _version| {
+            let s = t.now.borrow().clone();
+            let band = s.picture.bands.iter().position(|b| b.app.as_deref() == Some(&s.chosen)).and_then(|i| s.colours.get(i).copied());
+            s.detail.as_ref().map_or_else(Image::default, |d| match band {
+                Some(at) => pc_paint::filled(&d.line, now().colours.graph()[at], 2.0 * sc(), 1.0, px(w), px(h)),
+                None => pc_paint::line(&d.line, if d.growing { now().colours.bad } else { now().colours.soft }, 2.0 * sc(), true, px(w), px(h)),
+            })
         });
         let px = pixels.clone();
         on!(on_app_icon, |t, program, size, _version| {
@@ -2265,6 +2504,11 @@ impl ThisPc {
             t.ask(move |w| w.go_back([Range::Minute, Range::Hour, Range::Day][n.clamp(0, 2) as usize]));
             t.ask(|w| w.ranged = true);
         });
+        on!(on_windows_last, |t, last| {
+            if t.windows_last.replace(last) != last {
+                t.ask(move |w| w.ask.windows_last = last);
+            }
+        });
         on!(on_sort_picked, |t, n| {
             t.ask(move |w| {
                 let sort = [Sort::Name, Sort::Memory, Sort::Processor, Sort::Graphics, Sort::Files][n.clamp(0, 4) as usize];
@@ -2302,24 +2546,34 @@ impl ThisPc {
             t.ask(move |w| (w.ask.app, w.ask.details) = (Some(app), true));
             t.ui(|pc| t.let_go(pc));
         });
-        on!(on_do, |t, what| t.act(&what));
+        let weak = ui.as_weak();
+        on!(on_do, |t, what| {
+            // The next app moves into the place of one that's gone, under the same finger.
+            if matches!(what.as_str(), "close" | "restart" | "end" | "stop" | "admin" | "said-admin") && let Some(ui) = weak.upgrade() { crate::decided(&ui); }
+            t.act(&what);
+        });
         on!(on_said_done, |t| {
             let seen = t.now.borrow().said_id;
             t.ask(move |w| w.dismissed(seen));
         });
         on!(on_page_picked, |t, page| {
             t.go(&page);
+            crate::panel::changed();
         });
         on!(on_jobs_step, |t, by| t.ui(|pc| {
-            let rows = pc.get_jobs_rows();
-            let Some(current) = rows.iter().position(|j| j.id == pc.get_jobs_chosen()) else { return };
-            let index = (current as i32 + by).clamp(0, rows.row_count() as i32 - 1);
-            let fit = pc.get_jobs_fit().max(1);
-            pc.set_jobs_first(index / fit * fit);
-            pc.set_jobs_index(index);
-            pc.set_jobs_departed(false);
-            pc.set_jobs_picked(true);
-            pc.set_jobs_focus(index);
+            if pc.get_tab_count() == 0 { return; }
+            let next = pc.get_tab_index() + by;
+            // Up and Down used to cross from running to waiting and back.
+            if next < 0 && pc.get_jobs_tab() == 1 && pc.get_active_count() > 0 {
+                pc.invoke_switch_list(0);
+                pc.invoke_pick_row(pc.get_active_count() - 1);
+            } else if next >= pc.get_tab_count() && pc.get_jobs_tab() == 0 && pc.get_jobs_waiting() > 0 {
+                pc.invoke_switch_list(1);
+                pc.invoke_pick_row(0);
+            } else {
+                pc.invoke_pick_row(next.clamp(0, pc.get_tab_count() - 1));
+            }
+            pc.set_jobs_focus(pc.get_tab_index());
         }));
         on!(on_jobs_helpers_picked, |t| t.again());
         on!(on_jobs_stop, |t, id| {
@@ -2460,6 +2714,44 @@ thread_local! {
     static LATER: RefCell<Option<(Setup, Receiver<Msg>)>> = const { RefCell::new(None) };
 }
 
+// Build facts only for the selection. Keeping the main fields in one repeater
+// avoids generating the same pair of text controls for every possible field.
+fn job_facts(job: JobRow, start: LaterRow, later: bool, extra: bool) -> slint::ModelRc<Fact> {
+    let mut rows = Vec::new();
+    let mut add = |name: &str, value: &str| {
+        if !name.is_empty() && !value.is_empty() {
+            rows.push(Fact { name: name.into(), value: value.into() });
+        }
+    };
+    if extra {
+        if later {
+            add("Project", &start.project);
+        } else {
+            if job.name != job.label { add("Name", &job.name); }
+            add("Since", &job.since);
+            add("Project", &job.project);
+            add("Queue", &job.priority);
+        }
+    } else if later {
+        add("Sets aside", &start.amount);
+        if start.hold { add("Chat", &start.chat); }
+        if !start.hold || (start.chat.is_empty() && start.lead.is_empty()) { add("From", &start.owner); }
+        add("Lead", &start.lead);
+        add("On", &start.machine);
+    } else {
+        add("Chat", &job.chat);
+        add("Lead", &job.lead);
+        add("On", &job.machine);
+        let mut held = job.reserved_words;
+        if job.shared { held.push_str(", for one job across these rows"); }
+        add(&job.reserved_field, &held);
+        add("Using", &job.using_words);
+        add("Usually", &job.usual);
+        if job.late || job.progress < 0.0 { add("Until", &job.until_words); }
+    }
+    slint::ModelRc::new(slint::VecModel::from(rows))
+}
+
 fn figure(c: &Cell) -> Figure {
     Figure { text: c.text.as_str().into(), faint: c.faint }
 }
@@ -2512,6 +2804,20 @@ fn shrunk(p: &app_icon::Pixels, to: usize) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "try")]
+    use slint::Model;
+
+    #[test]
+    fn an_app_that_leaves_the_list_isnt_the_same_as_picking_another() {
+        let shown = |chosen: &str, ids: &[&str]| Shown {
+            chosen_id: chosen.into(), rows: ids.iter().map(|id| Row {
+                id: id.to_string(), name: String::new(), kind: Kind::App, program: None, cells: Default::default(), bar: 0.0, line: Vec::new(), change: String::new(), growing: false }).collect(), ..Shown::default() };
+        let was = shown("b", &["a", "b"]);
+        assert!(shown("a", &["a"]).lost(&was), "it closed, and the page picked the first one");
+        assert!(!shown("a", &["a", "b"]).lost(&was), "he picked another, so his next tap counts");
+        assert!(!shown("b", &["a", "b"]).lost(&was));
+        assert!(!was.lost(&Shown::default()), "the page just opened");
+    }
 
     #[cfg(feature = "try")]
     #[test]
@@ -2534,10 +2840,10 @@ mod tests {
             row("No name given", "T3 Code"),
         ]);
         assert_eq!(pc.get_later_note(), "");
-        pc.set_later_first(2);
+        pc.set_later_index(2);
         s.later = Later { known: true, failed: true, ..Later::default() };
         ThisPc::lay_out_later(&pc, &s, 1000.0, true);
-        assert_eq!((pc.get_later_rows().row_count(), pc.get_later_first()), (1, 0), "the booking stays");
+        assert_eq!((pc.get_later_rows().row_count(), pc.get_later_index()), (1, 0), "the booking stays");
         assert!(pc.get_later_bad() && pc.get_later_note().contains("can't read"));
         s.later.failed = false;
         ThisPc::lay_out_later(&pc, &s, 9000.0, true);
@@ -2549,7 +2855,7 @@ mod tests {
 
     #[cfg(feature = "try")]
     #[test]
-    fn reservations_from_a_newer_queue_are_a_list_of_their_own() {
+    fn reservations_and_starts_share_one_list_in_time_order() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = DeskWindow::new().unwrap();
         let pc = ui.global::<Pc>();
@@ -2561,7 +2867,7 @@ mod tests {
             let later = Later { starts: vec![(now + 60, "Read here".into(), "Garden".into())], known: true, failed: true };
             ThisPc::lay_out_jobs(&pc, &Shown { jobs: Jobs::read(&data.to_string()).unwrap(), jobs_status, later, ..Shown::default() });
         };
-        let rows = |m: slint::ModelRc<LaterRow>| m.iter().map(|r| [r.what, r.from, r.time].map(|t| t.to_string())).collect::<Vec<_>>();
+        let rows = |hold: bool| pc.get_later_rows().iter().filter(|r| r.hold == hold).map(|r| [r.what, r.from, r.time].map(|t| t.to_string())).collect::<Vec<_>>();
         let row = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
         let clock = read::clock;
         show(serde_json::json!({
@@ -2574,29 +2880,36 @@ mod tests {
             "starts":[{"title":"weekly tidy","text":"Set to start Thursday at 08:00","start":now+200000,"repeats":true,"chat":null,"project":"Garden"},
                 {"title":"Greenhouse","text":"Set to start at 05:00","start":now+20000,"chat":{"title":"Garden lead"}}]
         }), JobsStatus::Ready);
-        let held = rows(pc.get_holds_rows());
-        assert_eq!(held[0], row("Reserved for Trestle's demo until 23:12", "8 cores, 6 GB, 6 GB graphics", &format!("Now, until {}", clock(now + 900))));
-        assert_eq!(held[1], row("Reserved for Index until 22:50", "1 core, 2.5 GB", "Not running, holds nobody"));
+        assert_eq!(pc.get_later_rows().iter().map(|r| r.hold).collect::<Vec<_>>(), [true, true, false, true, false, true]);
+        let held = rows(true);
+        assert_eq!(held[0], row("Reserved for Trestle's demo until 23:12", "6 GB, 8 cores, 6 GB graphics", &format!("Now, until {}", clock(now + 900))));
+        assert_eq!(held[1], row("Reserved for Index until 22:50", "2.5 GB, 1 core", "Not running, holds nobody"));
         assert_eq!((&held[2][0][..], &held[2][1][..]), ("Reserved for Atlas from 23:00 until 23:30", "The whole PC"));
         assert!(held[2][2].ends_with(&format!(" to {}", read::job_time(now + 91800))), "{}", held[2][2]);
         assert_eq!(held[3], row("1 more can't be read", "", ""));
-        assert_eq!(pc.get_holds_rows().row_data(0).unwrap().tip, "Reserved for Trestle's demo until 23:12\nWhy, The first look\nFrom, Testing\nLead, Games\nProject, trestle");
+        assert_eq!(pc.get_later_rows().row_data(0).unwrap().tip, "Reserved for Trestle's demo until 23:12\nWhy, The first look\nFrom, Testing\nLead, Games\nProject, trestle");
         assert_eq!((pc.get_holds_note(), pc.get_jobs_quiet()), ("".into(), "".into()), "the old list isn't shown as well");
         assert!(pc.get_jobs_guidance().row_data(0).unwrap().starts_with("Reserved for Trestle's demo"), "the details are in the same order");
-        assert_eq!(rows(pc.get_later_rows()), [row("Greenhouse", "Garden lead", "Set to start at 05:00"),
+        assert_eq!(rows(false), [row("Greenhouse", "Garden lead", "Set to start at 05:00"),
             row("Weekly tidy", "A new chat in Garden", "Set to start Thursday at 08:00")]);
         assert_eq!((pc.get_later_note(), pc.get_later_bad()), ("".into(), false));
-        assert!(pc.get_later_rows().row_data(1).unwrap().tip.ends_with("Repeats\nNothing is reserved for it"));
+        assert!(pc.get_later_rows().row_data(4).unwrap().tip.ends_with("Repeats\nNothing is reserved for it"));
         // The same list again, so what's under the pointer isn't made anew.
-        let was = pc.get_holds_rows();
+        let was = pc.get_later_rows();
         let last = serde_json::json!({"text":"Trestle's demo is done, and the PC is open to everyone","ended":now-60});
         show(serde_json::json!({"reservations":[],"starts":[],"last_reservation":last}), JobsStatus::Ready);
-        assert!(was == pc.get_holds_rows());
+        assert!(was == pc.get_later_rows());
         assert_eq!((pc.get_holds_note(), pc.get_holds_bad()), ("Open to everyone.".into(), false));
         assert_eq!(pc.get_holds_last(), format!("{}, Trestle's demo is done, and the PC is open to everyone", read::job_time(now - 60)));
         let details = || pc.get_jobs_guidance().iter().map(String::from).collect::<Vec<_>>().join("\n");
         assert!(details().contains("open to everyone"));
         assert_eq!(pc.get_later_note(), "Nothing is set to start.");
+        show(serde_json::json!({"reservations":[{"title":"Frame timing","text":"Reserved for Frame timing","state":"set",
+            "start":now+7200,"end":now+10800,"whole_pc":true,"lead":{"title":"Review lead"}}],
+            "starts":[],"last_reservation":last}), JobsStatus::Ready);
+        assert!(pc.get_holds_head().starts_with("The PC is Review's from "));
+        assert!(pc.get_holds_since().ends_with("when Trestle's demo was done"));
+        assert!(pc.get_later_current().status.starts_with("Reserved, starts in "));
         let whole = "Reserved for Frame timing until 23:12";
         let behind = |why: String| serde_json::json!([{"id":"line-1","state":"waiting","place":1,"name":"export","waiting_for":why}]);
         let taken = |whole_pc: bool| serde_json::json!([{"text":whole,"whole_pc":whole_pc,"cores":8,"state":"in_use","start":now-60,"end":now+900}]);
@@ -2606,10 +2919,10 @@ mod tests {
         let until = read::job_time(now + 900);
         assert_eq!(pc.get_jobs_full(), format!("The whole PC is reserved until {until}."), "never that it has room");
         show(serde_json::json!({"pc":load,"reservations":taken(true),"starts":[],"jobs":behind(whole.into())}), JobsStatus::Ready);
-        assert_eq!((pc.get_jobs_full(), pc.get_jobs_why()), (format!("The whole PC is reserved until {until}. Export is next in line.").into(), "".into()));
+        assert_eq!((pc.get_jobs_full(), pc.get_jobs_why()), (format!("The whole PC is reserved until {until}. Export is first in line.").into(), "".into()));
         let short = format!("{whole}. This doesn't fit in what's left: RAM: 3.6 GB available; this job requests 8.0 GB");
         show(serde_json::json!({"pc":load,"reservations":taken(false),"starts":[],"jobs":behind(short)}), JobsStatus::Ready);
-        assert_eq!(pc.get_jobs_full(), "The PC isn't full. Export is next, and it's waiting for a reservation to end.");
+        assert_eq!(pc.get_jobs_full(), "The PC isn't full. Export is first in line, and it's waiting for a reservation to end.");
         assert_eq!(pc.get_jobs_why(), "Export needs 8.0 GB of memory and only 3.6 GB is free.");
         assert!(pc.get_jobs_rows().row_data(0).unwrap().reason.starts_with(whole), "the details have all of it");
         show(serde_json::json!({"reservations":[],"starts":[],"last_reservation":last}), JobsStatus::Unavailable);
@@ -2619,7 +2932,7 @@ mod tests {
             show(serde_json::json!({"reservations":bad,"starts":bad}), JobsStatus::Ready);
             assert_eq!((pc.get_holds_note(), pc.get_holds_bad()), ("Reservations can't be read right now.".into(), true));
             assert_eq!((pc.get_later_note(), pc.get_later_bad()), ("T3 Code's schedules can't be read right now.".into(), true));
-            assert_eq!((pc.get_holds_rows().row_count(), pc.get_later_rows().row_count()), (0, 0));
+            assert_eq!(pc.get_later_rows().row_count(), 0);
         }
         show(serde_json::json!({}), JobsStatus::Ready);
         assert!(!pc.get_holds_sent() && pc.get_jobs_quiet().starts_with("Reserved for old words until "), "an older queue is as it was");
@@ -2706,6 +3019,17 @@ mod tests {
         assert_eq!(quiet_time(&jobs, 300.9).note, "Open to everyone.");
         let unknown = quiet_time(&Jobs::read(r#"{"version":1,"jobs":[],"quiet":null}"#).unwrap(), 99.0);
         assert!(unknown.details.is_empty() && unknown.note.is_empty());
+    }
+
+    #[test]
+    fn jobs_dates_say_today_then_the_weekday_then_the_date() {
+        let now = 1_800_000_000;
+        let same = (now..now + 86400).step_by(3600).find(|at| read::clock(*at).starts_with("09:")).unwrap();
+        assert_eq!(read::coming(same + 60, same), format!("Today, {}", read::clock(same + 60)));
+        let next = read::coming(same + 172800, same);
+        assert!(next.split_once(", ").unwrap().0.chars().all(char::is_alphabetic), "{next}");
+        let later = read::coming(same + 864000, same);
+        assert!(later.split_once(", ").unwrap().0.chars().any(|c| c.is_ascii_digit()), "{later}");
     }
 
     #[test]
@@ -2813,6 +3137,7 @@ mod tests {
         assert_ne!(rows.row_data(38).unwrap().label, rows.row_data(39).unwrap().label);
         assert_eq!(rows.row_data(39).unwrap().usual, "1 min");
         assert_eq!(pc.get_jobs_summary(), "1 job is running and 39 are waiting for more memory.");
+        pc.invoke_switch_list(1);
         pc.set_jobs_index(39);
         ThisPc::lay_out_jobs(&pc, &s);
         assert_eq!(pc.get_jobs_first(), 36);
@@ -2934,8 +3259,8 @@ mod tests {
         assert_eq!(running.lead, "Review");
         assert!(running.usual.is_empty());
         assert_eq!(running.until, "Not known");
-        assert_eq!(running.using, "2.5 cores, 4.1 GB");
-        assert_eq!(running.using_words, "2.5 cores, 4.1 GB of memory, 0.5 GB of graphics memory");
+        assert_eq!(running.using, "4.1 GB, 2.5 cores");
+        assert_eq!(running.using_words, "4.1 GB of memory, 2.5 cores, 0.5 GB of graphics memory");
         let waiting = pc.get_jobs_rows().row_data(1).unwrap();
         assert_eq!(waiting.why, "No reason given");
         assert!(waiting.lead.is_empty());
@@ -2947,6 +3272,7 @@ mod tests {
         assert_eq!(waiting.exact_reason, "RAM: 5.0 GB available; this job requests 8.0 GB");
         assert_eq!((waiting.reserved.as_str(), waiting.reserved_field.as_str()), ("8 GB", "Wants"));
         assert_eq!(waiting.waits_for, "More memory");
+        pc.invoke_switch_list(1);
         pc.set_jobs_index(1);
         shown.jobs_status = JobsStatus::Loading { was_ready: true };
         shown.jobs.at = Some(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 15);
@@ -3104,18 +3430,18 @@ mod tests {
         let mut next = Some(Next { name: "Archive export", why: Some("more memory"), short: None });
         assert_eq!(how_full(&load(3.2, 40.0), 2, next), "The PC is full, with 90% of its memory in use.");
         assert_eq!(how_full(&load(12.0, 96.0), 2, next), "The PC is full, with its processor 96% busy.");
-        assert_eq!(how_full(&load(12.0, 40.0), 2, next), "The PC isn't full. Archive export is next, and it's waiting for more memory.");
+        assert_eq!(how_full(&load(12.0, 40.0), 2, next), "The PC isn't full. Archive export is first in line, and it's waiting for more memory.");
         next.as_mut().unwrap().short = Some((8.4, 8.39));
-        assert_eq!(how_full(&load(12.0, 40.0), 2, next), "The PC isn't full. Archive export is next, but it needs 8.4 GB and 8.3 GB is free for jobs.");
+        assert_eq!(how_full(&load(12.0, 40.0), 2, next), "The PC isn't full. Archive export is first in line, but it needs 8.4 GB and 8.3 GB is free for jobs.");
         next = Some(Next { name: "Scene", why: Some("graphics memory"), short: Some((8.0, 7.89)) });
-        assert_eq!(how_full(&load(12.0, 40.0), 1, next), "The PC isn't full. Scene is next, but it needs 8.0 GB of graphics memory and 7.8 GB is free for jobs.");
+        assert_eq!(how_full(&load(12.0, 40.0), 1, next), "The PC isn't full. Scene is first in line, but it needs 8.0 GB of graphics memory and 7.8 GB is free for jobs.");
         assert_eq!(how_full(&load(12.0, 40.0), 0, None), "The PC has room, and nothing is waiting.");
         assert_eq!(how_full(&Load::default(), 2, next), "", "it never guesses");
     }
 
     #[cfg(feature = "try")]
     #[test]
-    fn jobs_acceptance_puts_the_most_reserved_first_and_says_until_when() {
+    fn jobs_acceptance_puts_the_earliest_finish_first_and_says_until_when() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = DeskWindow::new().unwrap();
         let pc = ui.global::<Pc>();
@@ -3133,7 +3459,7 @@ mod tests {
         ThisPc::lay_out_jobs(&pc, &s);
         let rows = || pc.get_jobs_rows().iter().map(|r| (r.label.to_string(), r.reserved.to_string(), r.group, r.rank)).collect::<Vec<_>>();
         let row = |a: &str, b: &str, group, rank| (a.to_string(), b.to_string(), group, rank);
-        let mut all = vec![row("Big one", "8.4 GB, 8 GB graphics", 0, 0), row("Small one", "4 cores, 2 GB", 0, 0),
+        let mut all = vec![row("Big one", "8.4 GB, 8 GB graphics", 0, 0), row("Small one", "2 GB, 4 cores", 0, 0),
             row("Busy script", "–", 0, 0), row("Later one", "6 GB", 1, 1)];
         assert_eq!(rows(), all);
         assert_eq!((pc.get_jobs_groups(), pc.get_jobs_running(), pc.get_jobs_waiting()), (2, 3, 1));
@@ -3145,7 +3471,8 @@ mod tests {
         assert_eq!(pc.get_jobs_gpu(), "8 of 12 GB set aside");
         pc.set_jobs_helpers_shown(true);
         ThisPc::lay_out_jobs(&pc, &s);
-        all.push(row("Helper", "–", 2, 2));
+        all.insert(3, row("Helper", "–", 2, 1));
+        all[4].3 = 2;
         assert_eq!(rows(), all);
         assert_eq!(pc.get_jobs_running(), 3, "a helper isn't counted as a job");
         assert!(pc.get_jobs_helpers_open());
@@ -3185,14 +3512,19 @@ mod tests {
         });
     }
 
+    thread_local! {
+        /// How much of sent.log was there before this test.
+        static SENT_BEFORE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// The page's worker on stand-ins, one test at a time because they share what goes wrong.
     fn on_stand_ins(test: impl FnOnce(&mut Work, &Receiver<Msg>, &std::path::Path)) {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let folder = crate::stand_ins();
-        for file in ["refuse.txt", "sent.log"] {
-            let _ = std::fs::remove_file(folder.join(file));
-        }
+        let _ = std::fs::remove_file(folder.join("refuse.txt"));
+        // The other tests write in the same log and count its lines, so it stays, and this one reads from here on.
+        SENT_BEFORE.set(std::fs::metadata(folder.join("sent.log")).map_or(0, |m| m.len() as usize));
         let (tell, heard) = channel();
         let mut w = Work::new(Setup { home: folder.clone(), watch_file: None, jobs_command: Vec::new(), tell });
         w.look();
@@ -3217,7 +3549,9 @@ mod tests {
     }
 
     fn sent(folder: &std::path::Path) -> String {
-        std::fs::read_to_string(folder.join("sent.log")).unwrap_or_default()
+        let all = std::fs::read(folder.join("sent.log")).unwrap_or_default();
+        let new = String::from_utf8_lossy(all.get(SENT_BEFORE.get()..).unwrap_or_default());
+        new.lines().filter(|line| line.starts_with("pc ") || line.contains(END)).map(|line| format!("{line}\n")).collect()
     }
 
     #[test]

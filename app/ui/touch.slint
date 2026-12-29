@@ -1,0 +1,422 @@
+// The big parts, for a finger. wide.slint is made of them. Every size is in plain pixels: a finger is as big on every screen, and
+// the wide layout only shows where there's room for them.
+//
+// Every control answers on the way down, and does what it does when the finger lifts, so one that slides off does nothing. A
+// slider goes by how far the finger moves and never jumps to where it landed.
+
+import { T, I, Icon, Tip, Wide, Press, Swipe, Wheel } from "parts.slint";
+
+export component W inherits Text {
+    color: T.ink;
+    font-size: 24px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component WSoft inherits W { color: T.soft; }
+export component WBold inherits W { font-weight: 600; }
+export component WHead inherits WBold { font-size: 27px; }
+
+// What a page says at its top. One that's too long for a line gets two smaller ones.
+export component Headline inherits Rectangle {
+    in property <string> text;
+    in property <color> colour: T.ink;
+    property <bool> fits: full.preferred-width <= root.width;
+    full := WBold { visible: false; font-size: 32px; text: root.text; accessible-role: none; }
+    WBold {
+        width: 100%;
+        height: 100%;
+        font-size: root.fits ? 32px : 25px;
+        wrap: root.fits ? no-wrap : word-wrap;
+        text: root.text;
+        color: root.colour;
+        accessible-role: none;
+    }
+}
+
+// Anything a finger presses. It's brighter while it's down.
+export component Tap inherits Press {
+    in property <color> fill: T.ctl;
+    in property <color> lit: T.ctl-hover;
+    corner: 14px;
+    background: root.on ? T.ink : root.down ? root.lit : root.fill;
+    // It answers a finger at once, and goes back slowly.
+    animate background { duration: Wide.moves && !root.down ? 180ms : 0ms; easing: ease-out; }
+    opacity: root.enabled ? 1 : 0.4;
+}
+
+export component BigBtn inherits Tap {
+    in property <string> text;
+    in property <string> icon;
+    // After the words, such as the arrow of something that opens.
+    in property <string> after;
+    in property <bool> go;
+    in property <length> letters: 23px;
+    property <color> fore: root.go ? T.on-hot : root.on ? T.on-ink : T.ink;
+    // In one that's wider than its words, they're in the middle.
+    property <length> needs: 48px + words.preferred-width + (root.icon == "" ? 0px : 38px) + (root.after == "" ? 0px : 36px);
+    property <length> spare: root.after != "" ? 0px : max(0px, (root.width - root.needs) / 2);
+    label: root.text;
+    height: 64px;
+    width: root.text == "" ? self.height : root.needs;
+    background: root.go ? (root.down ? T.hot-hover : T.hot) : root.on ? T.ink : root.down ? root.lit : root.fill;
+    if root.icon != "": Icon {
+        x: root.text == "" ? (parent.width - self.width) / 2 : 24px + root.spare;
+        size: root.text == "" ? 30px : 26px;
+        shape: root.icon;
+        colour: root.fore;
+    }
+    words := WBold {
+        x: (root.icon == "" ? 24px : 62px) + root.spare;
+        width: min(self.preferred-width, parent.width - self.x - 12px);
+        text: root.text;
+        font-size: root.letters;
+        color: root.fore;
+    }
+    if root.after != "": Icon { x: parent.width - self.width - 24px; size: 24px; shape: root.after; colour: root.fore; }
+}
+
+// What's off: a gray one step up from a control, and what's drawn on it.
+export global Off {
+    out property <color> back: T.ctl.mix(T.ink, 0.86);
+    out property <color> lit: T.ctl.mix(T.ink, 0.76);
+    out property <color> fore: T.ink.mix(T.ctl, 0.8);
+}
+
+// The switch on every wide page. It's drawn 84 by 46, and a finger gets it from 64 high.
+export component BigSwitch inherits Press {
+    accessible-role: switch;
+    accessible-checkable: true;
+    width: 84px;
+    height: 64px;
+    corner: 23px;
+    opacity: root.enabled ? 1 : 0.4;
+    Rectangle {
+        width: 84px;
+        height: 46px;
+        border-radius: 23px;
+        background: root.on ? (root.down ? T.hot-hover : T.hot) : root.down ? Off.lit : Off.back;
+        Rectangle {
+            x: root.on ? 42px : 4px;
+            width: 38px;
+            height: 38px;
+            border-radius: 19px;
+            background: root.on ? #FFFFFF : Off.fore;
+        }
+    }
+}
+
+// One choice out of a few, with words or icons.
+export component BigSeg inherits Rectangle {
+    in property <[string]> options;
+    in property <[string]> icons;
+    in property <[bool]> available;
+    in property <int> chosen: -1;
+    callback picked(int);
+    height: 64px;
+    width: row.preferred-width;
+    border-radius: 14px;
+    background: T.ctl;
+    row := HorizontalLayout {
+        for o[i] in root.options: Tap {
+            min-width: max(64px, words.preferred-width + 44px);
+            label: o;
+            enabled: root.available.length == 0 || root.available[i];
+            on: root.chosen == i;
+            fill: transparent;
+            background: transparent;
+            clicked => { root.picked(i); }
+            // The target is as tall as the whole thing, and only what's drawn is smaller.
+            Rectangle { x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; border-radius: 10px; background: parent.on ? T.ink : parent.down ? T.ctl-hover : transparent; }
+            words := W { visible: root.icons.length == 0; width: 100%; horizontal-alignment: center; text: o; color: parent.on ? T.on-ink : T.soft; font-weight: parent.on ? 600 : 400; }
+            if root.icons.length > 0: Icon { size: 28px; shape: root.icons[i]; colour: parent.on ? T.on-ink : T.ink; }
+        }
+    }
+}
+
+// What every slider here goes by. It draws nothing.
+export component Drag inherits Rectangle {
+    in property <float> value; // 0 to 1. Never assigned here.
+    in property <string> label;
+    in property <string> value-text;
+    in property <bool> upright;
+    in property <bool> enabled: true;
+    // Across it, a finger turns the page of whatever it's in.
+    in property <bool> turns;
+    // What it changes, for when it goes away while it's held. See Wide.what.
+    in property <string> what;
+    // Which one it is. When that changes under the finger, the hold is over, and nothing more is sent.
+    in property <string> about;
+    changed about => {
+        if (touch.live) {
+            touch.live = false;
+            touch.began = false;
+            Wide.holding = false;
+        }
+    }
+    property <length> run: root.upright ? root.height : root.width;
+    out property <bool> live: touch.live;
+    // Where it is: under the finger while it's held, and otherwise what's really on.
+    out property <float> shown: touch.live && touch.began ? touch.at : root.value;
+    callback held();
+    callback moved(float);
+    callback let-go();
+    // Touched and not moved, and where.
+    callback tapped(length, length);
+    callback turned(int);
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.nudge(0.01); }
+    accessible-action-decrement => { root.nudge(-0.01); }
+    function nudge(by: float) {
+        if (root.enabled) {
+            root.held();
+            root.moved(clamp(root.value + by, 0, 1));
+            root.let-go();
+        }
+    }
+    property <Swipe> swipe;
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { root.nudge(-0.01); return accept; }
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) { root.nudge(0.01); return accept; }
+            reject
+        }
+    }
+    Timer { interval: 200ms; running: touch.live; triggered => { Wide.beat += 1; } }
+    touch := TouchArea {
+        enabled: root.enabled;
+        property <bool> live;
+        property <bool> began;
+        property <bool> across;
+        property <length> start;
+        property <float> from;
+        property <float> at;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                Tip.clicks += 1;
+                Wide.what = root.what;
+                Wide.holding = true;
+                self.from = root.value;
+                self.at = root.value;
+                self.began = false;
+                self.across = false;
+                self.live = true;
+            } else if (self.live && (e.kind == PointerEventKind.cancel || (e.kind == PointerEventKind.up && e.button == PointerEventButton.left))) {
+                Wide.holding = false;
+                self.live = false;
+                if (self.began) { root.let-go(); }
+                else if (e.kind == PointerEventKind.up && self.across) { root.turned(self.mouse-x < self.pressed-x ? 1 : -1); }
+                else if (e.kind == PointerEventKind.up) { root.tapped(self.pressed-x, self.pressed-y); }
+                self.began = false;
+            }
+        }
+        moved => {
+            if (!self.live || self.across) { return; }
+            if (!self.began) {
+                if (root.turns && abs((self.mouse-x - self.pressed-x) / 1px) > 24 && abs((self.mouse-x - self.pressed-x) / 1px) > abs((self.mouse-y - self.pressed-y) / 1px)) {
+                    self.across = true;
+                    return;
+                }
+                // A finger that only taps still moves a little.
+                if (abs((root.upright ? self.mouse-y - self.pressed-y : self.mouse-x - self.pressed-x) / 1px) < 5) { return; }
+                // It starts from here, so those first pixels aren't a jump.
+                self.start = root.upright ? self.mouse-y : self.mouse-x;
+                self.began = true;
+                root.held();
+            }
+            self.at = clamp(self.from + (root.upright ? self.start - self.mouse-y : self.mouse-x - self.start) / root.run, 0, 1);
+            root.moved(self.at);
+        }
+        scroll-event(e) => {
+            if (e.delta-y == 0) { return reject; }
+            root.swipe = Wheel.turn(root.swipe, e.delta-y, 1, animation-tick());
+            if (root.swipe.steps != 0) { root.nudge(root.swipe.steps * 0.02); }
+            accept
+        }
+    }
+    @children
+    if focus.has-focus: Rectangle {
+        x: -5px;
+        y: -5px;
+        width: parent.width + 10px;
+        height: parent.height + 10px;
+        border-radius: 24px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+}
+
+// Words on something that's partly filled. They're there twice, light on the empty part and dark on the fill, so they can be read
+// at every level.
+component SlideWords inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <color> colour;
+    in property <length> ends;
+    // It's saying something, which is longer than a name, so it has two lines.
+    in property <bool> telling;
+    if root.icon != "": Icon { x: 20px; size: 30px; shape: root.icon; colour: root.colour; }
+    WBold { x: root.icon == "" ? 22px : 62px; width: root.ends - self.x - 12px; text: root.text; color: root.colour; font-size: root.telling ? 18px : 24px; wrap: root.telling ? word-wrap : no-wrap; }
+}
+
+// A slider across, with its name and its number in it.
+export component Slide inherits Drag {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> telling;
+    in property <string> says: round(root.shown * 100);
+    in property <length> corner: 18px;
+    height: 64px;
+    label: root.text;
+    value-text: root.says;
+    property <length> filled: root.shown * root.width;
+    // The software renderer can't cut to a round corner, so a fill that's shorter than the corners is pulled in to stay inside.
+    property <length> pull: self.filled >= 2 * root.corner ? 0px : root.corner - sqrt(max(0, pow(root.corner / 1px, 2) - pow((root.corner - self.filled / 2) / 1px, 2))) * 1px;
+    Rectangle { border-radius: root.corner; background: root.live ? T.ctl-hover : T.ctl; }
+    if root.filled > 0px: Rectangle {
+        x: 0px;
+        y: root.pull;
+        width: root.filled;
+        height: parent.height - 2 * root.pull;
+        border-radius: min(root.corner, self.width / 2);
+        background: T.ink;
+    }
+    SlideWords { width: 100%; height: 100%; icon: root.icon; text: root.text; telling: root.telling; colour: T.ink; ends: number.x; }
+    Rectangle {
+        x: 0px;
+        width: root.filled;
+        clip: true;
+        SlideWords { x: 0px; width: root.width; height: 100%; icon: root.icon; text: root.text; telling: root.telling; colour: T.on-ink; ends: number.x; }
+    }
+    // The number is never half on the edge: once the fill reaches it, it's inside the fill, and dark.
+    number := W {
+        property <length> place: root.width - self.width - 22px;
+        property <bool> reached: root.filled > self.place - 8px;
+        x: self.reached ? min(self.place, root.filled - self.width - 8px) : self.place;
+        width: self.preferred-width;
+        text: root.says;
+        color: self.reached ? T.on-ink : T.ink;
+        font-size: root.live ? 32px : 24px;
+    }
+}
+
+// A slider up and down, with its number over it. The number grows while it's held, because the finger is under it. A touch on
+// the picture at the bottom mutes it.
+export component Fader inherits Rectangle {
+    in property <string> name;
+    in property <float> value;
+    // Instead of the number, such as "Muted".
+    in property <string> note;
+    in property <bool> dim;
+    in property <bool> enabled: true;
+    in property <string> shape;
+    in property <bool> has-picture;
+    in property <image> picture;
+    in property <bool> turns;
+    in property <string> about;
+    in property <bool> muted;
+    callback held();
+    callback moved(float);
+    callback let-go();
+    callback mute();
+    callback turned(int);
+    width: 112px;
+    W {
+        y: 0px;
+        width: 100%;
+        height: 45px;
+        horizontal-alignment: center;
+        text: root.note != "" && !track.live ? root.note : round(track.shown * 100);
+        // The longer ones are smaller, and the longest take two lines, so none is cut off.
+        wrap: root.note != "" && !track.live ? word-wrap : no-wrap;
+        font-size: track.live ? 46px : root.note == "" ? 36px : root.note.character-count > 7 ? 20px : 24px;
+        font-weight: 600;
+        color: root.enabled ? T.ink : T.soft;
+    }
+    track := Drag {
+        x: 4px;
+        y: 59px;
+        width: 104px;
+        height: parent.height - self.y;
+        upright: true;
+        enabled: root.enabled;
+        turns: root.turns;
+        what: "sound";
+        about: root.about;
+        value: root.value;
+        label: root.name + " volume";
+        value-text: (root.note != "" ? root.note + ", " : "") + round(root.value * 100);
+        held => { root.held(); }
+        moved(v) => { root.moved(v); }
+        let-go => { root.let-go(); }
+        turned(by) => { root.turned(by); }
+        tapped(x, y) => { if (y > self.height - 100px) { root.mute(); } }
+        property <length> filled: self.shown * self.height;
+        property <length> pull: self.filled >= 56px ? 0px : 28px - sqrt(max(0, 784 - pow(28 - self.filled / 2px, 2))) * 1px;
+        Rectangle { border-radius: 28px; background: track.live ? T.ctl-hover : T.ctl; }
+        if root.shape != "" && !root.has-picture: Icon { y: parent.height - self.height - 20px; size: 50px; shape: root.shape; colour: T.ink; }
+        if track.filled > 0px: Rectangle {
+            x: track.pull;
+            y: parent.height - self.height;
+            width: parent.width - 2 * track.pull;
+            height: track.filled;
+            border-radius: min(28px, self.height / 2);
+            background: root.dim ? T.faint : T.ink;
+        }
+        if root.shape != "" && !root.has-picture: Rectangle {
+            y: parent.height - self.height;
+            height: track.filled;
+            clip: true;
+            Icon { y: parent.height - self.height - 20px; size: 50px; shape: root.shape; colour: T.on-ink; }
+        }
+        if root.has-picture: Image { y: parent.height - self.height - 20px; width: 56px; height: 56px; source: root.picture; opacity: root.note != "" ? 0.5 : 1; }
+    }
+    // The same mute for the keyboard and a screen reader. It takes no touches, or a finger that starts on it couldn't slide.
+    Rectangle {
+        y: parent.height - self.height;
+        width: 104px;
+        height: 96px;
+        border-radius: 28px;
+        border-width: silence.has-focus ? 3px : 0px;
+        border-color: T.hot-text;
+        accessible-role: button;
+        accessible-label: (root.muted ? "Unmute " : "Mute ") + root.name;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if (root.enabled) { root.mute(); } }
+        silence := FocusScope {
+            enabled: root.enabled;
+            focus-on-click: false;
+            key-pressed(e) => {
+                if (e.text == Key.Return || e.text == " ") {
+                    if (!e.repeat) { root.mute(); }
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+}
+
+// Something that opens over a part of the page, with its name on top and a big way out. Escape closes it too.
+export component Sheet inherits Rectangle {
+    in property <string> title;
+    callback closed();
+    background: T.panel;
+    init => { keys.focus(); }
+    // A touch on it isn't a touch on what's under it.
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.closed(); return accept; }
+            reject
+        }
+    }
+    WHead { x: 34px; y: 26px; width: parent.width - 150px; height: 56px; text: root.title; }
+    BigBtn { x: parent.width - self.width - 34px; y: 22px; icon: I.close; label: "Close"; clicked => { root.closed(); } }
+    @children
+}

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::hid::{self, HidInfo, ReportPort};
+use crate::session::still_wanted;
 
 /// Tags our requests so the answers can be told apart from another program's.
 const SOFTWARE_ID: u8 = 0x0B;
@@ -68,8 +69,10 @@ impl Mouse {
     /// One retry on a timeout. On a busy PC a write to this mouse took over a second once (25 Dec 2026).
     /// Not for memory writes: sending the same chunk twice would shift everything after it.
     fn call(&self, index: u8, function: u8, params: &[u8]) -> Result<Vec<u8>> {
+        still_wanted()?;
         match self.call_once(index, function, params) {
             Err(Error::Timeout(_)) => {
+                still_wanted()?;
                 let answer = self.call_once(index, function, params);
                 // A late answer to the first try would look like the answer to the next question.
                 while self.port.read(50)?.is_some() {}

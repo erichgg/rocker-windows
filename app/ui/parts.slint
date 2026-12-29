@@ -92,6 +92,41 @@ export global I {
     out property <string> up: "M5 12l7 -7 7 7M12 19V5";
 }
 
+// Which of the two layouts shows: this window's own, or the wide one for a touch screen, in wide.slint. The shape decides and
+// never the screen's name, so it works on any screen like that, and nowhere else.
+//
+// The rule is here and only here. At least three times as wide as it's tall, so no ordinary window or ultrawide screen has it.
+// No taller than 900, because past that there's room for the ordinary layout with big letters. The two least sizes are what the
+// wide layout needs for every target to be big enough for a finger, and every word to fit.
+export global Wide {
+    pure public function fits(wide: length, tall: length) -> bool {
+        return tall >= 672px && tall <= 900px && wide >= 2400px && wide >= 3 * tall;
+    }
+    in-out property <bool> on;
+    // It never changes in the middle of something: while an edge of the window is being dragged, a slider or a button is held,
+    // or a box is being typed in. It changes when that's over.
+    in-out property <bool> sizing; // src/frame.rs says so
+    in-out property <bool> holding;
+    in-out property <bool> typing;
+    in-out property <bool> open; // a color picker or a sheet that only one of the layouts has
+    out property <bool> busy: self.sizing || self.holding || self.typing || self.open;
+    // What's held can go away under the finger, such as an app that closes, and then nothing says it was let go. So it says it's
+    // still there, and window.slint ends the hold when it stops.
+    in-out property <int> beat;
+    // Windows' "Animation effects". With them off nothing here moves. src/frame.rs says so.
+    in-out property <bool> moves;
+    // What the hold was changing: "sound", "screen", or "brightness". Empty for an ordinary control.
+    in-out property <string> what;
+}
+
+// Taps, by when they were made. search/src/stage.rs has the rule.
+export global Taps {
+    // A question to confirm something just took a button's place. Whatever deletes or ends something says so itself.
+    callback decided();
+    // He let go of a button that's held before these seconds were up, and that hasn't got here yet.
+    callback let-go-early(int) -> bool;
+}
+
 // What a control is for, shown beside it after a moment. The window draws it, over everything else.
 export global Tip {
     in-out property <string> text;
@@ -106,9 +141,47 @@ export global Tip {
     in-out property <int> blanks;
 }
 
+// How far a wheel or a trackpad has moved something, in whole steps. Every list, and the volume slider, goes by this one rule.
+// `left` is movement that hasn't made a whole step yet. `steps` is what the last one made, and more than 0 is up.
+export struct Swipe { left: length, when: duration, steps: int }
+
+export global Wheel {
+    // Windows sends 120 for one notch, and Slint makes that 60px at any scaling. A trackpad sends the same in many small parts,
+    // so they're added up, in Windows' own whole units. What's left over goes when he stops for a moment or turns round.
+    // `notch` is how many steps one notch of a mouse wheel makes.
+    pure public function turn(was: Swipe, moved: length, notch: int, now: duration) -> Swipe {
+        if (moved == 0px) { return { left: was.left, when: was.when, steps: 0 }; }
+        let same = now - was.when < 400ms && (moved > 0px) == (was.left > 0px);
+        let far = round(moved / 0.5px) * 0.5px + (same ? was.left : 0px);
+        let step = 60px / notch;
+        let steps = far > 0px ? floor(far / step) : ceil(far / step);
+        return { left: far - steps * step, when: now, steps: steps };
+    }
+}
+
+// Behind a list. It says how many lines the wheel moved it, and more than 0 is down the list. A list never reads the wheel itself.
+export component Rolls inherits TouchArea {
+    in property <int> notch: 3;
+    callback rolled(int);
+    // Something else can take the movement first, such as the page the list is on. Then it says true, and none of it is the list's.
+    callback taken(length) -> bool;
+    private property <Swipe> swipe;
+    // What's left over from before it was switched off is old by the time it's on again.
+    changed enabled => { root.swipe = { left: 0px, when: 0ms, steps: 0 }; }
+    scroll-event(e) => {
+        if (e.delta-y != 0px && root.taken(e.delta-y)) {
+            root.swipe = { left: 0px, when: animation-tick(), steps: 0 };
+            return accept;
+        }
+        root.swipe = Wheel.turn(root.swipe, e.delta-y, root.notch, animation-tick());
+        if (root.swipe.steps != 0) { root.rolled(-root.swipe.steps); }
+        accept
+    }
+}
+
 // Behind a list, so the wheel works between its lines. A press there has nothing under it, so it does what it does on any
 // other empty spot: it moves the window, and shuts Settings. It used to do nothing at all.
-export component Blank inherits TouchArea {
+export component Blank inherits Rolls {
     pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Tip.blanks += 1; } }
 }
 
@@ -182,7 +255,11 @@ export component Press inherits Rectangle {
     // What it acts on. A press that began on something else does nothing.
     in property <string> about;
     out property <bool> hover: touch.has-hover && root.enabled;
+    // A finger or a button is on it now.
+    out property <bool> down: touch.pressed && root.enabled;
     out property <bool> focused: focus.has-focus;
+    // The key that pressed it last. Empty after a click, also when the keyboard is on it.
+    out property <string> key;
     callback clicked;
     callback tab-arrow(int) -> bool;
     // It's in a list that goes down, so Up and Down move along it too.
@@ -194,9 +271,10 @@ export component Press inherits Rectangle {
     accessible-checkable: root.on;
     accessible-checked: root.on;
     accessible-enabled: root.enabled;
-    accessible-action-default => { root.press(); }
-    function press() {
+    accessible-action-default => { root.press(""); }
+    function press(key: string) {
         if (root.enabled) {
+            root.key = key;
             Tip.text = "";
             root.clicked();
         }
@@ -205,7 +283,8 @@ export component Press inherits Rectangle {
         enabled: root.enabled;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
-                root.press();
+                // Holding the key is one press, or it would answer the question it had just asked.
+                if (root.about == "" || !e.repeat) { root.press(e.text); }
                 return accept;
             }
             if ((e.text == Key.LeftArrow || e.text == Key.RightArrow || (root.upright && (e.text == Key.UpArrow || e.text == Key.DownArrow)))
@@ -218,11 +297,11 @@ export component Press inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         property <string> had;
-        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.had = root.about; } }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { self.had = root.about; } }
         clicked => {
             if (self.had == root.about) {
                 Tip.clicks += 1;
-                root.press();
+                root.press("");
             }
         }
     }
@@ -353,7 +432,7 @@ export component Slider inherits Rectangle {
     in property <float> key-step: 0.01;
     // Off where turning the wheel should scroll the page.
     in property <bool> wheel;
-    private property <{left: length, when: duration}> scroll;
+    private property <Swipe> swipe;
     in property <color> colour: T.ink;
     // What it lies on, which shows as the ring in the handle.
     in property <color> behind: T.panel;
@@ -423,27 +502,23 @@ export component Slider inherits Rectangle {
         border-width: 2px;
         border-color: T.ink;
     }
-    TouchArea {
+    Timer { interval: 200ms; running: pull.pressed; triggered => { Wide.beat += 1; } }
+    pull := TouchArea {
         mouse-cursor: pointer;
         function pick() {
             root.moved(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
         }
         pointer-event(e) => {
-            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; root.held(); self.pick(); }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; Wide.what = ""; Wide.holding = true; root.held(); self.pick(); }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { Wide.holding = false; }
             if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) { root.let-go(); }
         }
         moved => { self.pick(); }
         scroll-event(e) => {
             if (!root.wheel || e.delta-y == 0) { return reject; }
-            // Windows sends 120 units per notch, which Slint turns into 60px.
-            // Recover whole units before adding them. Volume rounds away tiny changes.
-            let now = animation-tick();
-            let same = (now - root.scroll.when < 400ms) && ((e.delta-y > 0) == (root.scroll.left > 0));
-            let delta = round(e.delta-y / 0.5px) * 0.5px;
-            let distance = delta + (same ? root.scroll.left : 0px);
-            let steps = distance > 0 ? floor(distance / 60px) : ceil(distance / 60px);
-            root.scroll = {left: distance - steps * 60px, when: now};
-            if (steps != 0) { root.nudge(steps * 0.02); }
+            // Volume rounds away tiny changes, so only whole notches count.
+            root.swipe = Wheel.turn(root.swipe, e.delta-y, 1, animation-tick());
+            if (root.swipe.steps != 0) { root.nudge(root.swipe.steps * 0.02); }
             accept
         }
     }
@@ -481,6 +556,16 @@ export component Field inherits Rectangle {
     in property <float> other-sat;
     in property <color> other;
     in property <string> name;
+    // Bigger for a finger, and then the handle can be told to stay this far inside. What's picked is still what's touched.
+    in property <length> corner: T.rem * 0.5;
+    in property <length> handle: T.rem * 1.5;
+    in property <length> other-handle: T.rem * 1.05;
+    in property <length> near: T.rem * 0.7;
+    in property <length> inside: -10000px;
+    // What it changes, for when it goes away while it's held. See Wide.what.
+    in property <string> what;
+    // For a finger: it changes nothing until the finger has moved or is lifted, so a touch that was meant to pass by doesn't.
+    in property <bool> patient: Wide.on;
     callback held();
     callback picked(float, float);
     callback let-go();
@@ -490,22 +575,23 @@ export component Field inherits Rectangle {
     accessible-label: "Colour";
     accessible-value: root.name;
     Rectangle {
-        border-radius: T.rem * 0.5;
+        border-radius: root.corner;
         background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.667%, #00ff00 33.333%, #00ffff 50%, #0000ff 66.667%, #ff00ff 83.333%, #ff0000 100%);
     }
     Rectangle {
-        border-radius: T.rem * 0.5;
+        border-radius: root.corner;
         background: @linear-gradient(180deg, #ffffff00 0%, #ffffff 100%);
     }
     if root.has-colour && root.two: Handle {
-        x: root.other-hue / 360 * root.width - self.width / 2;
-        y: (1 - root.other-sat) * root.height - self.height / 2;
-        size: T.rem * 1.05;
+        x: clamp(root.other-hue / 360 * root.width, root.inside, root.width - root.inside) - self.width / 2;
+        y: clamp((1 - root.other-sat) * root.height, root.inside, root.height - root.inside) - self.height / 2;
+        size: root.other-handle;
         now: root.other;
     }
     if root.has-colour: Handle {
-        x: root.hue / 360 * root.width - self.width / 2;
-        y: (1 - root.sat) * root.height - self.height / 2;
+        x: clamp(root.hue / 360 * root.width, root.inside, root.width - root.inside) - self.width / 2;
+        y: clamp((1 - root.sat) * root.height, root.inside, root.height - root.inside) - self.height / 2;
+        size: root.handle;
         now: root.now;
     }
     focus := FocusScope {
@@ -532,23 +618,58 @@ export component Field inherits Rectangle {
         border-width: 2px;
         border-color: T.ink;
     }
+    Timer { interval: 200ms; running: touch.pressed; triggered => { Wide.beat += 1; } }
     touch := TouchArea {
         mouse-cursor: crosshair;
         function pick() {
             root.picked(clamp(self.mouse-x / self.width, 0, 1) * 359.9, clamp(1 - self.mouse-y / self.height, 0, 1));
         }
+        property <bool> live;
+        property <bool> began;
+        function swap(x: length, y: length) {
+            if (root.two && root.has-colour && abs((x - root.other-hue / 360 * root.width) / 1px) < root.near / 1px && abs((y - (1 - root.other-sat) * root.height) / 1px) < root.near / 1px) {
+                root.swapped();
+            }
+        }
+        function begin() {
+            self.began = true;
+            self.swap(self.pressed-x, self.pressed-y);
+            root.held();
+        }
         pointer-event(e) => {
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                if (root.two && root.has-colour && abs((self.mouse-x - root.other-hue / 360 * root.width) / 1px) < T.rem * 0.7 / 1px && abs((self.mouse-y - (1 - root.other-sat) * root.height) / 1px) < T.rem * 0.7 / 1px) {
-                    root.swapped();
-                }
+                if (!root.patient) { self.swap(self.mouse-x, self.mouse-y); }
                 Tip.clicks += 1;
-                root.held();
+                Wide.what = root.what;
+                Wide.holding = true;
+                self.live = root.patient;
+                self.began = !root.patient;
+                if (!root.patient) {
+                    root.held();
+                    self.pick();
+                }
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { Wide.holding = false; }
+            // Only lifted: that's a pick too. One that's cut off before it moved is nothing.
+            if (self.live && !self.began && e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                self.begin();
                 self.pick();
             }
-            if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) { root.let-go(); }
+            if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) {
+                self.live = false;
+                if (self.began) { root.let-go(); }
+            }
         }
-        moved => { self.pick(); }
+        moved => {
+            if (root.patient) {
+                if (!self.live) { return; }
+                if (!self.began) {
+                    if (abs((self.mouse-x - self.pressed-x) / 1px) < 5 && abs((self.mouse-y - self.pressed-y) / 1px) < 5) { return; }
+                    self.begin();
+                }
+            }
+            self.pick();
+        }
     }
 }
 
@@ -558,6 +679,7 @@ export component Input inherits Rectangle {
     in property <string> label;
     in property <InputType> kind: InputType.text;
     in property <length> pad: T.rem * 0.55;
+    in property <length> letters: T.rem;
     out property <bool> editing: input.has-focus;
     callback accepted(string);
     // Clicked or tabbed away.
@@ -572,7 +694,7 @@ export component Input inherits Rectangle {
     accessible-label: root.label;
     accessible-value: root.text;
     accessible-action-set-value(v) => { input.text = v; }
-    if input.text == "" && !input.has-focus: Soft { x: root.pad; text: root.hint; }
+    if input.text == "" && !input.has-focus: Soft { x: root.pad; text: root.hint; font-size: root.letters; }
     over := TouchArea {
         mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
@@ -583,7 +705,7 @@ export component Input inherits Rectangle {
         width: parent.width - 2 * self.x;
         height: 100%;
         color: T.ink;
-        font-size: T.rem;
+        font-size: root.letters;
         selection-background-color: T.hot;
         selection-foreground-color: T.on-hot;
         vertical-alignment: center;
@@ -591,6 +713,7 @@ export component Input inherits Rectangle {
         input-type: root.kind;
         accepted => { root.accepted(self.text); }
         changed has-focus => {
+            Wide.typing = self.has-focus;
             if (self.has-focus) { self.select-all(); } else { root.left(self.text); }
         }
     }
@@ -610,7 +733,10 @@ export component Panel inherits Rectangle {
 export component Chip inherits Rectangle {
     in property <string> effect;
     in property <color> now;
+    // As wide as the room it has, where that's wider than its own shape.
+    in property <bool> stretch;
     property <length> k: min(root.width / 84, root.height / 18);
+    property <length> kx: root.stretch ? root.width / 84 : root.k;
     property <[float]> breath: [0.1, 0.3, 0.65, 1, 0.65, 0.3, 0.1];
     property <[float]> star: [0.1, 1, 0.25, 0, 0.75, 0.1, 0.9];
     property <[float]> press: [0, 0, 0, 1, 0, 0, 0];
@@ -619,18 +745,18 @@ export component Chip inherits Rectangle {
     // The mockup's rainbow: full hues at the same lightness.
     pure function bright(h: float) -> color { return hsv(mod(h, 360), 0.813, 0.979); }
     if root.effect == "spectrum": Rectangle {
-        x: root.k;
+        x: root.kx;
         y: (root.height - self.height) / 2;
-        width: 82 * root.k;
+        width: 82 * root.kx;
         height: 16 * root.k;
         border-radius: 2.2 * root.k;
         background: @linear-gradient(90deg, #FF3B3B 0%, #FFD02E 25%, #3BE06B 50%, #2EC8FF 75%, #8A4DFF 100%);
     }
     if root.effect != "spectrum": Rectangle {
         for i in 7: Rectangle {
-            x: (i * 12 + 1) * root.k;
+            x: (i * 12 + 1) * root.kx;
             y: (root.height - self.height) / 2;
-            width: 10 * root.k;
+            width: 10 * root.kx;
             height: 16 * root.k;
             border-radius: 2.2 * root.k;
             background: #454852;

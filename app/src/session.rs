@@ -2,9 +2,10 @@
 //! holds a session for as long as it's open.
 
 use std::ptr::null;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, ReleaseMutex, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
 
 use crate::aura::Aura;
 use crate::error::{Error, Result};
@@ -13,19 +14,90 @@ use crate::look::{Colour, Effect, Light, LightId};
 use crate::razer::Razer;
 use crate::settings::Setup;
 
+/// Only the window and the small panel set this up. Each has its own process, and the event lives until that process ends.
+static CLOSED: OnceLock<usize> = OnceLock::new();
+
+thread_local! {
+    /// This device is only asked what it has, so nothing of his is lost when the window or panel goes before it has answered.
+    static ONLY_LOOKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Look at a light or the mouse, and give that up when the window or panel goes. What he picked, and a save to the mouse, is
+/// never given up.
+///
+/// Decision (29 December 2026): only a look gives up. When a colour he had just picked gave up its turn too, the light never got
+/// it and it wasn't saved, although the light was only busy for a moment.
+///
+/// Decision (29 December 2026): it's also given up between two questions to the device, on any make of it. The next window waits
+/// for the last one's program to end, and that one read the whole mouse first, over 20 seconds on a full PC.
+pub fn only_looking<T>(look: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { ONLY_LOOKING.set(self.0); }
+    }
+    let _restore = Restore(ONLY_LOOKING.replace(true));
+    look()
+}
+
+/// An error once nobody is looking any more. Asked before each question of a look. None of them changes anything on a device, so
+/// there's nothing to put back.
+pub(crate) fn still_wanted() -> Result<()> {
+    if ONLY_LOOKING.get() && closed() { Err(Error::Timeout("the window closed before this was read".into())) } else { Ok(()) }
+}
+
+/// The window or panel of this program has closed.
+pub(crate) fn closed() -> bool {
+    // SAFETY: the event stays valid until this program ends, and this only reads whether it's set.
+    CLOSED.get().is_some_and(|&event| event != 0 && unsafe { WaitForSingleObject(event as HANDLE, 0) } == WAIT_OBJECT_0)
+}
+
+/// Call the returned function when the window or panel goes, to end every look that's still going on or waiting for its turn.
+pub fn closer() -> impl FnOnce() {
+    // SAFETY: an unnamed manual-reset event. The handle stays valid for every light thread.
+    let event = *CLOSED.get_or_init(|| unsafe { CreateEventW(null(), 1, 0, null()) } as usize);
+    move || if event != 0 { unsafe { SetEvent(event as HANDLE) }; }
+}
+
 /// One program at a time talks to a device, or to the settings file.
 pub struct Lock(HANDLE);
 
 impl Lock {
     pub fn take(what: &str) -> Result<Lock> {
-        // A test with stand-ins mustn't hold up the real program.
-        let kind = if crate::fake::on() { "test-" } else { "" };
+        Self::take_for(what, Self::limit(what))
+    }
+
+    /// How long another copy may keep something before this one gives up, in milliseconds.
+    fn limit(what: &str) -> u32 {
+        match what { "ram" => 3_250, "ram-delivery" => 5_000, _ => 15_000 }
+    }
+
+    pub fn take_for(what: &str, timeout_ms: u32) -> Result<Lock> {
+        Self::wait(what, timeout_ms, Self::stop())
+    }
+
+    fn light(id: LightId) -> Result<Lock> {
+        Self::take(id.name())
+    }
+
+    /// What ends the wait for a turn early. Nothing does, unless it's only for a look.
+    fn stop() -> usize {
+        CLOSED.get().copied().filter(|_| ONLY_LOOKING.get()).unwrap_or_default()
+    }
+
+    fn wait(what: &str, timeout_ms: u32, stop: usize) -> Result<Lock> {
+        // A test with stand-ins mustn't hold up the real program, or another test. Its own programs still share the lock, because
+        // they share its folder. The memory lights' tests hold one for 15 seconds, and that kept another test's panel from ending.
+        let kind = crate::fake::folder().map(|f| format!("test-{:x}-", of_folder(&f))).unwrap_or_default();
         let name: Vec<u16> = format!("Local\\desk-control-{kind}{what}\0").encode_utf16().collect();
         let h = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
         if h.is_null() {
             return Err(Error::Timeout("couldn't make the lock that keeps two copies apart".into()));
         }
-        match unsafe { WaitForSingleObject(h, 15_000) } {
+        // The mutex comes first, and once a thread has it, nothing interrupts it. A colour to send or check, and the settings,
+        // always wait for their turn.
+        let handles = [h, stop as HANDLE];
+        // SAFETY: both handles stay open throughout the wait. A missing event leaves just the mutex.
+        match unsafe { WaitForMultipleObjects(if stop == 0 { 1 } else { 2 }, handles.as_ptr(), 0, timeout_ms) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Lock(h)),
             _ => {
                 unsafe { CloseHandle(h) };
@@ -33,6 +105,14 @@ impl Lock {
             }
         }
     }
+}
+
+/// A number for a test's folder. A lock's name can't have a backslash in it.
+pub(crate) fn of_folder(folder: &std::path::Path) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    folder.to_string_lossy().to_lowercase().replace('/', "\\").hash(&mut h);
+    h.finish()
 }
 
 impl Drop for Lock {
@@ -71,6 +151,16 @@ fn ram() -> Option<desk_ram::Ram> {
 /// Without the helper there's no such light, so nothing is sent to it and nothing fails.
 pub fn is_offered(id: LightId) -> bool {
     id != LightId::Ram || ram().is_some()
+}
+
+pub(crate) fn no_helper() -> Error {
+    Error::NotFound("the memory lights' helper isn't installed".into())
+}
+
+/// Why the memory lights are left alone just now, if a game is running. It asks Windows, and not the helper or the sticks.
+pub(crate) fn memory_waits() -> Option<String> {
+    let game = if crate::fake::on() { crate::fake::game() } else { desk_ram::games::running() };
+    game.map(|name| desk_ram::Trouble::Game(name).to_string())
 }
 
 fn waiting(t: desk_ram::Trouble) -> Error {
@@ -141,12 +231,15 @@ pub struct Session {
 
 impl Session {
     pub fn open(id: LightId, hids: &[HidInfo]) -> Result<Session> {
-        let _lock = Lock::take(id.name())?;
+        if id == LightId::Ram && crate::fake::folder().is_some_and(|p| p.join("ram-open-timeout").exists()) {
+            return Err(Error::Timeout("stand-in session timed out".into()));
+        }
+        let _lock = Lock::light(id).map_err(|e| if id == LightId::Ram { Error::RamBusy(e.to_string()) } else { e })?;
         let (firmware, kind) = if id == LightId::Board {
             let a = Aura::open(hids)?;
             (a.firmware.clone(), Kind::Board(a, false))
         } else if id == LightId::Ram {
-            let r = ram().ok_or_else(|| Error::NotFound("the memory lights' helper isn't installed".into()))?;
+            let r = ram().ok_or_else(no_helper)?;
             ("AUDA0-E6K5-0101".into(), Kind::Ram(r)) // the only chip the helper goes on for
         } else {
             let r = Razer::open(id, hids)?;
@@ -164,20 +257,19 @@ impl Session {
         if let Kind::Board(_, armed) = &mut self.kind {
             *armed = false;
         }
-        self.forget();
-    }
-
-    /// Something else gave the sticks a colour, so the next one is sent even if it's what was sent last from here.
-    pub fn forget(&self) {
-        if let Kind::Ram(r) = &self.kind {
-            r.forget();
-        }
     }
 
     /// Send a colour or effect, brightness, or both, with no check afterwards. `light` is everything the
     /// light should be showing; `parts` says which half changed.
     pub fn send(&mut self, light: &Light, parts: Parts, setup: &Setup) -> Result<()> {
-        let _lock = Lock::take(self.id.name())?;
+        // Another copy held the sticks all this time, so nothing went to them.
+        let _lock = Lock::light(self.id).map_err(|e| match &self.kind {
+            Kind::Ram(r) => {
+                r.invalidate();
+                Error::RamBusy(e.to_string())
+            }
+            _ => e,
+        })?;
         match &mut self.kind {
             Kind::Ram(r) => r.show(for_ram(light, setup)).map_err(waiting),
             Kind::Razer(r) => {
@@ -213,11 +305,19 @@ impl Session {
 
     /// None when the device says it's showing this light. The board can't say, so it always passes.
     pub fn mismatch(&self, light: &Light, setup: &Setup) -> Result<Option<String>> {
-        let _lock = Lock::take(self.id.name())?;
         if let Kind::Ram(r) = &self.kind {
-            let same = r.is_showing(for_ram(light, setup)).map_err(waiting)?;
+            // The colour has gone out by now. So whatever stops this is a failure, and never "try again later", which would send
+            // it once more.
+            let _lock = Lock::light(self.id).inspect_err(|_| r.invalidate()).map_err(|e| Error::Refused(e.to_string()))?;
+            let show = for_ram(light, setup);
+            let mut same = r.is_showing(show);
+            if matches!(same, Err(desk_ram::Trouble::Busy(_))) {
+                same = r.is_showing(show);
+            }
+            let same = same.map_err(|t| Error::Refused(t.to_string()))?;
             return Ok((!same).then(|| format!("asked for {light}, but the sticks say something else")));
         }
+        let _lock = Lock::light(self.id)?;
         let Kind::Razer(r) = &self.kind else { return Ok(None) };
         // It says that its keys are painted, but not how.
         if let Effect::Painted(_) = light.effect {
@@ -236,10 +336,26 @@ impl Session {
         Ok(Some(format!("asked for {want}, but it says {got}")))
     }
 
-    /// What it's showing, as the colour he picked. None with a reason when that can't be known.
+    /// The memory sticks asked in the way the helper from before `look` can answer. `picked` are the colours it could be, newest
+    /// first: what the sticks hold is that colour corrected for them, and the page shows the one he picked.
+    pub fn find(&self, picked: &[Light], setup: &Setup) -> Result<(Option<Light>, Option<String>)> {
+        let Kind::Ram(r) = &self.kind else { return Err(Error::Refused("only the memory is asked like this".into())) };
+        let _lock = Lock::light(self.id).inspect_err(|_| r.invalidate())?;
+        still_wanted()?;
+        let sticks = r.find().map_err(waiting)?;
+        let his = picked.iter().map(|l| read_ram(sticks, Some(l), setup)).zip(picked).find(|(read, l)| read.0.as_ref() == Some(l));
+        Ok(his.map_or_else(|| read_ram(sticks, None, setup), |(read, _)| read))
+    }
+
+    /// What it's showing, as the colour he picked. None with a reason when that can't be known. The memory sticks are only read
+    /// while his page is open, and not often.
     pub fn read(&self, last: Option<&Light>, setup: &Setup) -> Result<(Option<Light>, Option<String>)> {
-        let _lock = Lock::take(self.id.name())?;
-        if let Kind::Ram(r) = &self.kind { return Ok(read_ram(r.look().map_err(waiting)?, last, setup)); }
+        if let Kind::Ram(r) = &self.kind {
+            let _lock = Lock::light(self.id).inspect_err(|_| r.invalidate())?;
+            still_wanted()?;
+            return Ok(read_ram(r.look().map_err(waiting)?, last, setup));
+        }
+        let _lock = Lock::light(self.id)?;
         let Kind::Razer(r) = &self.kind else { return Ok((last.cloned(), None)) };
         let brightness = Some(percent(r.brightness()?));
         match r.effect() {
@@ -270,6 +386,21 @@ impl Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panicking_read_restores_the_previous_light_lock_mode() {
+        assert!(!ONLY_LOOKING.get());
+        let result = std::panic::catch_unwind(|| only_looking(|| panic!("stand-in read failed")));
+        assert!(result.is_err());
+        assert!(!ONLY_LOOKING.get(), "a later write must still wait for its turn");
+
+        only_looking(|| {
+            assert!(ONLY_LOOKING.get());
+            only_looking(|| assert!(ONLY_LOOKING.get()));
+            assert!(ONLY_LOOKING.get(), "the outer read is still in progress");
+        });
+        assert!(!ONLY_LOOKING.get());
+    }
 
     #[test]
     fn the_memory_tune_is_applied_once_before_sending_and_on_readback() {
@@ -309,5 +440,12 @@ mod tests {
         let c = Colour(0, 0xDC, 0xFF);
         assert_eq!(dimmed(c, 100), c);
         assert_eq!(dimmed(c, 0), Colour(0, 0, 0));
+    }
+
+    #[test]
+    fn a_folder_has_one_number_however_its_written_and_another_has_its_own() {
+        let number = |f: &str| of_folder(std::path::Path::new(f));
+        assert_eq!(number(r"C:\Tests\one"), number("c:/tests/one"));
+        assert_ne!(number(r"C:\Tests\one"), number(r"C:\Tests\two"));
     }
 }

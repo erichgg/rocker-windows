@@ -15,12 +15,13 @@ use windows::core::{s, w};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
+    pub id: String,
     pub name: String,
     /// Opens its newest chat. Empty when it has none, and then T3 Code itself is opened.
     pub link: String,
 }
 
-const ASK: &CStr = c"SELECT p.title, (SELECT t.thread_id FROM orchestration_v2_projection_threads t
+const ASK: &CStr = c"SELECT p.project_id, p.title, (SELECT t.thread_id FROM orchestration_v2_projection_threads t
     WHERE t.project_id = p.project_id AND t.deleted_at IS NULL AND t.archived_at IS NULL
     AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END) IS NULL
     ORDER BY t.updated_at DESC LIMIT 1)
@@ -71,9 +72,10 @@ fn read(file: &Path, place: &str) -> Result<Vec<Project>, String> {
         if row.as_slice().iter().flatten().any(|v| v.contains('\0')) {
             return None;
         }
+        let id = row.next().flatten().filter(|id| !id.is_empty())?;
         let name = row.next().flatten().filter(|n| !n.is_empty())?;
         let chat = row.next().flatten().filter(|_| !place.is_empty());
-        Some(Project { name, link: chat.map_or_else(String::new, link) })
+        Some(Project { id, name, link: chat.map_or_else(String::new, link) })
     }).collect())
 }
 

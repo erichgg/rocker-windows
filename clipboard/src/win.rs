@@ -724,8 +724,15 @@ fn above_us(window: HWND) -> bool {
 pub struct Station(isize);
 
 impl Station {
-    /// Moves this whole program into it, so it's only for programs that do nothing else. There's no way back.
+    /// Moves this whole program into it, so it's only for programs that do nothing else. There's no way back. It waits for
+    /// its turn, and keeps it until the program ends.
     pub fn new() -> Result<Station, String> {
+        only_one()?;
+        Station::beside()
+    }
+
+    /// The same without a turn, for a stand-in tray, which only listens. Its window waits for this, and it can run for minutes.
+    pub fn beside() -> Result<Station, String> {
         let say = |e: windows::core::Error| e.message();
         unsafe {
             let made = CreateWindowStationW(PCWSTR::null(), 0, WINSTA_ALL_ACCESS as u32, None).map_err(say)?;
@@ -772,6 +779,26 @@ fn format_of(name: &str) -> u32 {
         "files" => CF_HDROP.0 as u32,
         "picture" => CF_DIB.0 as u32,
         name => number_of(name),
+    }
+}
+
+/// Windows names a station without a name after the sign-in, so every program that asks for one gets the same one, and the
+/// same clipboard. Two at once hear each other's copies. So wait until this program is the only one with a turn, which ends
+/// when the program does.
+fn only_one() -> Result<(), String> {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        // SAFETY: a constant name, and nothing is owned. The handle is kept on purpose, as the station's is.
+        let turn = unsafe { CreateMutexW(None, false, w!("Local\\Rocker private clipboard")) }.map_err(|e| e.message())?;
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        // SAFETY: the handle made just above, which nothing else has.
+        let _ = unsafe { CloseHandle(turn) };
+        if Instant::now() > end {
+            return Err("another check is still using the private clipboard".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

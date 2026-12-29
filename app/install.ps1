@@ -1225,10 +1225,12 @@ function Remove-Before {
 function Remove-Written([string]$Folder, [switch]$Archived) {
     if (-not (Test-Path -LiteralPath $Folder)) { return }
     if ([IO.File]::GetAttributes($Folder) -band [IO.FileAttributes]::ReparsePoint) { throw "$Folder isn't a plain folder." }
-    $historyFiles = 'history.bin', 'search-names.bin', 'search-apps.json', 'search-opened.json', 'search-opened.bin', 'mic-apps.txt', 'mic-muted.txt', 'mic-extras.txt', 'opened.txt', 'opened.kept'
+    $historyFiles = 'history.bin', 'search-names.bin', 'search-apps.json', 'search-opened.json', 'search-opened.bin', 'mic-apps.txt', 'mic-muted.txt', 'mic-extras.txt', 'opened.txt', 'opened.kept', 'last-exit', 'last-close'
     foreach ($one in Get-ChildItem -LiteralPath $Folder -Force) {
         # Move-Aside uses a GUID only when the first archive name is already taken.
         $kind = if ($Archived) { $one.Name -replace '-[0-9a-f]{32}$', '' } else { $one.Name }
+        # One Search couldn't read any more is kept beside the new one, with a number.
+        $kind = $kind -replace '^search-opened-damaged-\d+\.bin$', 'search-opened.bin'
         if ($kind -notin ($historyFiles + @('clips', 'storage', 'taskbar'))) { continue }
         if ($one.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($one.FullName) isn't a plain file or folder." }
         if (-not $one.PSIsContainer -and $kind -in $historyFiles) {

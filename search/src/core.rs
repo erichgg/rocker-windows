@@ -30,8 +30,21 @@ pub struct Core {
     used: Mutex<Used>,
     icons: Mutex<HashMap<(String, u32), Arc<Picture>>>,
     pages: std::sync::atomic::AtomicUsize,
+    checking_open: Arc<AtomicBool>,
+    catalogues: std::sync::atomic::AtomicUsize,
+    history_reads: std::sync::atomic::AtomicUsize,
     /// T3's list couldn't be read, which is only worth saying once.
     t3_told: AtomicBool,
+}
+
+// The retry runs on the apps worker. It can unwind during either the callback or the read.
+struct HistoryRead<'a>(&'a Core);
+
+impl Drop for HistoryRead<'_> {
+    fn drop(&mut self) {
+        self.0.history_reads.fetch_sub(1, Relaxed);
+        self.0.watch.shared.tell();
+    }
 }
 
 fn apps_file(folder: &Path) -> PathBuf {
@@ -45,17 +58,22 @@ impl Core {
             Arc::new(move |line: &str| host.log(&format!("search: {line}")))
         };
         let items = Items { apps: apps::load(&apps_file(&config.folder)), things: host.things(), browser: doer.browser_name(), ..Items::default() };
+        let names = doer.clone();
         let core = Arc::new(Core {
-            watch: Watch::start(&config.roots, config.folder.join("search-names.bin"), log),
+            watch: Watch::start_after(&config.roots, config.folder.join("search-names.bin"), log, move || names.before_names()),
             used: Mutex::new(Used::load(config.folder.join(crate::used::FILE))),
             items: RwLock::new(items),
             icons: Mutex::default(),
             pages: Default::default(),
+            checking_open: Default::default(),
+            catalogues: Default::default(),
+            history_reads: Default::default(),
             t3_told: AtomicBool::new(false),
             config,
             host,
             doer,
         });
+        core.used_news();
         core.refresh(|| {});
         core
     }
@@ -70,6 +88,27 @@ impl Core {
 
     fn used(&self) -> MutexGuard<'_, Used> {
         self.used.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn used_news(&self) {
+        let news = self.used().news();
+        news.iter().for_each(|line| self.log(line));
+    }
+
+    /// Something else can hold the history for a moment, most likely while Windows starts. Try a few more times, on this
+    /// worker, and let go of it between tries so a window never waits. After that, opening Search does the same again, and
+    /// each Enter tries once. Typing doesn't, because it's on the window's own thread.
+    fn wait_for_history(&self) {
+        for pause in [0, 50, 150, 400, 1000] {
+            if !self.used().is_unread() { return; }
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+            let projects = self.items().projects.clone();
+            let mut used = self.used();
+            if let Err(e) = used.read_again().and_then(|()| used.project_ids(&projects)) {
+                drop(used);
+                self.log(&format!("FAILED to save what was opened: {e}"));
+            }
+        }
     }
 
     fn log(&self, line: &str) {
@@ -144,16 +183,32 @@ impl Core {
 
     /// Bring the apps, his things, and T3's projects up to date, away from the window. `then` is called at the end.
     pub fn refresh(self: &Arc<Core>, then: impl FnOnce() + Send + 'static) {
+        self.catalogues.fetch_add(1, Relaxed);
         let core = self.clone();
         let work = move || {
             let _com = Com::new();
-            core.refresh_now();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.refresh_now())).is_err() {
+                core.log("FAILED to finish checking apps");
+            }
+            let retry = core.used().is_unread().then(|| {
+                core.history_reads.fetch_add(1, Relaxed);
+                HistoryRead(&core)
+            });
+            core.catalogues.fetch_sub(1, Relaxed);
             then();
+            if let Some(_reading) = retry { core.wait_for_history(); }
+            core.used_news();
         };
         if let Err(e) = std::thread::Builder::new().name("search-apps".into()).spawn(work) {
+            self.catalogues.fetch_sub(1, Relaxed);
+            self.watch.shared.tell();
             self.log(&format!("FAILED to look for apps: {e}"));
         }
     }
+
+    pub(crate) fn catalogue_pending(&self) -> bool { self.catalogues.load(Relaxed) != 0 }
+    pub(crate) fn retrying_history(&self) -> bool { self.history_reads.load(Relaxed) != 0 }
+    pub(crate) fn history_unread(&self) -> bool { self.used().is_unread() }
 
     pub fn refresh_now(&self) {
         match self.doer.apps() {
@@ -175,6 +230,10 @@ impl Core {
         let projects = match projects {
             Some(Ok(p)) => {
                 self.t3_told.store(false, Relaxed);
+                let changed = self.used().project_ids(&p);
+                if let Err(e) = changed {
+                    self.log(&format!("FAILED to update project history: {e}"));
+                }
                 p
             }
             Some(Err(e)) => {
@@ -211,12 +270,19 @@ impl Core {
     }
 
     pub fn pick(&self, typed: &str, row: &Found, how: How) -> Result<(), String> {
-        let result = self.try_to(row, how);
+        self.pick_and_tell(typed, row, how, &|_| {})
+    }
+
+    /// The same, and `switches` hears which it is before it's done: true for switching to an app, and false for opening it. The
+    /// row can't say, because the app may have opened or closed since it was drawn.
+    pub fn pick_and_tell(&self, typed: &str, row: &Found, how: How, switches: &dyn Fn(bool)) -> Result<(), String> {
+        let result = self.try_to(row, how, switches);
         match &result {
             Ok(()) if !row.key.is_empty() && how != How::CopyPath => {
                 if let Err(e) = self.used().picked(typed, &row.key, used::now()) {
                     self.log(&format!("FAILED to remember what was opened: {e}"));
                 }
+                self.used_news();
             }
             Err(e) if !e.is_empty() => self.log(&format!("FAILED {e}")),
             _ => {}
@@ -224,7 +290,38 @@ impl Core {
         result
     }
 
-    fn try_to(&self, row: &Found, how: How) -> Result<(), String> {
+    /// The page may still say Open for an app that just started. Check on
+    /// demand from the action worker. A stuck window must neither delay Open
+    /// indefinitely nor leave a new thread behind on each subsequent press.
+    fn just_opened(&self, id: &str) -> Option<isize> {
+        struct Checking(Arc<AtomicBool>);
+        impl Drop for Checking {
+            fn drop(&mut self) { self.0.store(false, Relaxed); }
+        }
+        if self.checking_open.swap(true, Relaxed) { return None; }
+        let guard = Checking(self.checking_open.clone());
+        let doer = self.doer.clone();
+        // Matching one executable requires the complete list of apps that share it.
+        let apps = self.items().apps.clone();
+        let app = id.to_owned();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("search check open".into()).spawn(move || {
+            let _com = Com::new();
+            let found = doer.open_windows(&apps).apps.get(&app).copied()
+                .filter(|(window, _)| doer.still_open(*window));
+            drop(guard);
+            let _ = send.send(found);
+        }).ok()?;
+        // Only the caller can switch or change the page. A late answer is inert.
+        let (window, count) = receive.recv_timeout(std::time::Duration::from_millis(100)).ok()??;
+        self.change(|items| {
+            items.open.insert(id.to_owned(), window);
+            items.open_counts.insert(id.to_owned(), count);
+        });
+        Some(window)
+    }
+
+    fn try_to(&self, row: &Found, how: How, switches: &dyn Fn(bool)) -> Result<(), String> {
         // These rows repeat what he typed. Keep it out of the error log.
         let name = match row.kind {
             find::Kind::Web => "The web search".into(),
@@ -257,6 +354,13 @@ impl Core {
             let deed = if how == How::ShowInFolder { Deed::ShowInFolder(path.into()) } else { Deed::File(path.into()) };
             return self.doer.run(&deed).map_err(|e| format!("{name} didn't open: {e}."));
         }
+        if how == How::Enter && row.kind == find::Kind::App
+            && let Does::Deed(Deed::App(id)) = &row.does
+            && let Some(window) = self.just_opened(id)
+        {
+            switches(true);
+            return self.doer.run(&Deed::SwitchTo(window)).map_err(|e| format!("Couldn't switch to {name}: {e}."));
+        }
         match &row.does {
             Does::Deed(Deed::SwitchTo(window)) => {
                 if !self.doer.still_open(*window) {
@@ -266,18 +370,30 @@ impl Core {
                 self.doer.run(&Deed::SwitchTo(*window)).map_err(|e| format!("Couldn't switch to that window: {e}."))
             }
             Does::Switch(window, _) if self.doer.still_open(*window) => {
+                switches(true);
                 self.doer.run(&Deed::SwitchTo(*window)).map_err(|e| format!("Couldn't switch to {name}: {e}."))
             }
-            Does::Switch(_, app) | Does::Deed(Deed::App(app)) => self.doer.run(&Deed::App(app.clone())).map_err(|e| {
-                // It may have been removed since the list was made.
-                if self.doer.apps().is_ok_and(|now| !now.is_empty() && !now.iter().any(|a| a.id == *app)) {
-                    self.change(|i| i.apps.retain(|a| a.id != *app));
-                    self.used().forget(&row.key);
-                    format!("{name} isn't installed any more, so it's off the list.")
-                } else {
-                    format!("{name} didn't open: {e}.")
+            Does::Switch(_, app) | Does::Deed(Deed::App(app)) => {
+                switches(false);
+                if let Does::Switch(old, _) = &row.does {
+                    self.change(|items| {
+                        if items.open.get(app) == Some(old) {
+                            items.open.remove(app);
+                            items.open_counts.remove(app);
+                        }
+                    });
                 }
-            }),
+                self.doer.run(&Deed::App(app.clone())).map_err(|e| {
+                    // It may have been removed since the list was made.
+                    if self.doer.apps().is_ok_and(|now| !now.is_empty() && !now.iter().any(|a| a.id == *app)) {
+                        self.change(|i| i.apps.retain(|a| a.id != *app));
+                        self.used().forget(&row.key);
+                        format!("{name} isn't installed any more, so it's off the list.")
+                    } else {
+                        format!("{name} didn't open: {e}.")
+                    }
+                })
+            }
             Does::Thing(id) => self.host.run(id).map_err(|e| format!("{name} didn't work: {}.", e.trim_end_matches('.'))),
             Does::Power(_) => Err("Choose this action in the Power menu.".into()),
             Does::Forget => self.used().clear().map_err(|e| format!("Couldn’t clear search history. {}.", e.to_string().trim_end_matches('.'))),
@@ -295,7 +411,23 @@ impl Core {
         if why.kind() == std::io::ErrorKind::PermissionDenied {
             return format!("Windows won't let you open {name}.");
         }
+        // Some programs save a file by deleting it and writing it again, so give it a moment to come back. The list has to
+        // agree with the words below too, before it's drawn again. This is an action's own thread.
+        let began = std::time::Instant::now();
+        let listed = || self.watch.shared.names().find(path).is_some();
+        let mut back = false;
         self.watch.look_at(path.into());
+        while began.elapsed() < std::time::Duration::from_millis(300) {
+            let now = path.symlink_metadata().is_ok();
+            if now != back {
+                back = now;
+                self.watch.look_at(path.into());
+            }
+            if back == listed() && (back || began.elapsed() >= SAVING) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if back { return format!("{name} wasn't there just then. Try again."); }
+        if listed() { return format!("{name} isn't there any more."); }
         self.used().forget(&row.key);
         format!("{name} isn't there any more, so it's off the list.")
     }
@@ -338,8 +470,11 @@ pub(crate) fn executable(path: &Path) -> bool {
     path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
 }
 
+/// How long a file can be missing while a program saves it.
+const SAVING: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Short enough to say in a sentence.
-fn short(name: &str) -> String {
+pub(crate) fn short(name: &str) -> String {
     if name.chars().count() <= 48 {
         return name.into();
     }
@@ -373,7 +508,7 @@ impl Doer for act::Real {
         apps::window_list(apps, apps::open_now())
     }
 
-    fn recent_files(&self, app: &str) -> Vec<PathBuf> { apps::recent_files(app) }
+    fn recent_files(&self, app: &str) -> Result<Vec<PathBuf>, ()> { apps::recent_files(app) }
 
     fn icon(&self, app: &str, px: u32) -> Option<Picture> {
         if let Some(extension) = app.strip_prefix("type:") { return apps::type_picture(extension); }

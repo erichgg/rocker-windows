@@ -43,6 +43,41 @@ fn some(s: &mut Store, n: std::ops::Range<u64>) -> Vec<u64> {
 }
 
 #[test]
+fn expiry_flushes_the_erasure_in_both_lists_immediately() {
+    let f = Folder::new("expire-flush");
+    let mut s = f.open();
+    some(&mut s, 0..1);
+    let before = s.flushes;
+    assert_eq!(s.expire(T0 + WEEK, WEEK).unwrap(), 1);
+    assert!(!s.check_aside);
+    let after = before.map(|n| n + 1);
+    assert_eq!(s.flushes, after);
+    s.settle().unwrap();
+    assert_eq!(s.flushes, after, "no more writes");
+    drop(s);
+    assert!(f.open().is_empty());
+}
+
+#[test]
+fn failed_second_flush_retries_the_pair_until_both_succeed() {
+    let f = Folder::new("retry-flush");
+    let mut s = f.open();
+    s.add(head(1), Side::new(), T0).unwrap();
+    let before = s.flushes;
+    // Windows requires write access for FlushFileBuffers.
+    let reader = File::open(f.file(LISTS[1])).unwrap();
+    let writer = std::mem::replace(&mut s.lists[1], reader);
+    assert!(s.settle().is_err());
+    assert_eq!(s.flushes, [before[0] + 1, before[1]]);
+    s.lists[1] = writer;
+    s.settle().unwrap();
+    let after = [before[0] + 2, before[1] + 1];
+    assert_eq!(s.flushes, after);
+    s.settle().unwrap();
+    assert_eq!(s.flushes, after);
+}
+
+#[test]
 fn it_is_all_there_after_a_restart_and_unreadable_on_the_disk() {
     let f = Folder::new("restart");
     let mut s = f.open();
@@ -384,6 +419,8 @@ fn a_list_windows_cannot_unlock_is_set_aside_and_then_goes() {
     some(&mut s, 0..1);
     s.expire(T0 + WEEK - 1, WEEK).unwrap();
     assert_eq!(aside(), 2);
+    assert!(s.check_aside);
     s.expire(T0 + WEEK, WEEK).unwrap();
     assert_eq!(aside(), 0);
+    assert!(!s.check_aside);
 }

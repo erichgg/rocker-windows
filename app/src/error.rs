@@ -22,6 +22,14 @@ pub enum Error {
     Settings(String),
 }
 
+impl Error {
+    /// For the memory lights: nothing was sent, so a colour he asked for can still go out by itself later. After any other failure
+    /// nobody knows how far it got, and the next colour is his.
+    pub fn never_went(&self) -> bool {
+        matches!(self, Error::NotFound(_) | Error::Waiting(_) | Error::RamBusy(_))
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {

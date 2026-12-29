@@ -86,6 +86,8 @@ fn connect_at(ui: &DeskWindow, home: &Path, system: String) {
             }
             Ok(Some(full))
         });
+        // Change file comes where Save was, so a second tap would open the form again.
+        if let (Ok(_), Some(ui)) = (&result, p.ui.upgrade()) { crate::decided(&ui); }
         p.changed(&a, result);
     });
     wire!(on_priority_toggle, |p, a| {
@@ -103,6 +105,7 @@ fn connect_at(ui: &DeskWindow, home: &Path, system: String) {
         p.changed(&a, result);
     });
     wire!(on_priority_remove, |p, a| {
+        if let Some(ui) = p.ui.upgrade() { crate::decided(&ui); }
         let result = p.change(|rules, selected| {
             let removing = chosen(rules, selected)?.path.clone();
             rules.programs.retain(|r| !r.matches(&removing));
@@ -119,8 +122,7 @@ fn chosen<'a>(rules: &'a mut Rules, selected: Option<&str>) -> Result<&'a mut Ru
 
 impl Page {
     fn change(&self, edit: impl FnOnce(&mut Rules, Option<&str>) -> Result<Option<String>, String>) -> Result<Rules, String> {
-        #[cfg(not(test))]
-        let _only = desk_control::session::Lock::take("priority-rules").map_err(|e| e.to_string())?;
+        let _only = desk_control::session::Lock::take_for("priority-rules", 250).map_err(|e| e.to_string())?;
         let mut rules = Rules::load(&self.home)?;
         let selected = edit(&mut rules, self.selected.borrow().as_deref())?;
         rules.programs.sort_by_cached_key(|r| r.name().to_ascii_lowercase());
@@ -190,12 +192,46 @@ impl Page {
     }
 }
 
+#[cfg(test)]
+static PRIORITY_PAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+#[test]
+fn priority_saves_respect_the_trays_lock() {
+    use desk_control::session::Lock;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let _alone = PRIORITY_PAGE.lock().unwrap();
+    let home = crate::stand_ins().join("priority-lock");
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("background-priority.json");
+    let (ready, started) = channel();
+    let (release, wait) = channel();
+    let tray = std::thread::spawn(move || {
+        let _guard = Lock::take("priority-rules").unwrap();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let page = Page { ui: Weak::default(), home: home.clone(), system: String::new(), selected: RefCell::default() };
+    let attempt = page.change(|_, _| Ok(None));
+    release.send(()).unwrap();
+    tray.join().unwrap();
+    let refused = attempt.err().is_some_and(|e| e.contains("priority-rules")) && !file.exists();
+    page.change(|_, _| Ok(None)).unwrap();
+    assert!(file.is_file());
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(refused, "the page wrote while the tray owned the rules");
+}
+
 #[cfg(all(test, feature = "try"))]
 mod tests {
     use super::*;
 
     #[test]
     fn priority_acceptance_saves_disables_and_removes_a_fixture_rule() {
+        let _alone = PRIORITY_PAGE.lock().unwrap();
+        crate::stand_ins();
         i_slint_backend_testing::init_no_event_loop();
         let ui = DeskWindow::new().unwrap();
         let folder = std::env::temp_dir().join(format!("solaccept-priority-ui-{}", std::process::id()));

@@ -15,14 +15,27 @@ const SHORTEST: u32 = 180;
 /// MB. Smaller than this isn't worth his time.
 const WORTH_IT: u32 = 500;
 const PIECES: usize = 8;
+const HOUR: u32 = 60;
+/// An app that took less than a tenth of all the memory in the last hour isn't what filled it.
+const FILLED: u64 = 10;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
-    /// The app using the most, its memory, and all there is, in bytes.
-    Full { app: String, memory: u64, all: u64 },
+    /// The app that filled the memory in the last hour, or the one using the most. Its memory and all there is, in bytes.
+    Full { app: String, memory: u64, all: u64, why: Why },
     Leak { app: String, growth: Growth },
     /// `most` is false when Windows or what's shared has more, so the sentence doesn't say otherwise.
     Fine { app: String, memory: u64, most: bool },
+}
+
+/// What else is known about a PC that's nearly full.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Why {
+    /// It took this much in the last hour, in bytes, and that's what filled the memory.
+    LastHour(u64),
+    /// This app has grown for hours, and nothing has grown more than it in the last one.
+    Growing(String, Growth),
+    Unknown,
 }
 
 /// MB, and how long it took.
@@ -44,21 +57,46 @@ impl Verdict {
     pub fn is_bad(&self) -> bool {
         !matches!(self, Verdict::Fine { .. })
     }
+
+    pub fn is_full(&self) -> bool {
+        matches!(self, Verdict::Full { .. })
+    }
+
+    /// The app that keeps growing, and by how much.
+    pub fn growing(&self) -> Option<(&str, Growth)> {
+        match self {
+            Verdict::Leak { app, growth } | Verdict::Full { why: Why::Growing(app, growth), .. } => Some((app, *growth)),
+            _ => None,
+        }
+    }
+}
+
+/// "0.4 to 3.1 GB in 12 hours", with one unit when it's the same.
+impl std::fmt::Display for Growth {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let hours = (self.minutes + 30) / 60;
+        let (from, to) = (size((self.from as u64) << 20), size((self.to as u64) << 20));
+        let from = if to.ends_with("GB") { format!("{:.1}", self.from as f64 / 1024.0) } else { from.trim_end_matches(" MB").into() };
+        write!(f, "{from} to {to} in {hours} hours")
+    }
 }
 
 impl std::fmt::Display for Verdict {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Verdict::Full { app, memory, all } => {
-                write!(f, "Memory is nearly full. {app} has {} of {:.1}.", size(*memory), *all as f64 / (1u64 << 30) as f64)
+            // By how much it has grown for hours is on the right, once he picks it. This line is cut off where the picture's own
+            // words start.
+            Verdict::Full { app, memory, all, why } => {
+                write!(f, "Memory is nearly full. {app} has {}", size(*memory))?;
+                let all = *all as f64 / (1u64 << 30) as f64;
+                match why {
+                    Why::LastHour(more) => write!(f, ", up {} in the last hour.", size(*more)),
+                    Why::Growing(who, _) if who == app => write!(f, " of {all:.1}, and it keeps growing."),
+                    Why::Growing(who, _) => write!(f, " of {all:.1}. {who} keeps growing."),
+                    Why::Unknown => write!(f, " of {all:.1}."),
+                }
             }
-            Verdict::Leak { app, growth: g } => {
-                let hours = (g.minutes + 30) / 60;
-                // "0.4 to 3.1 GB", with one unit when it's the same.
-                let (from, to) = (size((g.from as u64) << 20), size((g.to as u64) << 20));
-                let from = if to.ends_with("GB") { format!("{:.1}", g.from as f64 / 1024.0) } else { from.trim_end_matches(" MB").into() };
-                write!(f, "{app} keeps growing: {from} to {to} in {hours} hours, and it never drops.")
-            }
+            Verdict::Leak { app, growth } => write!(f, "{app} keeps growing: {growth}, and it never drops."),
             Verdict::Fine { app, memory, most: true } => write!(f, "{app} is using the most memory, {}.", size(*memory)),
             Verdict::Fine { app, memory, .. } => write!(f, "{app} is using {} of memory.", size(*memory)),
         }
@@ -79,14 +117,45 @@ pub fn fine(now: &Snapshot) -> Option<Verdict> {
 
 pub fn verdict(now: &Snapshot, history: &History) -> Verdict {
     let (app, memory) = biggest(now).map_or_else(|| ("Windows".into(), 0), |a| (a.name.clone(), a.using.memory));
+    let leaks = now.apps.iter().filter_map(|a| Some((a.name.clone(), leak(&history.of(&a.name))?)));
+    let growing = leaks.max_by_key(|(_, g)| g.to.saturating_sub(g.from));
     if nearly_full(now, history) {
-        return Verdict::Full { app, memory, all: now.totals.memory };
+        return full(now, history, (app, memory), growing);
     }
-    let leaks = now.apps.iter().filter_map(|a| Some((a, leak(&history.of(&a.name))?)));
-    match leaks.max_by_key(|(_, g)| g.to - g.from) {
-        Some((a, growth)) => Verdict::Leak { app: a.name.clone(), growth },
+    match growing {
+        Some((app, growth)) => Verdict::Leak { app, growth },
         None => fine(now).unwrap_or(Verdict::Fine { app, memory, most: true }),
     }
+}
+
+/// Which app a full PC is about. The one that took the most in the last hour, when that's what filled the memory. Otherwise the
+/// biggest, and the one that has grown for hours beside it, unless something grew more than that one in the last hour. Then
+/// naming it would send him to the wrong app.
+fn full(now: &Snapshot, history: &History, (app, memory): (String, u64), growing: Option<(String, Growth)>) -> Verdict {
+    let all = now.totals.memory;
+    let gains = last_hour(now, history);
+    let most = gains.iter().max_by_key(|(_, more)| *more);
+    if let Some((a, more)) = most && !matches!(a.kind, Kind::Shared | Kind::Windows) && *more >= all / FILLED {
+        return Verdict::Full { app: a.name.clone(), memory: a.using.memory, all, why: Why::LastHour(*more) };
+    }
+    let why = match growing.filter(|(who, _)| most.is_none_or(|(a, _)| a.name == *who)) {
+        Some((who, growth)) => Why::Growing(who, growth),
+        None => Why::Unknown,
+    };
+    Verdict::Full { app, memory, all, why }
+}
+
+/// How much each app has taken in the last hour, in bytes. One that wasn't open then took all it has. Empty when nothing was
+/// written an hour ago, as when the PC was off or asleep.
+fn last_hour<'a>(now: &'a Snapshot, history: &History) -> Vec<(&'a App, u64)> {
+    let Some(last) = history.moments.last() else { return Vec::new() };
+    let since = |m: &&super::history::Moment| last.minute - m.minute;
+    let Some(then) = history.moments.iter().find(|m| since(m) <= HOUR).filter(|m| since(m) >= HOUR - 5) else { return Vec::new() };
+    let had = |name: &str| {
+        let id = history.apps.iter().position(|(n, _)| n == name)? as u32;
+        then.apps.iter().find(|a| a.0 == id).map(|a| (a.1.memory as u64) << 20)
+    };
+    now.apps.iter().map(|a| (a, a.using.memory.saturating_sub(had(&a.name).unwrap_or(0)))).collect()
 }
 
 fn nearly_full(now: &Snapshot, history: &History) -> bool {
@@ -242,6 +311,76 @@ mod tests {
             assert!(!verdict(&pc(now, 7680), &past(&before)).is_bad(), "{what}");
         }
         assert_eq!(verdict(&pc(low, 3584), &past(&[low])).to_string(), "Build workspace is using the most memory, 3.5 GB.");
+    }
+
+    /// Ten hours on a PC of 16 GB that's nearly full at the end of them. Each app has a line of memory in MB, by the minute.
+    fn full_pc(apps: &[(&str, Kind, &dyn Fn(u32) -> f32)]) -> (Snapshot, History) {
+        let lines: Vec<_> = apps.iter().map(|(_, _, memory)| line(600, memory, memory)).collect();
+        let at = |i: usize| Moment {
+            minute: 1000 + i as u32, used: 15 * 1024, promised: 12 << 10, promise_limit: 24 << 10,
+            apps: lines.iter().enumerate().filter(|(_, l)| l[i].1.memory > 0).map(|(n, l)| (n as u32, l[i].1)).collect(), ..Moment::default()
+        };
+        let mut now = pc(15 * 1024, 0);
+        let blank = now.apps.remove(0);
+        now.apps = apps.iter().zip(&lines).map(|((name, kind, _), l)| App {
+            id: (*name).into(), name: (*name).into(), kind: *kind, using: Use { memory: (l[599].1.memory as u64) << 20, ..Use::default() }, ..blank.clone()
+        }).collect();
+        (now, History { moments: (0..600).map(at).collect(), apps: apps.iter().map(|(n, k, _)| ((*n).into(), *k)).collect(), ..History::default() })
+    }
+
+    fn says(apps: &[(&str, Kind, &dyn Fn(u32) -> f32)]) -> (String, Option<String>) {
+        let (now, before) = full_pc(apps);
+        let bad = verdict(&now, &before);
+        assert!(bad.is_full(), "{bad}");
+        (bad.to_string(), bad.growing().map(|(who, _)| who.into()))
+    }
+
+    /// From 0.4 to 2.7 GB in ten hours, so 240 MB in the last one.
+    fn climbs(i: u32) -> f32 {
+        400.0 + i as f32 * 4.0
+    }
+
+    /// Takes this many MB over the last 40 minutes.
+    fn jumps(from: f32, by: f32) -> impl Fn(u32) -> f32 {
+        move |i| from + by * i.saturating_sub(560) as f32 / 39.0
+    }
+
+    #[test]
+    fn a_full_pc_names_the_app_that_filled_it() {
+        // One app took 5 GB in the last hour, and another has crept up all day. It's the first that filled it.
+        let (said, growing) = says(&[("Build workspace", Kind::Agents, &jumps(2560.0, 5120.0)), ("Discord", Kind::App, &climbs)]);
+        assert_eq!(said, "Memory is nearly full. Build workspace has 7.4 GB, up 4.9 GB in the last hour.");
+        assert_eq!(growing, None, "and nothing points at the other");
+        // It doesn't have to be the biggest, and one that opened in the last hour took all it has.
+        let (said, _) = says(&[("Build workspace", Kind::Agents, &|_| 7680.0), ("A game", Kind::App, &|i| if i < 570 { 0.0 } else { 6144.0 })]);
+        assert_eq!(said, "Memory is nearly full. A game has 6.0 GB, up 6.0 GB in the last hour.");
+    }
+
+    #[test]
+    fn a_full_pc_names_a_slow_climber_when_nothing_grew_more() {
+        let (said, growing) = says(&[("Build workspace", Kind::Agents, &|_| 7680.0), ("Discord", Kind::App, &climbs)]);
+        assert!(said.starts_with("Memory is nearly full. Build workspace has 7.") && said.ends_with(" of 16.0. Discord keeps growing."), "{said}");
+        assert_eq!(growing.as_deref(), Some("Discord"));
+        // The biggest one can be the one that's growing, and then it's named once.
+        let (said, _) = says(&[("Discord", Kind::App, &climbs), ("Steam", Kind::App, &|_| 900.0)]);
+        assert!(said.starts_with("Memory is nearly full. Discord has 2.") && said.ends_with(" of 16.0, and it keeps growing."), "{said}");
+    }
+
+    #[test]
+    fn a_full_pc_doesnt_blame_an_app_that_isnt_why() {
+        // This one took 700 MB, which didn't fill 16 GB. But it's more than the climber took, so neither is named.
+        let (said, growing) = says(&[("Build workspace", Kind::Agents, &|_| 7680.0), ("Discord", Kind::App, &climbs), ("Firefox", Kind::App, &jumps(900.0, 700.0))]);
+        assert!(said.starts_with("Memory is nearly full. Build workspace has 7.") && said.ends_with(" of 16.0."), "{said}");
+        assert_eq!(growing, None);
+        // The same when it's Windows, which he can't close.
+        let (said, growing) = says(&[("Build workspace", Kind::Agents, &|_| 7680.0), ("Discord", Kind::App, &climbs), ("Windows", Kind::Windows, &jumps(2000.0, 4000.0))]);
+        assert!(said.starts_with("Memory is nearly full. Build workspace has 7.") && said.ends_with(" of 16.0."), "{said}");
+        assert_eq!(growing, None);
+        // Nothing was written an hour ago, so nobody knows what happened in it.
+        let (now, mut before) = full_pc(&[("Build workspace", Kind::Agents, &jumps(2560.0, 5120.0))]);
+        before.moments.drain(..580);
+        let said = verdict(&now, &before).to_string();
+        assert!(said.ends_with(" of 16.0."), "{said}");
     }
 
     #[test]

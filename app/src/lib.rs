@@ -23,6 +23,7 @@ pub mod place;
 #[path = "private-plan-limits.rs"]
 pub mod plan_limits;
 pub mod razer;
+pub mod running_map;
 pub mod session;
 pub mod settings;
 #[cfg(feature = "jobs")]

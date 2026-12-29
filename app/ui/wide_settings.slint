@@ -1,0 +1,618 @@
+// Settings in the wide layout, for a finger. Four columns side by side (three in the public build, which has no Color match).
+// Uses the same Desk and Theme globals and callbacks as Setup in window.slint. Rocker's taskbar switch stays under General.
+
+import { T, I, Tip, Taps, Press } from "parts.slint";
+import { Desk } from "desk.slint";
+import { Theme } from "theme.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, Slide, Off } from "touch.slint";
+
+// In a low window the rows are a little closer, so the last one isn't cut off.
+export global SetRows {
+    in-out property <bool> low;
+}
+
+// Full-row switch: 73px tall, or 69px in a low window, whole row is a single touch and keyboard target, with the same pill visual as BigSwitch.
+export component SetSwitchRow inherits Press {
+    in property <string> text;
+    in property <string> sub;
+    in property <bool> sub-bad;
+    in property <bool> visual-on: root.on;
+    in property <bool> first;
+    label: root.text + (root.sub == "" ? "" : ", " + root.sub);
+    accessible-role: switch;
+    accessible-checkable: true;
+    corner: 14px;
+    height: root.sub == "" ? (SetRows.low ? 69px : 73px) : max(SetRows.low ? 74px : 82px, title-line.preferred-height + sub-line.preferred-height + (SetRows.low ? 16px : 24px));
+    background: root.down ? T.row-hover : transparent;
+    opacity: root.enabled ? 1 : 0.45;
+
+    if !root.first: Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: T.rule; }
+
+    Rectangle {
+        x: 0px;
+        width: parent.width - 112px;
+        height: root.sub == "" ? title-line.preferred-height : title-line.preferred-height + sub-line.preferred-height + 2px;
+        title-line := W {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            font-size: 23px;
+            wrap: word-wrap;
+            text: root.text;
+            accessible-role: none;
+        }
+        sub-line := W {
+            visible: root.sub != "";
+            x: 0px;
+            y: title-line.preferred-height + 2px;
+            width: parent.width;
+            font-size: 19px;
+            wrap: word-wrap;
+            color: root.sub-bad ? T.bad : T.soft;
+            text: root.sub;
+            accessible-role: none;
+        }
+    }
+
+    // The same switch as BigSwitch in touch.slint. Here the whole row is the press.
+    Rectangle {
+        x: parent.width - 84px;
+        width: 84px;
+        height: 46px;
+        border-radius: 23px;
+        background: root.visual-on ? (root.down ? T.hot-hover : T.hot) : root.down ? Off.lit : Off.back;
+        Rectangle {
+            x: root.visual-on ? 42px : 4px;
+            width: 38px;
+            height: 38px;
+            border-radius: 19px;
+            background: root.visual-on ? #FFFFFF : Off.fore;
+        }
+    }
+}
+
+// Row with a label on the left and a 58px BigBtn on the right.
+component SetActionRow inherits Rectangle {
+    in property <string> text;
+    in property <string> sub;
+    in property <string> action;
+    in property <string> action-label: root.action;
+    in property <string> action-tip;
+    in property <bool> first;
+    callback clicked();
+    height: root.sub == "" ? (SetRows.low ? 70px : 76px) : max(84px, words-col.preferred-height + 22px);
+
+    if !root.first: Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: T.rule; }
+
+    words-col := VerticalLayout {
+        x: 0px;
+        width: btn.x - 16px;
+        height: self.preferred-height;
+        spacing: 2px;
+        W {
+            width: parent.width;
+            font-size: 23px;
+            wrap: word-wrap;
+            text: root.text;
+        }
+        if root.sub != "": WSoft {
+            width: parent.width;
+            font-size: 19px;
+            wrap: word-wrap;
+            text: root.sub;
+        }
+    }
+    btn := BigBtn {
+        x: parent.width - self.width;
+        height: 58px;
+        letters: 21px;
+        text: root.action;
+        label: root.action-label;
+        tip: root.action-tip;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Safe two-step confirmation for clearing Search history, keeping window.slint's exact Cancel-stays-in-place and edition+about guards.
+component WideSearchHistory inherits FocusScope {
+    height: root.asking ? 92px : SetRows.low ? 70px : 76px;
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    property <int> asked: -1;
+    property <bool> asking: root.asked == Desk.settings-edition;
+    property <bool> inside: history.focused || confirm.focused;
+    changed inside => { if (!root.inside) { root.asked = -1; } }
+    changed asking => { if (!root.asking && confirm.focused) { history.focus-tab(); } }
+    key-pressed(e) => {
+        if (root.asking && e.text == Key.Escape) { root.finish(); return accept; }
+        reject
+    }
+    function finish() {
+        root.asked = -1;
+        Desk.keep-focus = Tip.clicks;
+        history.focus-tab();
+    }
+
+    Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: T.rule; }
+
+    VerticalLayout {
+        x: 0px;
+        width: (root.asking ? confirm.x : history.x) - 14px;
+        height: self.preferred-height;
+        spacing: 2px;
+        W {
+            width: parent.width;
+            font-size: 23px;
+            wrap: word-wrap;
+            text: root.asking ? "Clear Search history?" : "Search history";
+            accessible-role: text;
+            accessible-live-region: root.asking ? polite : off;
+        }
+        if root.asking: WSoft {
+            width: parent.width;
+            font-size: 19px;
+            wrap: word-wrap;
+            text: "You can’t undo this.";
+            accessible-role: none;
+        }
+    }
+
+    // Cancel takes the exact original target and keeps keyboard focus, so a double press can only cancel.
+    measure := WBold { visible: false; font-size: 21px; text: "Clear history"; }
+    history := BigBtn {
+        x: parent.width - self.width;
+        width: max(156px, measure.preferred-width + 48px);
+        height: 58px;
+        letters: 21px;
+        text: root.asking ? "Cancel" : "Clear history";
+        label: root.asking ? "Cancel. Clear Search history? You can’t undo this." : "Clear history for Search";
+        about: self.label;
+        clicked => {
+            if (root.asking) { root.finish(); }
+            else {
+                root.asked = Desk.settings-edition;
+                Taps.decided();
+                Desk.keep-focus = Tip.clicks;
+                history.focus-tab();
+            }
+        }
+    }
+
+    confirm := BigBtn {
+        visible: root.asking;
+        enabled: root.asking;
+        x: history.x - self.width - 12px;
+        height: 58px;
+        letters: 21px;
+        go: true;
+        text: "Clear";
+        label: "Clear Search history. You can’t undo this.";
+        about: self.label + Desk.settings-edition;
+        clicked => {
+            if (root.asking) {
+                root.finish();
+                Desk.ask-tray("forget");
+            }
+        }
+    }
+}
+
+// Full-width segmented control that shares column width cleanly from 2252px to 2412px without overflowing.
+component FitSeg inherits Rectangle {
+    in property <[string]> options;
+    in property <int> chosen: -1;
+    in property <length> tall: 64px;
+    in property <length> letters: 21px;
+    callback picked(int);
+    height: root.tall;
+    border-radius: 14px;
+    background: T.ctl;
+
+    HorizontalLayout {
+        for o[i] in root.options: Tap {
+            horizontal-stretch: 1;
+            min-width: 58px;
+            label: o;
+            on: root.chosen == i;
+            fill: transparent;
+            background: transparent;
+            clicked => { root.picked(i); }
+            Rectangle {
+                x: 6px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
+                border-radius: 10px;
+                background: parent.on ? T.ink : parent.down ? T.ctl-hover : transparent;
+            }
+            W {
+                width: 100%;
+                horizontal-alignment: center;
+                font-size: root.letters;
+                text: o;
+                color: parent.on ? T.on-ink : T.soft;
+                font-weight: parent.on ? 600 : 400;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// One Color match slider row (Depth, Warmth, Tint), matching rocker-edge-set.png and FixRow in window.slint.
+component WideTuneRow inherits HorizontalLayout {
+    in property <int> which;
+    in property <string> name;
+    in property <float> value;
+    in property <string> says;
+    spacing: 18px;
+    height: 64px;
+
+    W {
+        width: 104px;
+        font-size: 23px;
+        text: root.name;
+    }
+    Slide {
+        horizontal-stretch: 1;
+        height: 64px;
+        corner: 16px;
+        what: "colour match";
+        text: "";
+        label: root.name;
+        value: root.value;
+        says: root.says;
+        held => { Desk.held(); }
+        moved(v) => { Desk.tune-moved(root.which, v); }
+        let-go => { Desk.let-go("colour match"); }
+    }
+}
+
+export component WideSettings inherits Rectangle {
+    background: T.panel;
+    clip: true;
+    // An empty spot here isn't a press on what's under it.
+    TouchArea { }
+
+    property <bool> low: root.height < 710px;
+    changed low => { SetRows.low = root.low; }
+    init => {
+        SetRows.low = root.low;
+        Desk.setup-opened();
+        if (Desk.dock-available) { Desk.check-dock(); }
+    }
+    // Keep shortcut and taskbar state current while Settings is open, matching Setup and TaskbarSwitch in window.slint.
+    Timer { interval: 1s; running: !Desk.asleep; triggered => { Desk.setup-opened(); } }
+    Timer { interval: 3s; running: !Desk.asleep && Desk.dock-available && !Desk.dock-busy; triggered => { Desk.check-dock(); } }
+
+    // Column widths match rocker-edge-set.png (640, 640, 680, 452 at 2412px) and scale cleanly down to 2252px.
+    property <length> col-general: Desk.private-build ? root.width * 640 / 2412 : root.width * 0.40;
+    property <length> col-shortcuts: Desk.private-build ? root.width * 640 / 2412 : root.width * 0.40;
+    property <length> col-match: Desk.private-build ? root.width * 680 / 2412 : 0px;
+    property <length> col-about: root.width - root.col-general - root.col-shortcuts - root.col-match;
+
+    // Taskbar status words, identical to TaskbarSwitch in window.slint.
+    property <string> dock-status: Desk.dock-busy
+        ? (Desk.dock-pending ? "Canceling the switch…" : Desk.dock-selected ? "Restoring Windows’ taskbar…" : "Switching to Rocker’s taskbar…")
+        : Desk.dock-error != "" ? Desk.dock-error
+        : !Desk.dock-known ? "Checking the taskbar…"
+        : Desk.dock-note != "" ? Desk.dock-note
+        : Desk.dock-enabled ? "Turn off to bring Windows’ taskbar back" : "Replaces Windows’ taskbar";
+
+    // Dynamic Search shortcut label, identical to Setup in window.slint.
+    property <bool> search-other: Desk.search && Desk.search-words == "Ctrl+Alt+Space";
+    property <string> search-label: root.search-other ? "Search with Ctrl+Alt+Space"
+        : !Desk.search || Desk.search-words == "Alt+Space" ? "Search with Alt+Space"
+        : Desk.search-words == "No shortcut" ? "Search shortcut unavailable" : "Search with a shortcut";
+    property <string> search-tip: root.search-other ? "Rocker will switch back to Alt+Space when it’s available."
+        : Desk.search && Desk.search-words == "No shortcut" ? "Rocker will keep trying Alt+Space and Ctrl+Alt+Space."
+        : "If Alt+Space is busy, Rocker tries Ctrl+Alt+Space.";
+
+    // ---- Column 1: General ----
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.col-general;
+        height: parent.height;
+
+        WHead { x: 34px; y: 26px; width: parent.width - 68px; height: 44px; text: "General"; }
+
+        Flickable {
+            // The ring round what has the keyboard is a little outside it.
+            x: 30px;
+            y: 80px;
+            width: parent.width - 60px;
+            height: parent.height - (root.low ? 88px : 96px);
+            content-width: self.width;
+            content-height: gen-list.preferred-height;
+
+            gen-list := VerticalLayout {
+                x: 4px;
+                width: parent.width - 8px;
+                alignment: start;
+
+                if Desk.dock-available: SetSwitchRow {
+                    first: true;
+                    text: "Rocker’s taskbar";
+                    sub: root.dock-status;
+                    sub-bad: Desk.dock-error != "";
+                    enabled: Desk.dock-known && !Desk.dock-busy;
+                    on: Desk.dock-enabled || Desk.dock-pending;
+                    visual-on: Desk.dock-busy ? !Desk.dock-selected : (Desk.dock-enabled || Desk.dock-pending);
+                    clicked => { Desk.switch-dock(!Desk.dock-selected); }
+                }
+                if Desk.has-sign-in: SetSwitchRow {
+                    first: !Desk.dock-available;
+                    text: "Start with Windows";
+                    on: Desk.sign-in;
+                    clicked => { Desk.flip("sign-in"); }
+                }
+                if Desk.private-build: SetSwitchRow {
+                    first: !Desk.dock-available && !Desk.has-sign-in;
+                    text: "Lights off while the PC is locked";
+                    on: Desk.lock-off;
+                    clicked => { Desk.flip("lock-off"); }
+                }
+                SetSwitchRow {
+                    first: !Desk.dock-available && !Desk.has-sign-in && !Desk.private-build;
+                    text: "Keep running when I close the window";
+                    on: Desk.stay;
+                    clicked => { Desk.flip("stay"); }
+                }
+                SetSwitchRow {
+                    text: "Mic controls and tray icon";
+                    tip: "Which apps are listening, and one switch that mutes every microphone";
+                    on: Desk.mic;
+                    clicked => { Desk.flip("mic"); }
+                }
+                if Desk.private-build: SetSwitchRow {
+                    text: "Lights red while an app is listening";
+                    sub: "Keyboard and mousemat";
+                    label: "Keyboard and mousemat red while an app is listening";
+                    on: Desk.red-listening;
+                    clicked => { Desk.flip("red-listening"); }
+                }
+                if Desk.private-build: SetSwitchRow {
+                    text: "Exit Steam after I close its window";
+                    tip: "Leaves Steam running during games, downloads, and calls";
+                    on: Desk.steam-leaves;
+                    clicked => { Desk.flip("steam-leaves"); }
+                }
+                SetActionRow {
+                    text: "Icon by the clock";
+                    action: "Windows settings";
+                    action-label: "Open Windows taskbar settings";
+                    action-tip: "Choose which icons appear by the clock.";
+                    clicked => { Desk.show-icon(); }
+                }
+            }
+        }
+    }
+
+    // ---- Column 2: Shortcuts ----
+    Rectangle {
+        x: root.col-general;
+        y: 0px;
+        width: root.col-shortcuts;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
+        WHead { x: 34px; y: 26px; width: parent.width - 68px; height: 44px; text: "Shortcuts"; }
+
+        Flickable {
+            // The ring round what has the keyboard is a little outside it.
+            x: 30px;
+            y: 80px;
+            width: parent.width - 60px;
+            height: parent.height - (root.low ? 88px : 96px);
+            content-width: self.width;
+            content-height: short-list.preferred-height;
+
+            short-list := VerticalLayout {
+                x: 4px;
+                width: parent.width - 8px;
+                alignment: start;
+
+                if Desk.can-take-over: SetSwitchRow {
+                    first: true;
+                    text: "Open Running now instead of Task Manager";
+                    sub: "Ctrl+Shift+Esc";
+                    tip: "Windows asks before switching. If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
+                    on: Desk.takes-over;
+                    clicked => { Desk.take-over(); }
+                }
+                SetSwitchRow {
+                    first: !Desk.can-take-over;
+                    text: root.search-label;
+                    tip: root.search-tip;
+                    on: Desk.search;
+                    clicked => { Desk.flip("search"); }
+                }
+                if Desk.search: WideSearchHistory { }
+                SetSwitchRow {
+                    text: "Preview a file with Space";
+                    tip: "Press Space again to close the preview in File Explorer or on the desktop. Rocker pauses previews while PowerToys runs.";
+                    on: Desk.space;
+                    clicked => { Desk.flip("space"); }
+                }
+                SetSwitchRow {
+                    text: "Clipboard history with Win+V";
+                    tip: "Turning this on disables Windows clipboard history and may clear older copies. Rocker pauses the shortcut in games and full-screen apps.";
+                    on: Desk.win-v;
+                    clicked => { Desk.flip-win-v(); }
+                }
+                SetActionRow {
+                    text: Desk.win-v-needs-history ? "Turn on clipboard history to use Win+V." : "Clipboard history, Ctrl+Alt+V";
+                    action: "Open history";
+                    action-label: "Open clipboard history";
+                    clicked => { Desk.win-v-needs-history = false; Desk.panel = ""; Desk.ask-tray("clips"); }
+                }
+                SetActionRow {
+                    text: Desk.output-keys == "" ? "Switch the sound output" : "Switch the sound output, " + Desk.output-keys;
+                    action: Desk.output-keys == "" ? "Set a shortcut" : "Change";
+                    action-label: Desk.output-keys == "" ? "Set a shortcut that switches the sound output" : "Change the shortcut that switches the sound output";
+                    clicked => { Desk.ask-tray("output-keys"); }
+                }
+                SetActionRow {
+                    text: "Windows Task Manager";
+                    action: "Open Task Manager";
+                    action-label: "Open Windows Task Manager";
+                    clicked => { Desk.panel = ""; Desk.windows-own(); }
+                }
+            }
+        }
+    }
+
+    // ---- Column 3: Color match (private build only) ----
+    if Desk.private-build: Rectangle {
+        x: root.col-general + root.col-shortcuts;
+        y: 0px;
+        width: root.col-match;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
+        WHead { x: 34px; y: 26px; width: parent.width - 68px; height: 44px; text: "Color match"; }
+
+        Flickable {
+            x: 30px;
+            y: 84px;
+            width: parent.width - 60px;
+            height: parent.height - 100px;
+            content-width: self.width;
+            content-height: match-list.preferred-height;
+
+            match-list := VerticalLayout {
+                x: 4px;
+                width: parent.width - 8px;
+                alignment: start;
+                spacing: 22px;
+
+                FitSeg {
+                    options: Desk.memory-count == 2
+                        ? ["Keyboard", "Mousemat", "Motherboard", "Memory"]
+                        : ["Keyboard", "Mousemat", "Motherboard"];
+                    chosen: Desk.match-light;
+                    picked(n) => { Desk.match-picked(n); }
+                }
+
+                WideTuneRow {
+                    which: 0;
+                    name: "Depth";
+                    value: Desk.depth / 100;
+                    says: round(Desk.depth) + "%";
+                }
+                WideTuneRow {
+                    which: 1;
+                    name: "Warmth";
+                    value: Desk.warmth / 100 + 0.5;
+                    says: Desk.warmth > 0 ? round(Desk.warmth) + " warmer"
+                        : Desk.warmth < 0 ? round(-Desk.warmth) + " cooler" : "0";
+                }
+                WideTuneRow {
+                    which: 2;
+                    name: "Tint";
+                    value: Desk.tint / 100 + 0.5;
+                    says: Desk.tint > 0 ? round(Desk.tint) + " pinker"
+                        : Desk.tint < 0 ? round(-Desk.tint) + " greener" : "0";
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    BigBtn {
+                        height: 58px;
+                        letters: 22px;
+                        text: "Show white";
+                        clicked => { Desk.try-colour("FFFFFF"); }
+                    }
+                    BigBtn {
+                        height: 58px;
+                        letters: 22px;
+                        text: "Reset";
+                        clicked => { Desk.tune-reset(); }
+                    }
+                }
+
+                // Motherboard 5V header colour orders (shown when Motherboard is chosen and orders exist).
+                if Desk.match-light == 2 && Desk.orders.length > 0: VerticalLayout {
+                    spacing: 12px;
+                    Rectangle { height: 1px; background: T.rule; }
+                    HorizontalLayout {
+                        height: 58px;
+                        spacing: 12px;
+                        Press {
+                            horizontal-stretch: 1;
+                            label: "Color order, 5V headers";
+                            tip: "Change this if red shows as another color. The two 12V headers have no order to set.";
+                            WBold { x: 0px; width: parent.width; font-size: 22px; text: "Color order, 5V headers"; accessible-role: none; }
+                        }
+                        BigBtn {
+                            height: 58px;
+                            letters: 21px;
+                            text: "Show red";
+                            clicked => { Desk.try-colour("FF0000"); }
+                        }
+                    }
+                    for o[i] in Desk.orders: HorizontalLayout {
+                        height: 58px;
+                        spacing: 14px;
+                        W { width: 68px; font-size: 22px; text: "5V " + (i + 1); }
+                        FitSeg {
+                            horizontal-stretch: 1;
+                            tall: 58px;
+                            letters: 19px;
+                            options: Desk.order-names;
+                            chosen: o;
+                            picked(n) => { Desk.order-picked(i, n); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Column 4: About ----
+    Rectangle {
+        x: root.col-general + root.col-shortcuts + root.col-match;
+        y: 0px;
+        width: root.col-about;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
+        WHead { x: 34px; y: 26px; width: parent.width - 68px; height: 44px; text: "About"; }
+
+        HorizontalLayout {
+            x: 34px;
+            y: 94px;
+            width: parent.width - 68px;
+            height: 84px;
+            spacing: 20px;
+            alignment: start;
+
+            Image {
+                width: 84px;
+                height: 84px;
+                source: Theme.mark(-1, 0, self.width, Theme.version);
+                accessible-role: image;
+                accessible-label: "Rocker";
+            }
+            Text {
+                height: 84px;
+                color: T.ink;
+                font-size: 48px;
+                font-weight: 600;
+                vertical-alignment: center;
+                text: "Rocker";
+                accessible-role: none;
+            }
+        }
+
+        WSoft {
+            x: 34px;
+            y: 200px;
+            width: parent.width - 68px;
+            height: 36px;
+            font-size: 24px;
+            text: "Version 0.3.0";
+        }
+    }
+}

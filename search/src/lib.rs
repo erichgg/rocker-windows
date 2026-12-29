@@ -132,7 +132,7 @@ pub struct Search {
 }
 
 impl Search {
-    /// Returns at once. The saved list is ready within a moment, and everything is read again behind it.
+    /// Returns at once. The saved list is ready within a moment, while the watcher catches up.
     pub fn start(config: Config, host: Arc<dyn Host>) -> Search {
         let search = Search::start_with(config, host, Arc::new(act::Real));
         Search::warm_up();

@@ -126,6 +126,15 @@ fn a_refused_changed_parent_cannot_be_reported_as_current() {
 }
 
 #[test]
+fn an_initial_failure_must_not_become_a_refusal() {
+    let f = Fixture(scratch("review-mixed-parent"));
+    let place = walk::Place::of(f.0.to_str().unwrap(), &[]).unwrap();
+    let drive = journal::Drive::open(&place.path).unwrap();
+    let changes = drive.since(journal::Mark { list: 0, next: -3 }, 1).unwrap();
+    assert_eq!(drive.changed_parent(*changes.inside.iter().next().unwrap()), Err(journal::Lookup::Unknown));
+}
+
+#[test]
 fn oversized_text_history_never_becomes_a_successful_scan() {
     let f = Fixture(scratch("review-history-limit"));
     let day = Day::read("2026-12-28").unwrap();

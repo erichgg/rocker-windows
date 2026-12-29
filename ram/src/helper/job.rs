@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::guard::{APPLY, COLOURS, DIRECT, DIRECTION, EFFECT, Guard, Place, Result, SPEED, Wires};
+use crate::guard::{APPLY, COLOURS, DIRECT, DIRECTION, EFFECT, For, Guard, Place, Result, SPEED, Wires};
 use crate::wire::{Answer, Ask, LIGHTS, Seen, Show, Speed, Stick};
 
 /// Only opening the controller can ask for a retry. Once open, every failure stops the command.
@@ -11,6 +11,10 @@ pub enum OpenError {
     Busy(String),
     Failed(String),
 }
+
+/// The chip's numbers for its own effects.
+const SPECTRUM: u8 = 4;
+const WAVE: u8 = 5;
 
 /// This PC, or a made-up one.
 pub trait Pc {
@@ -25,6 +29,10 @@ pub trait Pc {
 const STILL_TRUE: Duration = Duration::from_secs(10);
 
 /// What this run of the helper remembers. The helper ends soon after the last command, and this goes with it.
+///
+/// Decision: `shown` is the one place that knows what the sticks show, for Rocker too. None is "nobody knows", and then a colour
+/// he asks for always goes out whole. Every command starts by taking it out, and only one that ends well puts it back, so nothing
+/// that goes wrong on the way can leave it standing.
 #[derive(Default)]
 pub struct Job {
     named: Vec<Place>,
@@ -32,8 +40,16 @@ pub struct Job {
 }
 
 impl Job {
+    /// The caller never got its answer.
+    pub fn forget(&mut self) {
+        self.shown = None;
+    }
+
     pub fn run(&mut self, ask: Ask, pc: &mut impl Pc) -> Answer {
         let shown = self.shown.take().filter(|(_, at)| at.elapsed() < STILL_TRUE);
+        if ask == Ask::Forget {
+            return Answer::Done;
+        }
         if let (Ask::Show(new), Some((old, _))) = (ask, shown)
             && new == old
         {
@@ -64,14 +80,17 @@ impl Job {
     }
 
     fn go(&mut self, ask: Ask, mut shown: Option<(Show, Instant)>, wires: impl Wires) -> Result<Answer> {
-        let mut g = Guard::new(wires, &self.named)?;
+        let what_for = if let Ask::Show(_) = ask { For::Colour } else { For::Look };
+        let mut g = Guard::new(wires, &self.named, what_for)?;
         if g.prove_sticks()? {
             shown = None;
         }
         self.named = g.named().to_vec();
         let Ask::Show(new) = ask else {
             let seen = [see(&mut g, Place::First)?, see(&mut g, Place::Second)?];
-            self.shown = shown;
+            // Something else changed the sticks if they show anything but what's remembered. Then it's forgotten, so asking for the
+            // same colour again sends it. Nothing is sent from here.
+            self.shown = shown.filter(|(old, _)| seen.iter().enumerate().all(|(i, now)| shows(now, *old, i)));
             return Ok(Answer::Found(seen));
         };
         for (i, at) in Place::STICKS.into_iter().enumerate() {
@@ -93,6 +112,15 @@ fn colours(show: Show, stick: usize) -> Option<Stick> {
     }
 }
 
+/// Whether what was read back is what this look should be. A moving look's speed and direction aren't read back.
+fn shows(seen: &Seen, show: Show, stick: usize) -> bool {
+    match show {
+        Show::Colours(_) | Show::Off => seen.direct && Some(seen.colours) == colours(show, stick),
+        Show::Wave { .. } => !seen.direct && seen.effect == WAVE,
+        Show::Spectrum(_) => !seen.direct && seen.effect == SPECTRUM,
+    }
+}
+
 /// Only the lights that differ from what this stick is already following.
 fn paint<W: Wires>(g: &mut Guard<W>, at: Place, now: &Stick, was: Option<Stick>) -> Result<()> {
     if was.is_none() {
@@ -109,8 +137,8 @@ fn paint<W: Wires>(g: &mut Guard<W>, at: Place, now: &Stick, was: Option<Stick>)
 
 fn move_by_itself<W: Wires>(g: &mut Guard<W>, at: Place, show: Show) -> Result<()> {
     let (effect, speed, back) = match show {
-        Show::Wave { back, speed } => (5, speed, back),
-        Show::Spectrum(speed) => (4, speed, false),
+        Show::Wave { back, speed } => (WAVE, speed, back),
+        Show::Spectrum(speed) => (SPECTRUM, speed, false),
         Show::Colours(_) | Show::Off => unreachable!("those are painted"),
     };
     // 0 is the fastest and 4 the slowest.
@@ -140,7 +168,7 @@ pub fn look(pc: &mut impl Pc, say: &mut dyn FnMut(String)) -> Result<()> {
         return Err(format!("{game} is running, so the driver wasn't opened. Close it and run this again"));
     }
     let wires = pc.open().map_err(|e| match e { OpenError::Busy(why) | OpenError::Failed(why) => why })?;
-    let mut g = Guard::new(wires, &[])?;
+    let mut g = Guard::new(wires, &[], For::Look)?;
     say("The memory wires are Intel's 8086:7A23, as expected.".into());
     say("SPD Write Disable is on, so the memory's identity chips are protected.".into());
     let mut good = Vec::new();

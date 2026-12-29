@@ -1,0 +1,99 @@
+# What he can do to a busy window, and what has to come of it. Read by the test in last_word.rs.
+#
+# name ; what the window has read, up to the close that gets through | what's still waiting then ; when he closed it last ; the
+# requests that are done with, because he closed it after them. Any other one opens it again.
+#
+# The times are Windows' milliseconds, after the @. A window that wakes reads what's posted first, and then his clicks and keys. It
+# wakes at 5000.
+#
+#   askN@t             he asked for the window, request number N
+#   askN:h@t           the same, and it says he asked at h, because it got here later or was sent on
+#   down@t up@t        the button on the X. up-off is up on the title, down-min is down on the button that minimises, and down-title
+#                      is down on the title
+#   down-client@t      down inside the window, and up-client is up there. cancel and capture-lost are Windows ending a press
+#   box@t box-gone@t   a file box opens over the window and keeps it off, and it goes. cancel:h@t, or any of these four, is from
+#                      another program, and it can have been at any moment from h to t
+#   f4@t               Alt+F4. held-f4 is the key repeating, and bare-f4 is F4 without Alt
+#   shut:h@t           what Rocker posts at t for an X or Alt+F4 from h
+#   taskbar@t close@t  the taskbar's own Close, and WM_CLOSE. sent@t is a WM_CLOSE that's sent straight in, and has no place in the line
+#   off:h@t            the WM_CLOSE the tray posts at t when he turned Rocker off at h
+#   off-now            first in the line of what's waiting: a file box keeps the window off
+
+1 closed and asked for, X ; ask1@200 down@90 up@100 shut:100@5000 | nothing ; 100 ;
+1 closed and asked for, Alt+F4 ; ask1@200 f4@100 shut:100@5000 | nothing ; 100 ;
+1 closed and asked for, taskbar ; taskbar@100 | ask1@200 ; 100 ;
+2 asked for and closed, X ; ask1@100 down@190 up@200 shut:200@5000 | nothing ; 200 ; 1
+2 asked for and closed, Alt+F4 ; ask1@100 f4@200 shut:200@5000 | nothing ; 200 ; 1
+2 asked for and closed, taskbar ; ask1@100 taskbar@200 | nothing ; 200 ; 1
+3 closed, asked for, and closed, taskbar ; taskbar@100 | ask1@200 taskbar@300 ; 300 ; 1
+3 closed, asked for, and closed, WM_CLOSE ; close@100 | ask1@200 close@300 ; 300 ; 1
+4 closed, asked for, and closed, X ; ask1@200 down@90 up@100 shut:100@5000 | down@290 up@300 ; 300 ; 1
+4 closed, asked for, and closed, Alt+F4 ; ask1@200 f4@100 shut:100@5000 | f4@300 ; 300 ; 1
+4 the X, asked for, and Alt+F4 ; ask1@200 down@90 up@100 shut:100@5000 | f4@300 ; 300 ; 1
+4 Alt+F4, asked for, and the X ; ask1@200 f4@100 shut:100@5000 | down@290 up@300 ; 300 ; 1
+4 the X, asked for, and the taskbar ; ask1@200 taskbar@300 | down@90 up@100 ; 300 ; 1
+4 the taskbar, asked for, and the X ; taskbar@100 | ask1@200 down@290 up@300 ; 300 ; 1
+4 the same, and the last was read too ; ask1@200 down@90 up@100 down@290 up@300 shut:100@5000 | shut:300@5000 ; 300 ; 1
+5 closed twice and asked for, X ; ask1@300 down@90 up@100 shut:100@5000 | down@190 up@200 ; 200 ;
+5 the same, and both were read ; ask1@300 down@90 up@100 down@190 up@200 shut:100@5000 | shut:200@5000 ; 200 ;
+5 closed twice and asked for, Alt+F4 ; ask1@300 f4@100 shut:100@5000 | f4@200 ; 200 ;
+5 the same, and both were read ; ask1@300 f4@100 f4@200 shut:100@5000 | shut:200@5000 ; 200 ;
+5 closed twice and asked for, taskbar ; taskbar@100 | taskbar@200 ask1@300 ; 200 ;
+6 the X, Alt+F4, and asked for ; ask1@300 down@90 up@100 shut:100@5000 | f4@200 ; 200 ;
+6 Alt+F4, the X, and asked for ; ask1@300 f4@100 shut:100@5000 | down@190 up@200 ; 200 ;
+7 closed, asked for, closed, and asked for, X ; ask1@200 ask2@400 down@90 up@100 shut:100@5000 | down@290 up@300 ; 300 ; 1
+7 closed, asked for, closed, and asked for, taskbar ; taskbar@100 | ask1@200 taskbar@300 ask2@400 ; 300 ; 1
+12 turned off and started again ; off:100@100 | off:100@200 ask1@250 off:100@300 off:100@400 ; 100 ;
+12 asked for and then turned off ; ask1@50 off:100@100 | off:100@200 ; 100 ; 1
+13 down on the X and up beside it ; taskbar@100 | ask1@200 down@290 up-off@300 ; 100 ;
+13 up on the X without going down there ; taskbar@100 | ask1@200 up@300 ; 100 ;
+13 down on another button and up on the X ; taskbar@100 | ask1@200 down-min@290 up@300 ; 100 ;
+13 it went down on the X before the close got through ; ask1@200 down@90 taskbar@95 | up@300 ; 300 ; 1
+F4 without Alt ; taskbar@100 | ask1@200 bare-f4@300 ; 100 ;
+Alt+F4 held down ; ask1@600 f4@100 shut:100@5000 | held-f4@500 held-f4@700 ; 100 ;
+minimised, and not closed ; taskbar@100 | ask1@200 minimise@300 ; 100 ;
+a file box keeps it off, and he tries every way ; close@100 | off-now ask1@200 taskbar@300 down@310 up@320 f4@330 shut:340@5000 ; 100 ;
+a file box keeps it off, and WM_CLOSE closes it all the same ; close@100 | off-now ask1@200 close@300 ; 300 ; 1
+asked for and closed in one tick, taskbar ; ask1@100 taskbar@100 | nothing ; 100 ; 1
+closed and asked for in one tick, taskbar ; taskbar@100 | ask1@100 ; 100 ;
+asked for and closed in one tick, X ; ask1@100 down@90 up@100 shut:100@5000 | nothing ; 100 ;
+two posts in one tick, asked for and then closed ; close@50 | ask1@100 close@100 ; 100 ; 1
+two posts in one tick, closed and then asked for ; close@50 | close@100 ask1@100 ; 100 ;
+two posts in one tick, asked for and then the taskbar ; close@50 | ask1@100 taskbar@100 ; 100 ; 1
+two posts in one tick, the taskbar and then asked for ; close@50 | taskbar@100 ask1@100 ; 100 ;
+the X in the tick of a request, and a close posted after both ; ask1@100 down@90 up@100 shut:100@100 | close@100 ; 100 ; 1
+the X let go beside it, and a stray release on it ; close@50 | ask1@100 down@150 up-off@160 up@220 ; 50 ;
+the X let go beside it, down on the title, and up on the X ; close@50 | ask1@100 down@150 up-off@160 down-title@210 up@220 ; 50 ;
+the X and a close posted after it in the tick of a request, and both got through ; ask1@100 shut:100@100 close@100 | nothing ; 100 ; 1
+Alt+F4 in the tick of a request, and a close posted after both ; ask1@100 f4@100 shut:100@100 | close@100 ; 100 ; 1
+a file box keeps it off, and he asks five times before a close in the same tick ; close@50 | off-now ask1@100 ask2@100 ask3@100 ask4@100 ask5@100 close@100 ; 100 ; 1 2 3 4 5
+down on the X, then only down on the title, and a stray release on the X ; close@50 | ask1@100 down@120 down-title@130 up@160 ; 50 ;
+down on the X, then down inside the window, and a stray release on the X ; close@50 | ask1@100 down@120 down-client@130 up@160 ; 50 ;
+down on the X, up inside the window, and a stray release on the X ; close@50 | ask1@100 down@120 up-client@130 up@160 ; 50 ;
+Windows ends the press before the close got through, and a stray release on the X ; ask1@150 down@120 cancel@130 taskbar@140 | up@160 ; 140 ;
+the press loses the mouse before the close got through, and a stray release on the X ; ask1@150 down@120 capture-lost@130 taskbar@140 | up@160 ; 140 ;
+down on the X was read, it comes up there, and then he clicks inside the window ; ask1@150 down@120 taskbar@140 | up@160 down-client@170 up-client@180 ; 160 ; 1
+down on the X was read, then a cancel, and a stray release ; down@40 close@50 | ask1@100 cancel@120 up@140 ; 50 ;
+down on the X was read, it loses the mouse, and a stray release ; down@40 close@50 | ask1@100 capture-lost@120 up@140 ; 50 ;
+the whole press waits, with a cancel in it ; close@50 | ask1@100 down@150 cancel@160 up@220 ; 50 ;
+the whole press waits, and it loses the mouse ; close@50 | ask1@100 down@150 capture-lost@160 up@220 ; 50 ;
+a cancel, and then he presses the X ; close@50 | ask1@100 cancel@140 down@150 up@220 ; 220 ; 1
+he presses the X, and then a cancel ; close@50 | ask1@100 down@150 up@220 cancel@230 ; 220 ; 1
+a cancel in the tick of the release, so it can't be told ; close@50 | ask1@100 down@150 cancel@220 up@220 ; 50 ;
+another program's cancel, and it can have been in the press ; down@40 close@50 | ask1@100 cancel:60@5000 up@140 ; 50 ;
+another program's cancel, and it can only have been after the press ; close@50 | ask1@100 down@150 up@220 cancel:300@5000 ; 220 ; 1
+the taskbar, and then a file box opens ; close@50 | ask1@100 taskbar@120 box@200 ; 120 ; 1
+the X, and then a file box opens ; close@50 | ask1@100 down@110 up@120 cancel@200 box@200 ; 120 ; 1
+Alt+F4, and then a file box opens ; close@50 | ask1@100 f4@120 box@200 ; 120 ; 1
+the X was read, and a file box opens before its close is ; close@50 | ask1@100 box@150 shut:120@5000 ; 120 ; 1
+a file box is open, he tries every way, and it goes ; close@50 | ask1@100 taskbar@110 down@120 up@130 f4@140 box-gone@200 ; 50 ;
+a file box goes, and then he presses the X ; close@50 | ask1@100 taskbar@110 box-gone@200 down@210 up@220 ; 220 ; 1
+a file box opens and goes, and he tries in between and after it ; close@50 | ask1@100 box@110 taskbar@120 box-gone@130 ask2@140 taskbar@150 ask3@160 ; 150 ; 1 2
+down on the X under a file box, and up when it's gone ; close@50 | ask1@100 down@120 box-gone@130 up@140 ; 50 ;
+a plain close under a file box that goes later ; close@50 | ask1@100 close@120 box-gone@130 ; 120 ; 1
+another program lets the window on again, and it can have been before or after he tried ; close@50 | ask1@100 taskbar@120 box-gone:60@5000 ; 50 ;
+a second close is sent straight in while the line is read ; close@50 ask1@100 sent@150 | nothing ; 150 ; 1
+a second close is sent straight in, and then he asks ; close@50 sent@150 | ask1@200 ; 150 ;
+2 asked for and then closed, and the request got here after the close ; ask1:100@300 taskbar@200 | nothing ; 200 ; 1
+2 the same, and it was still waiting ; taskbar@200 | ask1:100@300 ; 200 ; 1
+1 closed and asked for, and it says when ; taskbar@100 | ask1:200@300 ; 100 ;

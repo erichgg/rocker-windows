@@ -1,0 +1,1167 @@
+// Search and Start in the wide layout, for a finger. Uses the same Finder global and callbacks as SearchPage in pickers.slint.
+// Home mode matches rocker-edge-search.png (Pinned grid, Recent list, Memory bars); typing or All apps shows results with
+// the full Preview / App details pane beside them.
+
+import { T, I, Icon, Tip, Wide } from "parts.slint";
+import { Finder, SearchRow, Kid, Use, RecentFile } from "pickers.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn } from "touch.slint";
+
+// Lucide icons (ISC licence) used on Search (file and moon for Sleep).
+global SearchMarks {
+    out property <string> file: "M6 22a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2h8a2.4 2.4 0 0 1 1.704 0.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1 -2 2zM14 2v5a1 1 0 0 0 1 1h5";
+    out property <string> moon: "M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35z";
+}
+
+// Clear button for the inline "Clear Search history?" confirmation: checks Finder.clear-press() on pointer down, matching KeyBtn.
+component ClearConfirmBtn inherits Rectangle {
+    in property <bool> selected;
+    callback confirmed();
+    height: 58px;
+    width: words.preferred-width + 48px;
+    border-radius: 14px;
+    background: touch.pressed ? T.hot-hover : T.hot;
+    border-width: root.selected ? 3px : 0px;
+    border-color: T.ink;
+    accessible-role: button;
+    accessible-label: "Clear Search history";
+    accessible-action-default => { root.confirmed(); }
+
+    words := WBold {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        font-size: 22px;
+        color: T.on-hot;
+        text: "Clear";
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        property <bool> ready;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                Tip.clicks += 1;
+                self.ready = Finder.clear-press();
+            }
+        }
+        clicked => {
+            if (self.ready) { root.confirmed(); }
+        }
+    }
+}
+
+// One pinned app tile in the 5-column grid (rocker-edge-search.png).
+component WidePinTile inherits Tap {
+    in property <SearchRow> it;
+    in property <bool> selected;
+    in property <int> number;
+    in property <int> total;
+    corner: 18px;
+    fill: T.ctl;
+    lit: T.ctl-hover;
+    on: false;
+    about: root.it.id;
+    accessible-role: list-item;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-item-index: root.number;
+    accessible-item-count: root.total;
+    label: root.it.name + ", " + root.it.verb;
+
+    if root.it.has-picture: Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - 110px) / 2;
+        width: 72px;
+        height: 72px;
+        source: root.it.picture;
+        accessible-role: none;
+    }
+    if !root.it.has-picture: Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - 104px) / 2;
+        size: 56px;
+        shape: root.it.shape != "" ? root.it.shape : I.app;
+        colour: root.it.colour.alpha > 0 ? root.it.colour : T.ink;
+    }
+    WBold {
+        x: 12px;
+        y: parent.height - 46px;
+        width: parent.width - 24px;
+        height: 32px;
+        horizontal-alignment: center;
+        font-size: 22px;
+        text: root.it.name;
+        accessible-role: none;
+    }
+    if root.selected: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: 20px;
+        border-width: 3px;
+        border-color: T.ink;
+    }
+}
+
+// One recent file row in the middle column of Home mode (rocker-edge-search.png).
+component WideRecentRow inherits Tap {
+    in property <SearchRow> it;
+    in property <bool> selected;
+    in property <bool> first;
+    in property <int> number;
+    in property <int> total;
+    height: 82px;
+    corner: 14px;
+    fill: root.selected ? T.ctl : transparent;
+    lit: T.ctl-hover;
+    on: false;
+    about: root.it.id;
+    accessible-role: list-item;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-item-index: root.number;
+    accessible-item-count: root.total;
+    label: root.it.name + (root.it.near != "" ? ", " + root.it.near : "") + (root.it.when != "" ? ", " + root.it.when : "");
+
+    if !root.first: Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: T.rule; }
+
+    if root.it.has-picture: Image {
+        x: 12px;
+        width: 38px;
+        height: 38px;
+        source: root.it.picture;
+        accessible-role: none;
+    }
+    if !root.it.has-picture: Icon {
+        x: 14px;
+        size: 32px;
+        shape: root.it.shape != "" ? root.it.shape : SearchMarks.file;
+        colour: T.soft;
+    }
+
+    Rectangle {
+        x: 64px;
+        width: when-label.x - self.x - 12px;
+        height: 58px;
+        WBold {
+            x: 0px;
+            y: 2px;
+            width: parent.width;
+            height: 30px;
+            font-size: 23px;
+            text: root.it.name;
+            accessible-role: none;
+        }
+        WSoft {
+            x: 0px;
+            y: 34px;
+            width: parent.width;
+            height: 24px;
+            font-size: 19px;
+            text: root.it.near;
+            accessible-role: none;
+        }
+    }
+
+    when-label := WSoft {
+        x: parent.width - self.width - 12px;
+        width: min(self.preferred-width, 130px);
+        horizontal-alignment: right;
+        font-size: 21px;
+        text: root.it.when;
+        accessible-role: none;
+    }
+
+    if root.selected: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 14px;
+        border-width: 2px;
+        border-color: T.ink;
+    }
+}
+
+// One search or All-apps result row (with highlighted match and an amber Go button when chosen).
+component WideResultRow inherits Rectangle {
+    in property <SearchRow> it;
+    in property <bool> selected;
+    in property <int> number;
+    in property <int> total;
+    callback picked();
+    callback run();
+    height: 78px;
+
+    Tap {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        corner: 14px;
+        fill: root.selected ? T.ctl : transparent;
+        lit: T.ctl-hover;
+        on: false;
+        about: root.it.id;
+        accessible-role: list-item;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.selected;
+        accessible-item-index: root.number;
+        accessible-item-count: root.total;
+        label: root.it.name + (root.it.near != "" ? ", " + root.it.near : "") + ", " + root.it.verb;
+        clicked => {
+            if (root.selected) { root.run(); } else { root.picked(); }
+        }
+
+        if root.it.has-picture: Image {
+            x: 16px;
+            width: 44px;
+            height: 44px;
+            source: root.it.picture;
+            accessible-role: none;
+        }
+        if !root.it.has-picture: Rectangle {
+            x: 16px;
+            width: 44px;
+            height: 44px;
+            border-radius: 10px;
+            background: T.ctl-hover;
+            Icon {
+                size: 28px;
+                shape: root.it.shape != "" ? root.it.shape : I.app;
+                colour: root.it.colour.alpha > 0 ? root.it.colour : T.ink;
+            }
+        }
+
+        // Name with highlighted hit substring, and location/detail underneath or beside.
+        Rectangle {
+            x: 78px;
+            width: (root.selected ? go-btn.x : verb-text.x) - self.x - 16px;
+            height: parent.height;
+            clip: true;
+
+            property <bool> has-near: root.it.near != "";
+            Rectangle {
+                x: 0px;
+                y: parent.has-near ? 10px : (parent.height - 32px) / 2;
+                width: parent.width;
+                height: 32px;
+                clip: true;
+
+                before := W {
+                    x: 0px;
+                    width: self.text == "" ? 0px : min(self.preferred-width, parent.width);
+                    height: parent.height;
+                    font-size: 24px;
+                    text: root.it.before;
+                    accessible-role: none;
+                }
+                hit := WBold {
+                    x: before.width;
+                    width: self.text == "" ? 0px : min(self.preferred-width, parent.width - self.x);
+                    height: parent.height;
+                    font-size: 24px;
+                    text: root.it.hit;
+                    accessible-role: none;
+                }
+                W {
+                    x: hit.x + hit.width;
+                    width: min(self.preferred-width, parent.width - self.x);
+                    height: parent.height;
+                    font-size: 24px;
+                    text: root.it.after;
+                    accessible-role: none;
+                }
+                if root.it.hit != "" && hit.width > 0px: Rectangle {
+                    x: hit.x;
+                    y: parent.height - 3px;
+                    width: hit.width;
+                    height: 2px;
+                    background: T.soft;
+                }
+            }
+            if root.it.near != "": WSoft {
+                x: 0px;
+                y: 44px;
+                width: parent.width;
+                height: 24px;
+                font-size: 19px;
+                text: root.it.near;
+                accessible-role: none;
+            }
+        }
+
+        verb-text := WSoft {
+            visible: !root.selected;
+            x: parent.width - self.width - 18px;
+            width: min(self.preferred-width, 160px);
+            font-size: 21px;
+            text: root.it.verb;
+            accessible-role: none;
+        }
+
+        if root.selected: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 14px;
+            border-width: 2px;
+            border-color: T.ink;
+        }
+    }
+
+    go-btn := BigBtn {
+        visible: root.selected;
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        height: 58px;
+        letters: 21px;
+        go: true;
+        text: root.it.verb != "" ? root.it.verb : "Open";
+        about: root.it.id;
+        clicked => { root.run(); }
+    }
+}
+
+// Right-side Preview pane for files, folders, text, pictures, and usage bars when searching.
+component WideFilePreview inherits Rectangle {
+    Flickable {
+        x: 34px;
+        y: 26px;
+        width: parent.width - 68px;
+        height: parent.height - (Finder.is-file ? 124px : 52px);
+        content-width: self.width;
+        content-height: preview-col.preferred-height;
+
+        preview-col := VerticalLayout {
+            width: parent.width;
+            spacing: 20px;
+            alignment: start;
+
+            // Picture preview
+            if Finder.picture.width > 0: Rectangle {
+                width: parent.width;
+                height: clamp(parent.width * Finder.picture.height / Finder.picture.width, 140px, 340px);
+                border-radius: 16px;
+                background: T.mat;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Finder.picture;
+                    image-fit: contain;
+                }
+            }
+
+            // Text preview
+            if Finder.picture.width == 0 && Finder.text != "": Rectangle {
+                width: parent.width;
+                height: min(320px, preview-words.preferred-height + 36px);
+                border-radius: 16px;
+                background: T.mat;
+                clip: true;
+                preview-words := Text {
+                    x: 20px;
+                    y: 18px;
+                    width: parent.width - 40px;
+                    color: T.ink;
+                    font-size: 22px;
+                    wrap: word-wrap;
+                    text: Finder.text;
+                }
+            }
+
+            // Folder contents
+            if Finder.kids.length > 0: Rectangle {
+                width: parent.width;
+                height: kids-list.preferred-height + 28px;
+                border-radius: 16px;
+                background: T.mat;
+                kids-list := VerticalLayout {
+                    x: 18px;
+                    y: 14px;
+                    width: parent.width - 36px;
+                    spacing: 10px;
+                    for kid in Finder.kids: HorizontalLayout {
+                        height: 30px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { size: 22px; shape: kid.dir ? I.folder : SearchMarks.file; colour: T.soft; }
+                        }
+                        W { horizontal-stretch: 1; font-size: 21px; text: kid.name; }
+                    }
+                    if Finder.more-kids > 0: WSoft { font-size: 20px; text: Finder.more-kids + " more"; }
+                }
+            }
+
+            // Usage bars (e.g. memory/resource results)
+            if Finder.uses.length > 0: Rectangle {
+                width: parent.width;
+                height: uses-list.preferred-height + 28px;
+                border-radius: 16px;
+                background: T.mat;
+                uses-list := VerticalLayout {
+                    x: 18px;
+                    y: 14px;
+                    width: parent.width - 36px;
+                    spacing: 16px;
+                    for u[i] in Finder.uses: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            WBold { horizontal-stretch: 1; font-size: 21px; text: u.name; }
+                            WSoft { width: self.preferred-width; font-size: 20px; text: u.amount; }
+                        }
+                        Rectangle {
+                            height: 12px;
+                            border-radius: 6px;
+                            background: T.ctl;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * clamp(u.share, 0, 1);
+                                height: 100%;
+                                border-radius: 6px;
+                                background: T.graph[mod(i, T.graph.length)];
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Metadata facts
+            if Finder.is-file && Finder.name != "": VerticalLayout {
+                spacing: 4px;
+                WSoft { font-size: 20px; text: "Name"; }
+                WBold { width: parent.width; font-size: 24px; wrap: word-wrap; text: Finder.name; }
+            }
+            if Finder.place != "": VerticalLayout {
+                spacing: 4px;
+                WSoft { font-size: 20px; text: "In"; }
+                W { width: parent.width; font-size: 22px; wrap: word-wrap; text: Finder.place; }
+            }
+            if Finder.changed != "": VerticalLayout {
+                spacing: 4px;
+                WSoft { font-size: 20px; text: "Changed"; }
+                W { width: parent.width; font-size: 22px; text: Finder.changed; }
+            }
+            if Finder.in-use != "": VerticalLayout {
+                spacing: 4px;
+                WSoft { font-size: 20px; text: "In use"; }
+                W { width: parent.width; font-size: 22px; wrap: word-wrap; text: Finder.in-use; }
+            }
+        }
+    }
+
+    if Finder.is-file: HorizontalLayout {
+        x: 34px;
+        y: parent.height - 84px;
+        width: parent.width - 68px;
+        height: 58px;
+        spacing: 14px;
+        alignment: start;
+
+        BigBtn {
+            height: 58px;
+            letters: 21px;
+            icon: I.folder;
+            text: "Show in folder";
+            clicked => { Finder.do("show"); }
+        }
+        BigBtn {
+            height: 58px;
+            letters: 21px;
+            icon: I.copy;
+            text: "Copy path";
+            clicked => { Finder.do("path"); }
+        }
+    }
+}
+
+// Right-side App details pane (New window, Pin/Unpin, Run as administrator, Open file location, Last files in it).
+component WideAppDetail inherits Rectangle {
+    Flickable {
+        x: 34px;
+        y: 26px;
+        width: parent.width - 68px;
+        height: parent.height - 52px;
+        content-width: self.width;
+        content-height: detail-col.preferred-height;
+
+    detail-col := VerticalLayout {
+        width: parent.width;
+        spacing: 22px;
+        alignment: start;
+
+        Rectangle {
+            width: parent.width;
+            height: 112px;
+            border-radius: 18px;
+            background: T.mat;
+            Image { x: 22px; y: 24px; width: 64px; height: 64px; source: Finder.app-icon; accessible-role: none; }
+            WHead { x: 106px; y: 22px; width: parent.width - 126px; height: 36px; text: Finder.name; }
+            WSoft { x: 106px; y: 60px; width: parent.width - 126px; height: 30px; font-size: 21px; text: Finder.app-state; }
+        }
+
+        // Actions in roomy touch rows.
+        VerticalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                BigBtn {
+                    height: 60px;
+                    letters: 21px;
+                    text: "New window";
+                    border-width: Finder.key-target == 3 ? 3px : 0px;
+                    border-color: T.ink;
+                    clicked => { Finder.app-action("new"); }
+                }
+                BigBtn {
+                    height: 60px;
+                    letters: 21px;
+                    text: Finder.app-pin != "" ? Finder.app-pin : "Pin";
+                    border-width: Finder.key-target == 4 ? 3px : 0px;
+                    border-color: T.ink;
+                    clicked => { Finder.app-action("pin"); }
+                }
+            }
+            if Finder.can-admin || Finder.can-locate: HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                if Finder.can-admin: BigBtn {
+                    height: 60px;
+                    letters: 21px;
+                    text: "Run as administrator";
+                    border-width: Finder.key-target == 5 ? 3px : 0px;
+                    border-color: T.ink;
+                    clicked => { Finder.app-action("admin"); }
+                }
+                if Finder.can-locate: BigBtn {
+                    height: 60px;
+                    letters: 21px;
+                    text: "Open file location";
+                    border-width: Finder.key-target == 6 ? 3px : 0px;
+                    border-color: T.ink;
+                    clicked => { Finder.app-action("location"); }
+                }
+            }
+        }
+
+        if Finder.app-files.length > 0: VerticalLayout {
+            spacing: 4px;
+            WSoft { height: 34px; font-size: 21px; text: "Last files in it"; }
+            for file[i] in Finder.app-files: Tap {
+                height: 64px;
+                corner: 12px;
+                fill: transparent;
+                lit: T.ctl-hover;
+                label: "Open " + file.name;
+                border-width: Finder.key-target == 7 + i ? 2px : 0px;
+                border-color: T.ink;
+                clicked => { Finder.recent-action(i); }
+                Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: T.rule; }
+                W { x: 12px; width: file-time.x - 24px; font-size: 22px; text: file.name; accessible-role: none; }
+                file-time := WSoft {
+                    x: parent.width - self.width - 12px;
+                    width: file.when == "" ? 0px : min(self.preferred-width, 130px);
+                    font-size: 20px;
+                    text: file.when;
+                    accessible-role: none;
+                }
+            }
+        }
+        }
+    }
+}
+
+export component WideSearch inherits Rectangle {
+    in property <bool> covered;
+    background: T.panel;
+    clip: true;
+
+    // Sizing, focus, and clear-cancel behavior matching SearchPage in app/ui/pickers.slint.
+    property <int> focus-request: Finder.focus-request;
+    changed focus-request => { search-input.focus(); }
+    changed covered => { if (root.covered) { Finder.key("cancel-clear"); } }
+    property <length> rem: T.rem;
+    function measure() { Finder.sized(root.width / 1px, root.height / 1px, T.rem / 1px); }
+    changed width => { root.measure(); }
+    changed height => { root.measure(); }
+    changed rem => { root.measure(); }
+    init => { root.measure(); if (!root.covered) { search-input.focus(); } }
+
+    // Inline clear-history keyboard toggle, matching SearchBody.
+    property <bool> clear-selected;
+    property <bool> asking: Finder.asking-clear;
+    changed asking => { root.clear-selected = false; }
+
+    // The next or the last rows of the results, by how many there's room for here.
+    property <int> rows-shown: 1;
+    property <bool> paged;
+    function page(by: int) {
+        if (Finder.home) { Finder.move(by, true); return; }
+        root.paged = true;
+        Finder.move(by * root.rows-shown, false);
+    }
+
+    // Delayed pending message (330ms one-shot, matching Field in search/ui/frame.slint).
+    property <string> pending: Finder.connecting != "" ? Finder.connecting
+        : Finder.detail-wait != "" ? Finder.detail-wait
+        : Finder.reading ? Finder.looking : "";
+    property <int> sel-key: Finder.detail-wait != "" && Finder.connecting == "" ? Finder.selection : 0;
+    property <string> announced;
+    property <int> announced-row;
+    property <bool> slow: root.announced != "" && root.announced == root.pending && root.announced-row == root.sel-key;
+    function reset-delay() {
+        root.announced = "";
+        if (root.pending != "") { pending-delay.restart(); }
+    }
+    changed pending => { root.reset-delay(); }
+    changed sel-key => { root.reset-delay(); }
+    pending-delay := Timer {
+        interval: 330ms;
+        running: root.pending != "" && !root.slow;
+        triggered => { root.announced-row = root.sel-key; root.announced = root.pending; }
+    }
+
+    // Column widths match rocker-edge-search.png (1280, 620, 512 at 2412px) in Home mode,
+    // and split cleanly into Results + Preview/AppDetail when searching.
+    property <length> col-left: Finder.home ? root.width * 1280 / 2412 : Finder.two ? root.width * 1360 / 2412 : root.width;
+    property <length> col-mid: Finder.home ? root.width * 620 / 2412 : 0px;
+    property <length> col-right: root.width - root.col-left - root.col-mid;
+    property <length> banner-tall: Finder.trouble == "" ? 0px : 56px;
+
+    // ---- Left column: Search box + (Pinned grid in Home mode, or Results list when searching) + All apps / Power ----
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.col-left;
+        height: parent.height;
+        accessible-role: list;
+        accessible-label: "Rocker Start and search";
+
+        // Large 92px touch search box, matching rocker-edge-search.png.
+        search-box := Rectangle {
+            x: 34px;
+            y: 26px;
+            width: parent.width - 68px;
+            height: 92px;
+            border-radius: 18px;
+            background: T.ctl;
+            border-width: search-input.has-focus ? 2px : 0px;
+            border-color: T.ink;
+            accessible-role: text-input;
+            accessible-label: "Apps, files, settings, or a sum";
+            accessible-value: Finder.typed;
+            accessible-action-set-value(v) => { Finder.typed = v; Finder.edited(); }
+
+            TouchArea {
+                mouse-cursor: MouseCursor.text;
+                clicked => { Tip.clicks += 1; search-input.focus(); }
+            }
+
+            Icon {
+                x: 28px;
+                size: 38px;
+                shape: I.search;
+                colour: T.soft;
+            }
+
+            if Finder.typed == "" && search-input.preedit-text == "": WSoft {
+                x: 84px;
+                width: search-right.x - self.x - 14px;
+                height: 100%;
+                font-size: 32px;
+                text: "Apps, files, settings, or a sum";
+                accessible-role: none;
+            }
+
+            Rectangle {
+                x: 84px;
+                y: 0px;
+                width: search-right.x - self.x - 14px;
+                height: 100%;
+                clip: true;
+
+                search-input := TextInput {
+                    accessible-role: none;
+                    property <length> moved: 0px;
+                    x: min(0px, max(parent.width - self.width, self.moved));
+                    width: max(parent.width, self.preferred-width + 8px);
+                    height: 100%;
+                    single-line: true;
+                    text-cursor-width: Finder.asking-clear ? 0px : 1px;
+                    vertical-alignment: center;
+                    font-size: 32px;
+                    color: T.ink;
+                    selection-background-color: T.hot;
+                    selection-foreground-color: T.on-hot;
+                    text <=> Finder.typed;
+                    edited => { Finder.edited(); }
+                    changed has-focus => { Wide.typing = self.has-focus; }
+                    cursor-position-changed(at) => {
+                        if (at.x + self.moved < 0px) { self.moved = -at.x; }
+                        if (at.x + self.moved > parent.width - 8px) { self.moved = parent.width - at.x - 8px; }
+                    }
+                    key-pressed(e) => {
+                        if (Finder.asking-clear && (e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.DownArrow || e.text == Key.UpArrow)) {
+                            if (!e.repeat) { root.clear-selected = !root.clear-selected; }
+                            return accept;
+                        }
+                        if (e.text == Key.DownArrow) { Finder.move(1, false); return accept; }
+                        if (e.text == Key.UpArrow) { Finder.move(-1, false); return accept; }
+                        if (e.text == Key.LeftArrow && self.text == "") { Finder.key("left"); return accept; }
+                        if (e.text == Key.RightArrow && self.text == "") { Finder.key("right"); return accept; }
+                        if (e.text == Key.PageDown) { root.page(1); return accept; }
+                        if (e.text == Key.PageUp) { root.page(-1); return accept; }
+                        // Holding Enter must never confirm a restart or shutdown.
+                        if (e.text == Key.Return && e.repeat) { return accept; }
+                        if (e.text == Key.Return && e.modifiers.control && e.modifiers.shift) { Finder.key("admin"); return accept; }
+                        if (e.text == Key.Return) {
+                            if (Finder.asking-clear) {
+                                Finder.key(root.clear-selected ? "clear-history" : "cancel-clear");
+                            } else {
+                                Finder.key(e.modifiers.control ? "show" : "run");
+                            }
+                            return accept;
+                        }
+                        if (e.text == Key.Escape) { Finder.escape(); return accept; }
+                        if (e.text == Key.Tab || e.text == Key.Backtab) {
+                            if (Finder.asking-clear) {
+                                root.clear-selected = !root.clear-selected;
+                            } else {
+                                Finder.key(e.text == Key.Backtab || e.modifiers.shift ? "backtab" : "tab");
+                            }
+                            return accept;
+                        }
+                        if (e.modifiers.control && e.text == "c" && !self.has-selection) { Finder.key("path"); return accept; }
+                        reject
+                    }
+                }
+            }
+
+            search-right := HorizontalLayout {
+                x: parent.width - self.preferred-width - 14px;
+                y: 0px;
+                width: self.preferred-width;
+                height: 100%;
+                spacing: 12px;
+                alignment: end;
+
+                if root.slow: WSoft {
+                    width: min(self.preferred-width, 380px);
+                    font-size: 21px;
+                    text: root.pending;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-live-region: polite;
+                }
+                if Finder.typed != "": VerticalLayout {
+                    alignment: center;
+                    Tap {
+                        width: 58px;
+                        height: 58px;
+                        fill: transparent;
+                        label: "Clear search";
+                        clicked => { Finder.typed = ""; Finder.edited(); search-input.focus(); }
+                        Icon { size: 28px; shape: I.close; colour: T.soft; }
+                    }
+                }
+            }
+        }
+
+        // ---- Home mode: Pinned 5-column tile grid ----
+        if Finder.home: Rectangle {
+            x: 34px;
+            y: 132px;
+            width: parent.width - 68px;
+            height: parent.height - 230px - root.banner-tall;
+
+            WHead { x: 0px; y: 0px; width: parent.width; height: 42px; text: "Pinned"; }
+
+            pin-scroll := Flickable {
+                x: -4px;
+                y: 50px;
+                width: parent.width + 8px;
+                height: parent.height - 50px;
+                property <length> tile-w: (parent.width - 64px) / 5;
+                property <length> tile-h: clamp((self.height - 24px) / 2, 134px, 168px);
+                property <int> rows-n: max(1, ceil(Finder.pinned.length / 5));
+                content-width: self.width;
+                content-height: max(self.height, self.rows-n * (self.tile-h + 16px) - 8px);
+
+                for one[i] in Finder.pinned: WidePinTile {
+                    x: 4px + mod(i, 5) * (pin-scroll.tile-w + 16px);
+                    y: 4px + floor(i / 5) * (pin-scroll.tile-h + 16px);
+                    width: pin-scroll.tile-w;
+                    height: pin-scroll.tile-h;
+                    it: one;
+                    selected: Finder.chosen == i;
+                    number: i;
+                    total: Finder.count;
+                    clicked => { Finder.pick(i); Finder.do("run"); }
+                }
+            }
+        }
+
+        // ---- Search / All apps mode: Results list ----
+        if !Finder.home: Rectangle {
+            x: 34px;
+            y: 136px;
+            width: parent.width - 68px;
+            height: parent.height - 236px - root.banner-tall;
+
+            list := Flickable {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height - (Finder.from > 0 || Finder.left > 0 ? 68px : 0px);
+                content-width: self.width;
+                content-height: max(self.height, Finder.rows.length * 84px);
+                // Search has more rows in hand than there's room for, so the chosen one is kept in sight. After a page it's at the top.
+                property <int> nth: Finder.chosen - Finder.from;
+                property <int> from: Finder.from;
+                property <int> room: max(1, floor((self.height + 6px) / 84px));
+                function follow() {
+                    if (self.nth >= 0 && self.nth < Finder.rows.length) {
+                        if (root.paged || self.nth * 84px + self.content-y < 0px) { self.content-y = max(self.height - self.content-height, self.nth * -84px); }
+                        else if (self.nth * 84px + 78px + self.content-y > self.height) { self.content-y = self.height - self.nth * 84px - 78px; }
+                    }
+                    root.paged = false;
+                }
+                changed nth => { self.follow(); }
+                changed from => { self.follow(); }
+                changed height => { self.follow(); }
+                changed room => { root.rows-shown = self.room; }
+                init => { root.rows-shown = self.room; self.follow(); }
+
+                for one[i] in Finder.rows: Rectangle {
+                    property <int> idx: Finder.from + i;
+                    property <bool> is-chosen: self.idx == Finder.chosen;
+                    x: 0px;
+                    y: i * 84px;
+                    width: parent.width;
+                    height: 78px;
+
+                    if !Finder.asking-clear || !self.is-chosen: WideResultRow {
+                        width: parent.width;
+                        height: parent.height;
+                        it: one;
+                        selected: parent.is-chosen;
+                        number: parent.idx;
+                        total: Finder.count;
+                        picked => { Finder.pick(parent.idx); }
+                        run => { Finder.do("run"); }
+                    }
+
+                    // Inline confirmation for "Clear Search history" with clear-press double-tap protection.
+                    if Finder.asking-clear && self.is-chosen: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: 14px;
+                        background: T.strip;
+                        border-width: 1px;
+                        border-color: T.line;
+
+                        W {
+                            x: 18px;
+                            width: clear-go.x - self.x - 16px;
+                            height: parent.height;
+                            font-size: 22px;
+                            wrap: word-wrap;
+                            text: "Clear Search history? You can’t undo this.";
+                            accessible-role: text;
+                            accessible-label: self.text + (root.clear-selected ? " Clear" : " Cancel");
+                            accessible-live-region: polite;
+                        }
+                        clear-go := ClearConfirmBtn {
+                            x: cancel-clear.x - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            selected: root.clear-selected;
+                            confirmed => { Finder.key("clear-history"); }
+                        }
+                        cancel-clear := BigBtn {
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            height: 58px;
+                            letters: 21px;
+                            text: "Cancel";
+                            border-width: !root.clear-selected ? 3px : 0px;
+                            border-color: T.ink;
+                            clicked => { Finder.key("cancel-clear"); }
+                        }
+                    }
+                }
+
+                if Finder.rows.length == 0 && Finder.note != "": WSoft {
+                    x: 8px;
+                    y: 20px;
+                    width: parent.width - 16px;
+                    font-size: 25px;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                    text: Finder.note;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+            }
+
+            // Paging controls when there are more results than fit in Finder.rows.
+            if Finder.from > 0 || Finder.left > 0: HorizontalLayout {
+                x: 0px;
+                y: parent.height - 58px;
+                width: parent.width;
+                height: 58px;
+                spacing: 12px;
+                alignment: start;
+
+                if Finder.from > 0: BigBtn {
+                    height: 58px;
+                    letters: 20px;
+                    icon: I.before;
+                    text: "Previous";
+                    clicked => { root.page(-1); }
+                }
+                if Finder.left > 0: BigBtn {
+                    height: 58px;
+                    letters: 20px;
+                    after: I.after;
+                    text: Finder.left + " more";
+                    clicked => { root.page(1); }
+                }
+            }
+        }
+
+        // Trouble / Working status strip when present.
+        if Finder.trouble != "": Rectangle {
+            x: 0px;
+            y: parent.height - 96px - root.banner-tall;
+            width: parent.width;
+            height: root.banner-tall;
+            background: T.strip;
+            accessible-role: text;
+            accessible-label: Finder.trouble;
+            accessible-live-region: Finder.working ? polite : assertive;
+            W {
+                x: 34px;
+                width: parent.width - 68px;
+                height: parent.height;
+                font-size: 21px;
+                color: Finder.working ? T.soft : T.bad;
+                text: Finder.trouble;
+                accessible-role: none;
+            }
+        }
+
+        // Bottom actions: All apps / Back (left) and Power (right), matching rocker-edge-search.png.
+        BigBtn {
+            x: 34px;
+            y: parent.height - 84px;
+            height: 58px;
+            letters: 22px;
+            icon: Finder.all-apps ? I.left : I.grid;
+            text: Finder.all-apps ? "Back" : "All apps";
+            border-width: Finder.key-target == 1 ? 3px : 0px;
+            border-color: T.ink;
+            clicked => { Finder.apps(); }
+        }
+        power-btn := BigBtn {
+            x: parent.width - self.width - 34px;
+            y: parent.height - 84px;
+            height: 58px;
+            letters: 22px;
+            icon: I.power;
+            text: "Power";
+            on: Finder.power-open;
+            border-width: Finder.key-target == 2 ? 3px : 0px;
+            border-color: T.ink;
+            clicked => { Finder.power(); }
+        }
+    }
+
+    // ---- Middle column (Home mode): Recent files (rocker-edge-search.png) ----
+    if Finder.home: Rectangle {
+        x: root.col-left;
+        y: 0px;
+        width: root.col-mid;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
+        WHead { x: 34px; y: 26px; width: parent.width - 68px; height: 44px; text: "Recent"; }
+
+        Flickable {
+            property <int> nth: Finder.chosen - Finder.from;
+            changed nth => {
+                if (self.nth >= 0 && self.nth < Finder.rows.length) {
+                    if (self.nth * 82px + self.content-y < 0px) { self.content-y = self.nth * -82px; }
+                    else if (self.nth * 82px + 82px + self.content-y > self.height) { self.content-y = self.height - self.nth * 82px - 82px; }
+                }
+            }
+            x: 24px;
+            y: 80px;
+            width: parent.width - 48px;
+            height: parent.height - 104px;
+            content-width: self.width;
+            content-height: max(self.height, Finder.rows.length * 82px + (Finder.left > 0 ? 68px : 0px));
+
+            for one[i] in Finder.rows: WideRecentRow {
+                x: 0px;
+                y: i * 82px;
+                width: parent.width;
+                it: one;
+                first: i == 0;
+                selected: Finder.from + i == Finder.chosen;
+                number: Finder.from + i;
+                total: Finder.count;
+                clicked => { Finder.pick(Finder.from + i); Finder.do("run"); }
+            }
+
+            if Finder.rows.length == 0 && Finder.note != "": WSoft {
+                x: 10px;
+                y: 16px;
+                width: parent.width - 20px;
+                font-size: 22px;
+                wrap: word-wrap;
+                vertical-alignment: top;
+                text: Finder.note;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+
+            if Finder.left > 0: BigBtn {
+                x: 10px;
+                y: Finder.rows.length * 82px + 8px;
+                height: 58px;
+                letters: 20px;
+                after: I.after;
+                text: Finder.left + " more";
+                clicked => { Finder.move(1, true); }
+            }
+        }
+    }
+
+    // ---- Right column (Home mode): Memory bars (rocker-edge-search.png) ----
+    if Finder.home: Rectangle {
+        x: root.col-left + root.col-mid;
+        y: 0px;
+        width: root.col-right;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
+        WHead { x: 34px; y: 26px; width: mem-total.x - 46px; height: 44px; text: "Memory"; }
+        mem-total := WSoft {
+            x: parent.width - self.width - 34px;
+            y: 26px;
+            width: self.preferred-width;
+            height: 44px;
+            font-size: 23px;
+            text: Finder.memory-total;
+        }
+
+        Flickable {
+            x: 34px;
+            y: 90px;
+            width: parent.width - 68px;
+            height: parent.height - 114px;
+            content-width: self.width;
+            content-height: mem-col.preferred-height;
+
+            mem-col := VerticalLayout {
+                width: parent.width;
+                spacing: 28px;
+                alignment: start;
+
+                for entry[i] in Finder.memory: VerticalLayout {
+                    spacing: 12px;
+                    accessible-role: text;
+                    accessible-label: entry.name + ", " + entry.amount;
+                    HorizontalLayout {
+                        WBold { horizontal-stretch: 1; font-size: 24px; text: entry.name; accessible-role: none; }
+                        WSoft { width: self.preferred-width; font-size: 23px; text: entry.amount; accessible-role: none; }
+                    }
+                    Rectangle {
+                        height: 14px;
+                        border-radius: 7px;
+                        background: T.ctl;
+                        Rectangle {
+                            x: 0px;
+                            width: parent.width * clamp(entry.share, 0, 1);
+                            height: 100%;
+                            border-radius: 7px;
+                            background: T.graph[mod(i, T.graph.length)];
+                        }
+                    }
+                }
+
+                if Finder.memory.length == 0: WSoft {
+                    font-size: 22px;
+                    wrap: word-wrap;
+                    text: "Waiting for memory readings";
+                }
+            }
+        }
+    }
+
+    // ---- Right column (Search / All apps mode): File Preview or App Detail ----
+    if !Finder.home && Finder.two: Rectangle {
+        x: root.col-left;
+        y: 0px;
+        width: root.col-right;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
+        if !Finder.app-detail: WideFilePreview { width: parent.width; height: parent.height; }
+        if Finder.app-detail: WideAppDetail { }
+    }
+
+    // ---- Power menu overlay with today's two-step confirmation for Restart / Shut down ----
+    if Finder.power-open: TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { Finder.power(); }
+    }
+    if Finder.power-open: Rectangle {
+        x: max(34px, root.col-left - self.width - 34px);
+        y: parent.height - 98px - self.height;
+        width: 340px;
+        height: power-col.preferred-height + 24px;
+        border-radius: 18px;
+        background: T.panel;
+        border-width: 1px;
+        border-color: T.line;
+
+        TouchArea { }
+
+        power-col := VerticalLayout {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            spacing: 10px;
+
+            for name[i] in ["Lock", "Sleep", "Restart", "Shut down"]: Rectangle {
+                visible: Finder.confirm-power == "" || name == Finder.confirm-power;
+                height: self.visible ? 64px : 0px;
+                BigBtn {
+                    width: parent.width;
+                    height: 64px;
+                    go: Finder.confirm-power == name;
+                    icon: i == 0 ? I.lock : i == 1 ? SearchMarks.moon : i == 2 ? I.again : I.power;
+                    text: Finder.confirm-power == "" ? name : "Confirm " + name;
+                    about: Finder.confirm-power + "|" + name;
+                    border-width: i == Finder.power-choice ? 3px : 0px;
+                    border-color: T.ink;
+                    clicked => { Finder.power-action(i); }
+                }
+            }
+            if Finder.confirm-power != "": BigBtn {
+                width: parent.width;
+                height: 60px;
+                text: "Cancel";
+                clicked => { Finder.escape(); }
+            }
+        }
+    }
+}

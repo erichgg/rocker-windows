@@ -30,6 +30,8 @@ pub struct After {
     pub big: Biggest,
     pub several: Vec<u32>,
     pub read: u64,
+    /// Journal endpoint from before any of these folders were read.
+    pub mark: Mark,
 }
 
 /// Why it can't be done this way. A whole scan always can. Whenever this isn't sure of coming out the same as one, it
@@ -170,7 +172,11 @@ pub fn mark(place: &Place) -> Option<Mark> {
 }
 
 pub struct Ask<'a> {
+    #[cfg(test)]
+    pub fixture: bool,
     pub place: &'a Place,
+    /// Where the scan will be saved. Only used to identify a refused parent.
+    pub saved: Option<&'a std::path::Path>,
     /// What the top folder is called in the tree.
     pub called: &'a str,
     pub big: u64,
@@ -181,7 +187,7 @@ pub struct Ask<'a> {
 impl<'a> Ask<'a> {
     pub fn new(place: &'a Place, called: &'a str, tree: &Tree) -> Ask<'a> {
         // Measured on C: a folder read here takes one thread about as long as it does in a whole scan, and that has 12.
-        Ask { place, called, big: BIG, most: (tree.folders as usize / 10).max(2000) }
+        Ask { #[cfg(test)] fixture: false, place, saved: None, called, big: BIG, most: (tree.folders as usize / 10).max(2000) }
     }
 
     /// The same limit the scan had for keeping a file by itself.
@@ -193,44 +199,69 @@ impl<'a> Ask<'a> {
 /// `stop` is asked now and then, and ends it early.
 pub fn refresh(ask: &Ask, before: Before, stop: &mut dyn FnMut() -> bool) -> Result<After, Whole> {
     let Place { path: top, known, .. } = ask.place;
-    let drive = Drive::open(top).ok_or(Whole::Top(Fail::NotThere))?;
-    use super::journal::Gap;
-    let mut changes = drive.read_since(before.mark, ask.most, stop).map_err(|gap| match gap {
-        Gap::Lost => Whole::Lost,
-        Gap::TooMuch => Whole::TooMuch,
-        Gap::Stopped => Whole::Stopped,
-    })?;
+    use super::journal::{Gap, Lookup};
+    let mut drive = Drive::open(top).ok_or(Whole::Top(Fail::NotThere))?;
     let Before { tree: old, big, several, .. } = before;
-    let mut names = Names::new(drive, ask.place, ask.big);
-    if access_changed(&changes, &mut names, &old) {
-        return Err(Whole::Access);
-    }
+    let mut deleted = None;
+    let (mut changes, mark, mut names, mut wants) = 'journal: loop {
+        let (changes, mark) = drive.read_since(before.mark, ask.most, stop,
+            #[cfg(test)] ask.fixture.then(|| tests::fixture_ids(ask.place))).map_err(|gap| match gap {
+            Gap::Lost => Whole::Lost,
+            Gap::TooMuch => Whole::TooMuch,
+            Gap::Stopped => Whole::Stopped,
+        })?;
+        let mut names = Names::new(drive, ask.place, ask.big);
+        if access_changed(&changes, &mut names, &old) {
+            return Err(Whole::Access);
+        }
+        let mut wants = Wants(vec![Want::default()]);
+        for (i, folder) in changes.inside.iter().enumerate() {
+            // One that's gone needs nothing: the folder it was in changed too.
+            let path = match names.drive.changed_parent(*folder) {
+                Ok(path) => path,
+                Err(Lookup::Denied) if deleted == Some(*folder) => None,
+                Err(Lookup::Denied) if deleted.is_none() => {
+                    if stop() { return Err(Whole::Stopped); }
+                    deleted = ask.saved.and_then(|saved| names.drive.deleted_parent(saved));
+                    if deleted != Some(*folder) { return Err(Whole::Unsure); }
+                    // The check itself changes the journal. Read from the original mark once more
+                    // so we include concurrent changes and don't trigger this check again ourselves.
+                    drive = names.drive;
+                    continue 'journal;
+                }
+                Err(_) => return Err(Whole::Unsure),
+            };
+            if let Some(path) = path {
+                // A pre-escape snapshot may spell this path with replacement characters.
+                if path.iter().any(|c| (0xd800..=0xdfff).contains(c)) && String::from_utf16(&path).is_err()
+                    && folder_at(&old, &String::from_utf16_lossy(&path)).is_some() {
+                    return Err(Whole::Unsure);
+                }
+                wants.read(path);
+            }
+            if i % 1000 == 0 && stop() {
+                return Err(Whole::Stopped);
+            }
+        }
+        break (changes, mark, names, wants);
+    };
     let mut several: HashSet<u32> = several.into_iter().collect();
     let mut block = vec![0u64; READ / 8];
     let cluster = cluster(top);
     from_out_of_sight(ask, &mut changes, &mut names, &mut block, cluster, stop)?;
 
-    let mut wants = Wants(vec![Want::default()]);
-    for (i, folder) in changes.inside.iter().enumerate() {
-        // One that's gone needs nothing: the folder it was in changed too.
-        if let Some(path) = names.drive.changed_parent(*folder).map_err(|_| Whole::Unsure)? {
-            // A pre-escape snapshot may spell this path with replacement characters.
-            if path.iter().any(|c| (0xd800..=0xdfff).contains(c)) && String::from_utf16(&path).is_err()
-                && folder_at(&old, &String::from_utf16_lossy(&path)).is_some() {
-                return Err(Whole::Unsure);
-            }
-            wants.read(path);
-        }
-        if i % 1000 == 0 && stop() {
-            return Err(Whole::Stopped);
-        }
-    }
     // A file is counted under the name whose folder comes first, so moving a folder can change that for any file in it
     // that has another name somewhere else. The folder with that other name didn't change, and has to be read too.
     let mut moved: Vec<Vec<u16>> = vec![];
     for folder in changes.new.iter().filter(|_| !several.is_empty()) {
-        if let Now::Here(there) = names.drive.ask(*folder)
-            && let Some(path) = names.drive.place(&there).ok_or(Whole::Unsure)?
+        // A move can hide the name we counted last time without changing the file.
+        // If we can't check the moved tree, we don't know which other names to recount.
+        let there = match names.drive.ask(*folder) {
+            Now::Here(there) => there,
+            Now::Refused if !changes.made.contains(folder) => return Err(Whole::Unsure),
+            _ => continue,
+        };
+        if let Some(path) = names.drive.place(&there).ok_or(Whole::Unsure)?
             // What a new junction or mounted drive leads to isn't in here. A whole scan passes it by too.
             && !is_link(&there).ok_or(Whole::Unsure)?
         {
@@ -253,6 +284,7 @@ pub fn refresh(ask: &Ask, before: Before, stop: &mut dyn FnMut() -> bool) -> Res
             }
         });
         if done == Err(995) { return Err(Whole::Stopped); }
+        if done.is_err() { return Err(Whole::Unsure); }
         for file in shared {
             // One that went meanwhile is among the changes next time.
             let folders = open_itself(&file).ok().and_then(|there| names.folders(&there));
@@ -379,7 +411,7 @@ pub fn refresh(ask: &Ask, before: Before, stop: &mut dyn FnMut() -> bool) -> Res
     tree.linked = old.linked;
     let mut several: Vec<u32> = several.into_iter().collect();
     several.sort_unstable();
-    Ok(After { tree, big, several, read })
+    Ok(After { tree, big, several, read, mark })
 }
 
 /// Whether there's a folder that can be listed now and couldn't be at the last scan, or the other way round. Files in it
@@ -612,9 +644,33 @@ pub(super) mod tests {
         Before { tree: w.tree, big: w.big, several: w.several, mark }
     }
 
+    /// Include files with another name and unlistable children known by their parents' listings.
+    pub(super) fn fixture_ids(place: &Place) -> HashSet<u128> {
+        let mut ids = HashSet::from([u128::from(number_of(&open_itself(&place.path).unwrap()).unwrap())]);
+        let mut folders = vec![place.path.clone()];
+        let mut block = vec![0; READ / 8];
+        while let Some(path) = folders.pop() {
+            let listing = look(&path, &NUMBERED, &mut block, &place.known, 1, &AtomicU64::new(0), &mut || false, &mut |entry| { ids.insert(entry.id.into()); });
+            for sub in listing.subs {
+                if ids.insert(u128::from(sub.id)) { folders.push(joined(&path, &sub.name)); }
+            }
+        }
+        ids
+    }
+
+    #[test]
+    fn a_denied_parent_outside_the_test_drive_still_needs_proof() {
+        let root = scratch("refresh-denied-outside");
+        let old = before(whole(&root), Mark { list: 0, next: -4 });
+        let place = Place::of(root.to_str().unwrap(), &[]).unwrap();
+        let ask = Ask::new(&place, root.to_str().unwrap(), &old.tree);
+        assert_eq!(refresh(&ask, old, &mut || false).err(), Some(Whole::Unsure));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn again(root: &Path, before: Before) -> Result<After, Whole> {
         // The rest of the PC is busy too, so the test never gives up because of that.
-        let ask = Ask { place: &Place::of(root.to_str().unwrap(), &[]).unwrap(), called: "C:\\", big: LIMIT, most: 10_000_000 };
+        let ask = Ask { fixture: true, saved: root.parent(), place: &Place::of(root.to_str().unwrap(), &[]).unwrap(), called: "C:\\", big: LIMIT, most: 10_000_000 };
         refresh(&ask, before, &mut || false)
     }
 
@@ -748,7 +804,7 @@ pub(super) mod tests {
         lock(folder, "/deny", "(RD)");
     }
 
-    fn lock(folder: &Path, how: &str, right: &str) {
+    pub fn lock(folder: &Path, how: &str, right: &str) {
         let user = std::env::var("USERNAME").unwrap();
         let rule = if how != "/remove:d" { format!("{user}:{right}") } else { user };
         assert!(std::process::Command::new("icacls").arg(folder).args([how, &rule]).output().unwrap().status.success());
@@ -828,7 +884,7 @@ pub(super) mod tests {
         assert_eq!(again(&root, short).err(), Some(Whole::NoNext));
         let (here, place) = (known(&root), Place::of(root.to_str().unwrap(), &[]).unwrap());
         fs::remove_dir_all(&root).unwrap();
-        let ask = Ask { place: &place, called: "C:\\", big: LIMIT, most: 10_000_000 };
+        let ask = Ask { fixture: true, saved: root.parent(), place: &place, called: "C:\\", big: LIMIT, most: 10_000_000 };
         assert!(matches!(refresh(&ask, here, &mut || false).err(), Some(Whole::Top(_))));
     }
 
@@ -883,10 +939,10 @@ pub(super) mod tests {
             fs::rename(at("older\\kept"), at("b\\kept")).unwrap();
             fs::remove_dir(at("older")).unwrap();
         }));
-        all.push(check("out of one nobody can list, and on", &|| {
+        let (_, refused, _) = check("out of one nobody can list, and on", &|| {
             fs::rename(at("shut\\inside"), at("b\\inside")).unwrap();
             fs::rename(at("b\\inside\\hidden"), at("a\\hidden")).unwrap();
-        }));
+        });
         all.push(check("another lock on one that was shut", &|| lock(&at("shut"), "/deny", "(W)")));
         // Windows won't open these by their numbers. The first it does by its path, and no scan meets the other.
         all.push(check("a file that says nothing", &|| {
@@ -895,6 +951,7 @@ pub(super) mod tests {
         }));
         all.push(check("one nobody meets", &|| fs::hard_link(at("unlisted\\one"), at("unlisted\\two")).unwrap()));
         ["shut", "y", "unlisted", "unlisted\\one"].iter().for_each(|it| shut(&at(it), "/remove:d"));
+        assert_eq!(refused.err(), Some(Whole::Unsure));
         for (what, now, scan) in all {
             same_as(&what, &now.unwrap_or_else(|why| panic!("{what}: {why:?}")), &scan);
         }
@@ -907,7 +964,7 @@ pub(super) mod tests {
         let from = mark(&root).unwrap();
         let first = before(whole(&root), from);
         fs::write(root.join("one"), [1; 9]).unwrap();
-        let ask = Ask { place: &Place::of(root.to_str().unwrap(), &[]).unwrap(), called: "C:\\", big: LIMIT, most: 10_000_000 };
+        let ask = Ask { fixture: true, saved: root.parent(), place: &Place::of(root.to_str().unwrap(), &[]).unwrap(), called: "C:\\", big: LIMIT, most: 10_000_000 };
         assert_eq!(refresh(&ask, first, &mut || true).err(), Some(Whole::Stopped));
         fs::remove_dir_all(root).unwrap();
     }

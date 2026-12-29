@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -21,6 +22,8 @@ use windows::core::PCWSTR;
 pub const FILE: &str = "search-opened.bin";
 /// What it was called while it was kept in plain text. One that's found is read once, locked, and deleted.
 const PLAIN: &str = "search-opened.json";
+/// One that can't be read any more is kept under this name and a number, never written over.
+const ASIDE: &str = "search-opened-damaged-";
 /// Keeps another program's use of the same Windows call from being mistaken for ours. It isn't a secret, and install.ps1
 /// has the same words, for going back to a version from before the lock.
 const OURS: &[u8] = b"Rocker search: what was opened 1";
@@ -51,6 +54,30 @@ fn unlock(locked: &[u8]) -> Option<Vec<u8>> {
         LocalFree(Some(HLOCAL(out.pbData.cast())));
         Some(plain)
     }
+}
+
+/// Histories this program has deleted on its way out. One that was still being read is never written again.
+static ENDED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Forget everything without the search, which may still be reading it on another thread. Only for when the program is ending: this
+/// program never saves to that file again.
+pub fn clear_for_good(file: &Path) -> io::Result<()> {
+    // Held until they're gone, so a save on the other thread has either ended before this or doesn't start.
+    let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    ended.push(file.to_owned());
+    remove(file)
+}
+
+/// Every copy goes, the damaged ones too.
+fn remove(file: &Path) -> io::Result<()> {
+    let mut all = vec![file.to_owned(), file.with_file_name(PLAIN)];
+    let folder = file.parent().and_then(|f| fs::read_dir(f).ok()).into_iter().flatten().flatten();
+    all.extend(folder.filter(|f| f.file_name().to_string_lossy().starts_with(ASIDE)).map(|f| f.path()));
+    let mut result = Ok(());
+    for file in all {
+        if let Err(e) = fs::remove_file(file) && e.kind() != io::ErrorKind::NotFound { result = Err(e); }
+    }
+    result
 }
 
 /// Something not opened for this long counts half as much.
@@ -103,9 +130,59 @@ impl Picks {
     }
 }
 
+/// There is a history, and it couldn't be read.
+struct Unread {
+    file: PathBuf,
+    why: String,
+    /// It was read, and Windows couldn't unlock it or it isn't a history. Otherwise something is holding it.
+    damaged: bool,
+}
+
+/// What's kept, and whether it's from before the lock. Only no file at all means there's no history.
+fn kept(file: &Path) -> Result<Option<(Value, bool)>, Unread> {
+    for (path, old) in [(file.to_owned(), false), (file.with_file_name(PLAIN), true)] {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Unread { file: path, why: e.to_string(), damaged: false }),
+        };
+        let plain = if old { Some(bytes) } else { unlock(&bytes) };
+        return match plain.and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(is_ours) {
+            Some(value) => Ok(Some((value, old))),
+            None => Err(Unread { file: path, why: "it's damaged, or locked for someone else".into(), damaged: true }),
+        };
+    }
+    Ok(None)
+}
+
+fn score(v: &Value) -> Option<(f32, u64)> {
+    Some((v.get(0)?.as_f64()? as f32, v.get(1)?.as_u64()?))
+}
+
+/// An empty one, or one with something in it that can be used.
+fn is_ours(read: &Value) -> bool {
+    read.as_object().is_some_and(|all| {
+        all.is_empty() || all.values().any(|v| score(v).is_some()) || all.get(PICKS).and_then(Picks::load).is_some()
+    })
+}
+
+/// What happened while the history couldn't be read, to be done again on the real one. Only in memory.
+enum Later {
+    Picked(String, String, u64),
+    Forgot(String),
+}
+
 pub struct Used {
+    /// Set until the history that's there has been read, and nothing is saved meanwhile.
+    unread: Option<Unread>,
+    later: Vec<Later>,
+    /// For the log, once.
+    news: Vec<String>,
     picks: Option<Picks>,
     file: PathBuf,
+    // One title per project ID. Only the first project with a given
+    // title can be looked up by a version which predates IDs.
+    project_titles: HashMap<String, String>,
     /// Points, and when it was last opened.
     seen: HashMap<String, (f32, u64)>,
 }
@@ -120,25 +197,128 @@ fn faded((points, last): (f32, u64), now: u64) -> f32 {
 
 impl Used {
     pub fn load(file: PathBuf) -> Used {
-        // One from before the lock is taken over, so nothing he opened is forgotten, and no plain copy is left.
-        let plain = file.with_file_name(PLAIN);
-        let (bytes, old) = match fs::read(&file) {
-            Ok(locked) => (unlock(&locked), false),
-            Err(_) => (fs::read(&plain).ok(), true),
-        };
-        let read = bytes.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        let seen = read.as_ref().and_then(Value::as_object).into_iter().flatten();
-        let seen = seen.filter_map(|(k, v)| Some((k.clone(), (v.get(0)?.as_f64()? as f32, v.get(1)?.as_u64()?)))).collect();
-        let picks = read.as_ref().and_then(|v| v.get(PICKS)).and_then(Picks::load);
-        let used = Used { file, seen, picks };
-        if old && plain.exists() && used.save().is_ok() {
-            let _ = fs::remove_file(&plain);
+        let mut used = Self::read_titles(file);
+        used.give_ids();
+        used
+    }
+
+    fn give_ids(&mut self) {
+        for (id, title) in &self.project_titles {
+            Self::give_id(&mut self.seen, &mut self.picks, title, id);
+        }
+    }
+
+    pub(crate) fn read_titles(file: PathBuf) -> Used {
+        let mut used = Used { file, unread: None, later: Vec::new(), news: Vec::new(), seen: HashMap::new(), picks: None, project_titles: HashMap::new() };
+        match kept(&used.file) {
+            Ok(found) => used.take(found),
+            Err(e) => {
+                used.news.push(format!("FAILED to read what was opened before, so it's tried again: {}", e.why));
+                used.unread = Some(e);
+            }
         }
         used
     }
 
+    fn take(&mut self, found: Option<(Value, bool)>) {
+        let Some((read, old)) = found else { return };
+        self.project_titles.clear();
+        self.seen = read.as_object().into_iter().flatten().filter_map(|(k, v)| {
+            let score = score(v)?;
+            if k.starts_with("t3:") && let Some(id) = v.get(2).and_then(Value::as_str).filter(|id| id.starts_with("t3:")) {
+                self.project_titles.insert(id.to_owned(), k.clone());
+            }
+            Some((k.clone(), score))
+        }).collect();
+        self.picks = read.get(PICKS).and_then(Picks::load);
+        // One from before the lock is taken over, so nothing he opened is forgotten, and no plain copy is left.
+        if old && self.save().is_ok() {
+            let _ = fs::remove_file(self.file.with_file_name(PLAIN));
+        }
+    }
+
+    pub(crate) fn is_unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
+    pub(crate) fn news(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.news)
+    }
+
+    /// Try the history again if it couldn't be read. Quick, and it never waits. Once it can be, what was opened
+    /// meanwhile goes on top of it.
+    pub(crate) fn read_again(&mut self) -> io::Result<()> {
+        if self.unread.is_none() { return Ok(()); }
+        let changed = !self.later.is_empty();
+        match kept(&self.file) {
+            Err(e) => {
+                self.unread = Some(e);
+                return Ok(());
+            }
+            Ok(None) => self.later.clear(), // it's gone, so what's in memory is all there is
+            Ok(found) => {
+                self.take(found);
+                self.give_ids();
+                self.news.push("what was opened before can be read again".into());
+            }
+        }
+        self.unread = None;
+        for one in std::mem::take(&mut self.later) {
+            match one {
+                Later::Picked(typed, key, at) => self.count(&typed, &key, at)?,
+                Later::Forgot(key) => self.drop_key(&key),
+            }
+        }
+        // Also when what he forgot was the last of it, or it would be back after a restart.
+        if changed { self.save() } else { Ok(()) }
+    }
+
+    /// Before the first save: the last chance to read it. A damaged one goes aside, and one that's held stays as it is.
+    fn may_save(&mut self) -> io::Result<bool> {
+        self.read_again()?;
+        let Some(unread) = &self.unread else { return Ok(true) };
+        if !unread.damaged { return Ok(false); }
+        let to = (1..).map(|n| self.file.with_file_name(format!("{ASIDE}{n}.bin"))).find(|to| !to.exists()).unwrap_or_default();
+        fs::rename(&unread.file, &to)?;
+        self.news.push(format!("what was opened before can't be read, so it's kept as {} and a new list is started", to.file_name().unwrap_or_default().display()));
+        self.unread = None;
+        self.later.clear();
+        Ok(true)
+    }
+
     pub fn opened(&mut self, key: &str, now: u64) -> io::Result<()> {
         self.picked("", key, now)
+    }
+
+    fn give_id(seen: &mut HashMap<String, (f32, u64)>, picks: &mut Option<Picks>, old: &str, new: &str) {
+        let Some(score) = seen.remove(old) else { return };
+        seen.entry(new.to_owned()).or_insert(score);
+        if let Some(picks) = picks {
+            for (_, key) in &mut picks.recent {
+                if key == old { new.clone_into(key); }
+            }
+        }
+    }
+
+    /// Older entries used the title. Give their weight and search preferences
+    /// to the same first match the old recent list would have opened. Never
+    /// apply one title to both projects, or treat a current ID as a title.
+    pub(crate) fn project_ids(&mut self, projects: &[crate::t3::Project]) -> io::Result<()> {
+        if projects.is_empty() || self.is_unread() { return Ok(()); }
+        let ids: std::collections::HashSet<_> = projects.iter().map(|p| p.id.as_str()).collect();
+        let mut titles = HashMap::new();
+        let mut taken = std::collections::HashSet::new();
+        for project in projects {
+            if ids.contains(project.name.as_str()) || !taken.insert(&project.name) { continue; }
+            let old = format!("t3:{}", project.name);
+            let new = format!("t3:{}", project.id);
+            Self::give_id(&mut self.seen, &mut self.picks, &old, &new);
+            titles.insert(new, old);
+        }
+        let changed = self.seen.keys().any(|key| self.project_titles.get(key) != titles.get(key));
+        self.project_titles = titles;
+        if changed { self.save()?; }
+        Ok(())
     }
 
     pub fn preferred(&self, typed: &str) -> Option<&str> {
@@ -148,6 +328,15 @@ impl Used {
     }
 
     pub fn picked(&mut self, typed: &str, key: &str, now: u64) -> io::Result<()> {
+        let save = self.may_save();
+        if self.is_unread() {
+            self.do_later(Later::Picked(typed.into(), key.into(), now));
+        }
+        self.count(typed, key, now)?;
+        if save? { self.save() } else { Ok(()) }
+    }
+
+    fn count(&mut self, typed: &str, key: &str, now: u64) -> io::Result<()> {
         let was = self.seen.get(key).map_or(0.0, |s| faded(*s, now));
         self.seen.insert(key.into(), (was + 1.0, now));
         if self.seen.len() > MOST {
@@ -165,13 +354,22 @@ impl Used {
         if let Some(picks) = &mut self.picks {
             picks.recent.retain(|(_, k)| self.seen.contains_key(k));
         }
-        self.save()
+        Ok(())
     }
 
     fn save(&self) -> io::Result<()> {
-        let mut all: serde_json::Map<String, Value> = self.seen.iter().map(|(k, (p, t))| (k.clone(), json!([p, t]))).collect();
+        let ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+        if ended.contains(&self.file) { return Ok(()); }
+        // Keep the score and the pick keyed by title on disk. Older versions
+        // read the first two fields and ignore the ID. Store each score once.
+        let title = |key: &String| self.project_titles.get(key).filter(|name| !self.seen.contains_key(*name));
+        let mut all: serde_json::Map<String, Value> = self.seen.iter().map(|(k, (p, t))| match title(k) {
+            Some(name) => (name.clone(), json!([p, t, k])),
+            None => (k.clone(), json!([p, t])),
+        }).collect();
         if let Some(picks) = &self.picks {
-            all.insert(PICKS.into(), json!({"key": picks.wrapped, "recent": picks.recent}));
+            let recent: Vec<_> = picks.recent.iter().map(|(tag, k)| (tag, title(k).unwrap_or(k))).collect();
+            all.insert(PICKS.into(), json!({"key": picks.wrapped, "recent": recent}));
         }
         let part = self.file.with_extension("part");
         fs::write(&part, lock(Value::Object(all).to_string().as_bytes())?)?;
@@ -179,21 +377,36 @@ impl Used {
     }
 
     pub fn forget(&mut self, key: &str) {
-        if self.seen.remove(key).is_some() {
-            if let Some(picks) = &mut self.picks {
-                picks.recent.retain(|(_, k)| k != key);
-            }
+        let _ = self.read_again();
+        if self.is_unread() {
+            self.do_later(Later::Forgot(key.into()));
+            self.drop_key(key);
+        } else if self.seen.contains_key(key) {
+            self.drop_key(key);
             let _ = self.save(); // it's tried again the next time something is opened
         }
     }
 
+    fn do_later(&mut self, what: Later) {
+        if self.later.len() >= MOST { self.later.remove(0); }
+        self.later.push(what);
+    }
+
+    fn drop_key(&mut self, key: &str) {
+        self.seen.remove(key);
+        if let Some(picks) = &mut self.picks {
+            picks.recent.retain(|(_, k)| k != key);
+        }
+    }
+
+    /// Every copy goes, the damaged ones too.
     pub fn clear(&mut self) -> io::Result<()> {
         self.seen.clear();
         self.picks = None;
-        match fs::remove_file(&self.file) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        self.later.clear();
+        let result = remove(&self.file);
+        if result.is_ok() { self.unread = None; }
+        result
     }
 
     /// How far it moves up: up to 24 for something opened a lot, and a little more on the same day.
@@ -301,6 +514,30 @@ mod tests {
     }
 
     #[test]
+    fn an_object_that_is_no_history_is_kept_aside_and_an_empty_one_is_just_empty() {
+        let folder = std::env::temp_dir().join(format!("desk-search-not-ours-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (file, aside) = (folder.join(FILE), |n: u32| folder.join(format!("{ASIDE}{n}.bin")));
+        for (n, text) in [(1, r#"{"not_history":"bad"}"#), (2, r#"{"app:Paint":["1",2],"picks":{"key":[1],"recent":[]}}"#), (3, "[]")] {
+            let bytes = lock(text.as_bytes()).unwrap();
+            fs::write(&file, &bytes).unwrap();
+            let mut u = Used::load(file.clone());
+            assert!(u.is_unread() && u.best(now()).is_empty(), "{text}");
+            u.opened("app:Paint", now()).unwrap();
+            assert_eq!(fs::read(aside(n)).unwrap(), bytes, "{text}");
+            assert_eq!(Used::load(file.clone()).best(now()), ["app:Paint"], "{text}");
+        }
+        fs::write(&file, lock(b"{}").unwrap()).unwrap();
+        let mut u = Used::load(file.clone());
+        assert!(!u.is_unread());
+        u.picked("paint", "app:Paint", now()).unwrap();
+        // Forgetting the last one leaves only the key his searches are kept under, and that's still ours.
+        u.forget("app:Paint");
+        assert!(!Used::load(file).is_unread() && !aside(4).exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_file_from_before_the_lock_is_taken_over_and_no_plain_copy_is_left() {
         let folder = std::env::temp_dir().join(format!("desk-search-before-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
@@ -310,6 +547,30 @@ mod tests {
         assert_eq!(u.best(1_800_000_000), [r"file:C:\old\notes.txt", "app:Paint"]);
         assert!(!plain.exists(), "the plain file is still there");
         assert_eq!(Used::load(folder.join(FILE)).best(1_800_000_000), [r"file:C:\old\notes.txt", "app:Paint"], "and it's read back from the locked one");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn one_still_being_read_doesnt_come_back_after_its_cleared_for_good() {
+        let folder = std::env::temp_dir().join(format!("desk-search-ended-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (file, other) = (folder.join(FILE), folder.join("other").join(FILE));
+        Used::load(file.clone()).opened("app:Paint", now()).unwrap();
+        fs::write(folder.join(PLAIN), r#"{"app:Paint":[3.0,1800000000]}"#).unwrap();
+        fs::write(folder.join(format!("{ASIDE}1.bin")), "old").unwrap();
+        // The search on the other thread has read it by now.
+        let mut late = Used::load(file.clone());
+        clear_for_good(&file).unwrap();
+        late.opened("app:Paint", now()).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "something he asked to forget is still there");
+        // Only that history has ended.
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        Used::load(other.clone()).opened("app:Paint", now()).unwrap();
+        assert!(other.exists());
+        // One that can't be deleted is said, and nothing waits for it.
+        let held = folder.join("held");
+        fs::create_dir_all(held.join(FILE)).unwrap();
+        assert!(clear_for_good(&held.join(FILE)).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 

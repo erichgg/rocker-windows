@@ -8,7 +8,7 @@ mod pipe;
 mod tests;
 mod visit;
 pub use pipe::OPEN;
-pub use visit::connect;
+pub use visit::{connect, drawn};
 
 use std::cell::RefCell;
 use std::io;
@@ -82,6 +82,14 @@ struct Ask {
     // Which reply was visible when the command was issued.
     shown: u64,
     serial: u64,
+    // Clipboard history shows a card for each copy.
+    #[serde(default)]
+    cards: bool,
+    // The time Windows put the input in the queue, and the last painted reply.
+    #[serde(default)]
+    sent: Option<i32>,
+    #[serde(default)]
+    frame: Option<(u64, i32)>,
 }
 
 impl Ask {
@@ -99,6 +107,11 @@ impl Ask {
 
     fn coalesces(&self) -> bool {
         matches!(self.action.as_str(), "edit" | "size" | "refresh" | "details" | "pick" | "up" | "down")
+    }
+
+    /// The action and the steps for a move, which `movement` puts together again on the other side.
+    fn way(by: i32) -> (&'static str, u32) {
+        (if by < 0 { "up" } else { "down" }, by.unsigned_abs())
     }
 
     fn movement(&self) -> Option<i32> {
@@ -126,7 +139,11 @@ impl Picker {
                 core.refresh(search_changed);
                 Some(Self::Search(search::Ui::embedded(core, shape, search_details), Default::default()))
             }
-            HISTORY => Some(Self::Clips(clip::Ui::embedded(sources.clips?, shape), Default::default())),
+            HISTORY => {
+                let ui = clip::Ui::embedded(sources.clips?, shape);
+                let seen = ui.opened();
+                Some(Self::Clips(ui, seen))
+            }
             _ => None,
         }
     }
@@ -142,6 +159,7 @@ impl Picker {
         let action = &ask.action;
         match self {
             Self::Search(ui, seen) if ask.tab == FIND => {
+                ui.page_press(ask.serial, ask.sent, ask.frame);
                 if painted { *seen = ui.targets(); }
                 ui.layout(shape);
                 if let Some(by) = ask.movement() { ui.move_rows(by, n != 0); }
@@ -150,7 +168,7 @@ impl Picker {
             }
             Self::Clips(ui, seen) if ask.tab == HISTORY => {
                 if painted { *seen = ui.targets(); }
-                ui.layout(shape);
+                ui.lay_out(shape, ask.cards);
                 if let Some(by) = ask.movement() { ui.page_step(seen, by, n != 0); }
                 else { ui.page_input(seen, action, arg, n); }
                 Ok(frame::clips(&ui.win))
@@ -171,6 +189,12 @@ pub fn serve(sources: Sources, pid: u32, number: u32) {
             READING.store(visit.0, Ordering::Release);
             visit
         });
+        // The watcher holds a weak reference. Closing this pipe ends the subscription.
+        let _names = sources.search.as_ref().filter(|_| ask.tab == FIND).map(|core| {
+            let notify: Arc<fn()> = Arc::new(search_changed);
+            core.watch.shared.notify_page(&notify);
+            notify
+        });
         let Some(mut picker) = Picker::open(sources, &ask) else {
             let _ = pipe::reply(&mut file, &[0]);
             return;
@@ -188,6 +212,21 @@ pub fn serve(sources: Sources, pid: u32, number: u32) {
             ask = next;
         }
     });
+}
+
+// The main window has one picker on screen. Keep its visit with each stamp
+// so a serial from the last visit cannot arm the next one's controls.
+thread_local! {
+    static NEXT_FRAME: std::cell::Cell<Option<(Arc<AtomicU64>, u64)>> = const { std::cell::Cell::new(None) };
+    static PAINTED: RefCell<Option<(Arc<AtomicU64>, u64, i32)>> = const { RefCell::new(None) };
+}
+
+pub fn drawing() {
+    if let Some((visit, serial)) = NEXT_FRAME.take() {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            PAINTED.replace(Some((visit, serial, desk_search::stage::now_ms())));
+        });
+    }
 }
 
 struct Visit {
@@ -218,9 +257,11 @@ fn fail(ui: &DeskWindow, tab: i32, unavailable: bool) {
     };
     if tab == HISTORY {
         frame::clear_clips(ui);
+        ui.global::<History>().set_reading_history(false);
         ui.global::<History>().set_trouble(text.into());
     } else {
         frame::clear_search(ui);
+        ui.global::<Finder>().set_connecting(Default::default());
         ui.global::<Finder>().set_trouble(text.into());
     }
 }
@@ -268,6 +309,14 @@ fn relay(
             ask = next;
             ask.steps = steps;
         }
+        #[cfg(not(feature = "released"))]
+        if std::env::var_os("DESK_TEST_WAITS").is_some() && let Some(folder) = desk_control::fake::folder() {
+            let marker = folder.join("delay-page");
+            for _ in 0..1500 {
+                if !marker.exists() || closed.load(Ordering::Acquire) { break; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let data = pipe::exchange(&mut file, &serde_json::to_vec(&ask)?, &closed)?;
         if data == [0] {
             return Err(io::ErrorKind::Unsupported.into());
@@ -280,12 +329,19 @@ fn relay(
             if closed.load(Ordering::Acquire) || latest.load(Ordering::Acquire) != ask.serial {
                 return;
             }
+            if ask.tab == FIND && !ui.global::<Finder>().get_asking_clear() { desk_search::stage::clear_frame(false); }
             let ok = if ask.tab == FIND { frame::paint_search(&ui, &data) } else { frame::paint_clips(&ui, &data) };
             if ok.is_none() {
                 fail(&ui, ask.tab, false);
                 return;
             }
+            if ask.tab == FIND { ui.global::<Finder>().set_connecting(Default::default()); }
+            if ask.tab == HISTORY { ui.global::<History>().set_reading_history(false); }
             shown.store(ask.serial, Ordering::Release);
+            NEXT_FRAME.set(Some((shown, ask.serial)));
+            // A refresh can replace an app by another with identical words and icon.
+            // That change needs a frame even when Slint has no dirty pixels.
+            if ask.action == "refresh" { ui.window().request_redraw(); }
             if ask.tab == FIND && ui.global::<Finder>().get_reading() {
                 let weak = ui.as_weak();
                 slint::Timer::single_shot(Duration::from_millis(600), move || {

@@ -68,6 +68,7 @@ pub fn open_pc_map(library: bool) -> std::io::Result<bool> {
         fake::note(&folder, if library { "open Library" } else { "open PC map" });
         return Ok(true);
     }
+    desk_control::running_map::may_take_front(&exe);
     match Command::new(exe).args(library.then_some("--library")).creation_flags(0x0800_0000)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(_) => Ok(true),

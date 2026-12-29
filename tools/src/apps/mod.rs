@@ -68,6 +68,8 @@ impl Drop for Started {
 }
 
 pub enum News {
+    // The list includes an older snapshot until the last part from Windows is in.
+    Checking(bool),
     Page(Page),
     Pictures(Vec<(String, Picture)>),
     /// Added up from the folder, for an app that never said.
@@ -159,6 +161,7 @@ struct Work {
 
 impl Work {
     fn run(mut self, inbox: Receiver<Msg>) {
+        (self.news)(News::Checking(true));
         // Before the first look, so a change while it looks isn't missed.
         let _watch = Watch::new(&self.at.pc, self.tell.clone());
         match Slow::open(&kept::file(&self.at.notes)).filter(|_| self.at.real) {
@@ -174,10 +177,14 @@ impl Work {
                 self.look(true);
             }
         }
+        if !self.asking { (self.news)(News::Checking(false)); }
         let mut stop = self.extras(&inbox);
         while !stop {
             let Ok(first) = inbox.recv() else { break };
             let mut again = false;
+            if matches!(first, Msg::Changed | Msg::Do(Ask::Again | Ask::Starts { .. }) | Msg::Ended(_)) {
+                (self.news)(News::Checking(true));
+            }
             stop = self.hear(first, &mut again);
             // An installer writes many lines at once. One look at the end of them is enough.
             while again && !stop {
@@ -192,7 +199,10 @@ impl Work {
                 if self.at.real && self.asked_again {
                     self.ask_windows();
                 }
+                if !self.asking { (self.news)(News::Checking(false)); }
                 stop = self.extras(&inbox);
+            } else if !self.asking {
+                (self.news)(News::Checking(false));
             }
         }
     }
@@ -222,11 +232,11 @@ impl Work {
             }
             Msg::Do(Ask::Uninstall { id, name, remove }) => self.uninstall(id, name, remove),
             Msg::Ended(id) => {
-                // It's looked for again first: if the app went, that's what he hears.
+                // The installer has closed. Keep tracking it until the new list tells us if it went.
+                (self.news)(News::Uninstalling(id.clone(), false));
                 self.look(false);
                 if let Some(at) = self.going.iter().position(|(i, _)| *i == id) {
                     self.going.remove(at);
-                    (self.news)(News::Uninstalling(id, false));
                 }
             }
         }

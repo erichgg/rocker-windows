@@ -309,12 +309,19 @@ fn what_hasnt_started_says_which_day() {
     let (hour, minute) = { let c = read::clock(some); (c[..2].parse::<u64>().unwrap(), c[3..].parse::<u64>().unwrap()) };
     let noon = some + 12 * 3600 - hour * 3600 - minute * 60;
     let says = |hours: f64, now: u64| read::coming(noon + (hours * 3600.0) as u64, now);
-    assert_eq!(says(2.0, noon), "Today 14:00");
-    assert_eq!(says(10.0, noon), "Tonight 22:00");
-    assert_eq!(says(12.5, noon), "Tomorrow 00:30");
-    assert_eq!(says(35.5, noon), "Tomorrow 23:30");
-    assert_eq!(says(12.5, noon + 23 * 1800), "Tomorrow 00:30", "half an hour before midnight");
-    assert_eq!(says(12.5, noon + 12 * 3600), "Today 00:30", "just after it");
-    assert!(says(36.5, noon).ends_with(", 00:30") && says(36.5, noon).len() == "Wed 30 Dec, 00:30".len());
+    const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let today = read::when((noon as i64 + 11_644_473_600) * 10_000_000); // which one it is here
+    let first = DAYS.iter().position(|d| today.starts_with(d)).unwrap();
+    let day = |n: usize| DAYS[(first + n) % 7];
+    assert_eq!(says(2.0, noon), "Today, 14:00");
+    assert_eq!(says(10.0, noon), "Today, 22:00");
+    assert_eq!(says(12.5, noon), format!("{}, 00:30", day(1)));
+    assert_eq!(says(35.5, noon), format!("{}, 23:30", day(1)));
+    assert_eq!(says(12.5, noon + 23 * 1800), format!("{}, 00:30", day(1)), "half an hour before midnight");
+    assert_eq!(says(12.5, noon + 12 * 3600), "Today, 00:30", "just after it");
+    assert_eq!(says(36.5, noon), format!("{}, 00:30", day(2)));
+    assert_eq!(says(7.0 * 24.0, noon), format!("{}, 12:00", day(0)), "a week from now still goes by its day");
+    let later = says(8.0 * 24.0, noon);
+    assert!(later.starts_with(&format!("{} ", &day(1)[..3])) && later.ends_with(" Jan, 12:00"), "{later}");
     assert_eq!(says(0.0, noon), "Due now");
 }

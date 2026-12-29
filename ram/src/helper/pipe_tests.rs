@@ -88,17 +88,25 @@ impl Running {
 
 #[test]
 fn a_colour_goes_all_the_way_through() {
-    let r = start("through", me().to_uppercase(), IDLE);
+    a_colour_goes_through("through");
+}
+
+/// outside.rs does this again once the helper is shut.
+pub fn a_colour_goes_through(name: &str) {
+    let r = start(name, me().to_uppercase(), IDLE);
     let show = Show::solid([1, 2, 3]);
     assert_eq!(r.ask(Ask::Show(show)), Answer::Done);
     let Answer::Found(seen) = r.ask(Ask::Find) else { panic!() };
     assert!(seen.iter().all(|s| s.direct && s.colours == [[1, 2, 3]; 8]));
     assert_eq!(r.ask(Ask::Show(Show::Wave { back: false, speed: Speed::Fast })), Answer::Done);
     // And with the app's own way of asking, once the pipe is free again.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
     let answer = loop {
         if let Some(a) = desk_ram::ask_at(&r.name, &Ask::Show(Show::Off)) {
             break a;
         }
+        assert!(std::time::Instant::now() < until, "the pipe never came free");
+        std::thread::sleep(Duration::from_millis(1));
     };
     assert_eq!(answer, Ok(Answer::Done));
     assert_eq!(r.end(), 4);
@@ -121,10 +129,41 @@ fn losing_the_pipe_after_the_request_is_a_failure_not_a_slow_start() {
     assert!(matches!(client.join().unwrap(), Some(Err(_))));
 }
 
+/// Rocker's own way of asking, once the pipe is free.
+fn ask_as_rocker(r: &Running, ask: Ask) -> Answer {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(answer) = desk_ram::ask_at(&r.name, &ask) {
+            return answer.unwrap();
+        }
+        assert!(Instant::now() < until, "the pipe never came free");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_colour_is_only_known_once_the_caller_has_its_answer() {
+    let show = Ask::Show(Show::solid([1, 2, 3]));
+    // Rocker says it has the answer, so the same colour again doesn't open the driver.
+    let r = start("heard", me(), IDLE);
+    assert_eq!([ask_as_rocker(&r, show), ask_as_rocker(&r, show)], [Answer::Done, Answer::Done]);
+    assert_eq!(r.end(), 1);
+    // This caller goes without a word. For all the helper knows it was cut off, so the colour goes out again.
+    let r = start("unheard", me(), IDLE);
+    assert_eq!([r.ask(show), r.ask(show)], [Answer::Done, Answer::Done]);
+    assert_eq!(r.end(), 2);
+    // The same when only the answer to a look is lost.
+    let r = start("unheard-look", me(), IDLE);
+    assert_eq!(ask_as_rocker(&r, show), Answer::Done);
+    assert!(matches!(r.ask(Ask::Look), Answer::Found(_)));
+    assert_eq!(ask_as_rocker(&r, show), Answer::Done);
+    assert_eq!(r.end(), 3);
+}
+
 #[test]
 fn another_program_is_refused() {
     let r = start("other", r"C:\Program Files\Other\other.exe".into(), IDLE);
-    for ask in [Ask::Find, Ask::Show(Show::Off)] {
+    for ask in [Ask::Find, Ask::Look, Ask::Forget, Ask::Show(Show::Off)] {
         assert_eq!(r.ask(ask), Answer::No("only Desk Control may ask".into()));
     }
     assert_eq!(r.end(), 0, "the driver was never opened");
@@ -165,4 +204,32 @@ fn it_ends_by_itself_and_a_silent_caller_does_not_hold_it() {
     assert_eq!(thread.unwrap().join().unwrap(), 0);
     assert!(from.elapsed() < Duration::from_secs(3), "{:?}", from.elapsed());
     unsafe { CloseHandle(h) };
+}
+
+#[test]
+fn delivery_a_failed_local_look_invalidates_the_helpers_colour() {
+    struct Local(String);
+    impl desk_ram::Link for Local {
+        fn there(&self) -> bool { true }
+        fn ask(&self, ask: &Ask) -> std::result::Result<Answer, desk_ram::Trouble> {
+            if *ask == Ask::Look {
+                return Err(desk_ram::Trouble::Failed("failed before reaching the pipe".into()));
+            }
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(done) = desk_ram::ask_at(&self.0, ask) {
+                    return done.map_err(desk_ram::Trouble::Failed);
+                }
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+    let r = start("failed-local-look", me(), IDLE);
+    let mut ram = desk_ram::Ram::with(Box::new(Local(r.name.clone()))).unwrap();
+    let colour = Show::solid([1, 2, 3]);
+    ram.show(colour).unwrap();
+    assert!(ram.look().is_err());
+    ram.show(colour).unwrap();
+    assert_eq!(r.end(), 2, "the second explicit pick must reach the stand-in wires");
 }

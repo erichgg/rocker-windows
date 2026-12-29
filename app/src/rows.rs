@@ -107,6 +107,7 @@ pub fn device(v: &LightView, held: bool) -> Device {
         _ if held => ("Lit by Windows".into(), "lit by Windows"),
         None => ("Looking for it".into(), ""),
         Some(Err(_)) => ("Not answering".into(), "not answering"),
+        Some(Ok(Shown { light: Some(l), note: Some(note), .. })) => (format!("{}, {note}", describe(l)), ""),
         Some(Ok(Shown { light: Some(l), .. })) => (describe(l), ""),
         Some(Ok(Shown { note: Some(note), .. })) => (capital(note), ""),
         Some(Ok(_)) => ("Colour not set here yet".into(), ""),
@@ -231,6 +232,25 @@ mod tests {
         assert_eq!(light(Effect::Solid(Colour(1, 2, 3)), Some(40)), "Blue, 40%");
         assert_eq!(light(Effect::Breathing(vec![cyan, Colour(0x7B, 0x3D, 0xFF)]), None), "Breathing, cyan and violet");
         assert_eq!(light(Effect::Off, Some(40)), "Off");
+    }
+
+    /// A list that reads the wheel itself goes three lines for every little move of a trackpad. `Rolls` and `Blank` in
+    /// parts.slint do it right, and so does the volume slider beside them. The mouse test only shows which way it turned.
+    #[test]
+    fn only_the_shared_rule_reads_the_wheel() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = Vec::new();
+        for folder in std::fs::read_dir(&root).unwrap().flatten() {
+            for file in std::fs::read_dir(folder.path().join("ui")).into_iter().flatten().flatten().map(|f| f.path()) {
+                if file.extension().is_some_and(|e| e == "slint") {
+                    let reads = std::fs::read_to_string(&file).unwrap().replace('_', "-").matches("scroll-event").count();
+                    if reads > 0 { found.push((file.file_name().unwrap().to_string_lossy().into_owned(), reads)); }
+                }
+            }
+        }
+        found.sort();
+        // The one in touch.slint is the big slider, and it asks `Wheel.turn` just as the ordinary one in parts.slint does.
+        assert_eq!(found, [("parts.slint".into(), 2), ("touch.slint".into(), 1), ("window.slint".into(), 1)], "use Rolls or Blank, and say what to do in `rolled`");
     }
 
     #[test]

@@ -247,20 +247,20 @@ pub fn job_time(seconds: u64) -> String {
     opened(seconds as i64 * 10_000_000 + UNTIL_1970, false)
 }
 
-/// `Tonight 22:00`, `Tomorrow 00:30`, or `Wed 30 Dec, 09:00`, for something that hasn't started. Both are seconds since 1970.
+/// `Today, 22:00`, `Friday, 00:30`, or `Wed 30 Dec, 09:00`, for something that hasn't started. Both are seconds since 1970.
 pub fn coming(at: u64, now: u64) -> String {
     let time = |s: u64| local(s as i64 * 10_000_000 + UNTIL_1970);
     let day = |t: &SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
     let (t, today) = (time(at), time(now));
-    // About noon tomorrow, so a clock change can't land on another day.
-    let tomorrow = time(now + (36 - u64::from(today.wHour)) * 3600);
+    // Compare local calendar days at noon. A clock change can make them 23 or 25 hours long.
+    let next_week = || (1..=7).any(|n| day(&t) == day(&time(now + (12 + 24 * n - u64::from(today.wHour)) * 3600)));
     let clock = format!("{:02}:{:02}", t.wHour, t.wMinute);
     if at <= now {
         "Due now".into()
     } else if day(&t) == day(&today) {
-        format!("{} {clock}", if t.wHour >= 18 { "Tonight" } else { "Today" })
-    } else if day(&t) == day(&tomorrow) {
-        format!("Tomorrow {clock}")
+        format!("Today, {clock}")
+    } else if next_week() {
+        format!("{}, {clock}", DAYS[t.wDayOfWeek as usize % 7])
     } else {
         format!("{} {} {}, {clock}", &DAYS[t.wDayOfWeek as usize % 7][..3], t.wDay, MONTHS[(t.wMonth as usize).clamp(1, 12) - 1])
     }

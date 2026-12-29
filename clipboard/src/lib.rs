@@ -35,6 +35,8 @@ pub trait Host: Send + Sync {
 
 /// What Enter does. The tests have a stand-in.
 pub trait Doer: Send + Sync {
+    /// A stand-in may delay a thumbnail without holding up the list.
+    fn before_preview(&self) -> bool { true }
     fn put(&self, back: Back) -> Result<(), String>;
     fn paste(&self, window: isize) -> Result<(), String>;
     fn keep_firefox(&self, _sequence: u32) -> Result<(), String> { Err("That copy is gone.".into()) }
@@ -159,7 +161,7 @@ impl Clipboard {
     pub fn ready(&self) -> bool { self.ready.load(Ordering::Acquire) }
 
     pub fn is_on(&self) -> bool {
-        self.core.keeper.settings().on
+        self.core.keeper.is_on()
     }
 
     /// Start or stop keeping what he copies. It's remembered.

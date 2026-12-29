@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::guard::{Guard, NAME, Place, Result, Transfer, What, Wires};
+use crate::guard::{For, Guard, NAME, Place, Result, Transfer, What, Wires};
 use crate::job::{OpenError, Pc};
 
 pub struct Chip {
@@ -16,6 +16,19 @@ pub struct Chip {
     point: u16,
     picked: bool,
     pub ready: Option<Instant>,
+}
+
+/// What can go wrong with one message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// It never reaches the chip.
+    Lost,
+    /// The chip does it, but the answer is lost.
+    ReplyLost,
+    /// Nobody answers.
+    Silent,
+    /// The byte that comes back is wrong.
+    WrongByte,
 }
 
 pub struct World {
@@ -33,10 +46,14 @@ pub struct World {
     pub open: u32,
     /// Break the wires after this many messages.
     pub fails_after: Option<usize>,
+    /// This goes wrong with this one message, counted from the first one ever (`raw`).
+    pub fault: Option<(usize, Fault)>,
     /// The chip moves, but the controller reports a timeout.
     pub lose_move_reply: Option<u8>,
     pub now: Instant,
     pub settle: Duration,
+    /// How much longer every wait takes than it was asked to, as Windows' own waits do.
+    pub oversleep: Duration,
     pub busy: u32,
     pub slow: bool,
 }
@@ -56,13 +73,13 @@ impl Fake {
         let (controller, protected) = (0x7A23_8086, true);
         Fake(Rc::new(RefCell::new(World {
             chips, controller, protected, game: None, stranger: None, sent: vec![], raw: vec![], opened: 0, open: 0,
-            fails_after: None, lose_move_reply: None, slow: false, now: Instant::now(), settle: Duration::ZERO, busy: 0,
+            fails_after: None, fault: None, lose_move_reply: None, slow: false, now: Instant::now(), settle: Duration::ZERO, oversleep: Duration::ZERO, busy: 0,
         })))
     }
 
     pub fn guard(&self) -> Guard<Fake> {
         self.0.borrow_mut().open += 1;
-        Guard::new(self.clone(), &[]).unwrap()
+        Guard::new(self.clone(), &[], For::Colour).unwrap()
     }
 
     pub fn register(&self, stick: usize, register: u16) -> u8 {
@@ -86,7 +103,11 @@ impl Fake {
 
 impl Wires for Fake {
     fn now(&self) -> Instant { self.0.borrow().now }
-    fn wait(&mut self, time: Duration) { self.0.borrow_mut().now += time; }
+    fn wait(&mut self, time: Duration) {
+        let mut w = self.0.borrow_mut();
+        let over = w.oversleep;
+        w.now += time + over;
+    }
 
     fn controller(&mut self) -> Result<u32> {
         Ok(self.0.borrow().controller)
@@ -116,6 +137,12 @@ impl Wires for Fake {
         }
         if w.fails_after.is_some_and(|n| w.sent.len() > n) {
             return Err("the wires were busy".into());
+        }
+        let fault = w.fault.filter(|(n, _)| *n + 1 == w.raw.len()).map(|(_, fault)| fault);
+        match fault {
+            Some(Fault::Lost) => return Err("the message was lost".into()),
+            Some(Fault::Silent) => return Ok(None),
+            _ => {}
         }
         let stranger = w.stranger == Some(at);
         let mut answer = stranger.then_some(0x55);
@@ -154,7 +181,11 @@ impl Wires for Fake {
             w.lose_move_reply = None;
             return Err("lost the reply to the move".into());
         }
-        Ok(answer)
+        match fault {
+            Some(Fault::ReplyLost) => Err("the reply was lost".into()),
+            Some(Fault::WrongByte) => Ok(answer.map(|b| b ^ 1)),
+            _ => Ok(answer),
+        }
     }
 }
 

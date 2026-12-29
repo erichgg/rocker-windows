@@ -1,0 +1,698 @@
+// Storage in the wide layout: scan history on the left, changed or big folders and files in the middle, and what's inside the
+// chosen one on the right. Every reading and callback comes from Disk.
+
+import { T, I, Icon, Tip, Taps, Tipped, Input } from "parts.slint";
+import { Disk, DiskColumn, DiskBlock, DiskPart, DiskRow, DiskFile, DiskInside } from "../../tools/ui/disk.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, Headline } from "touch.slint";
+
+component DiskChart inherits Rectangle {
+    property <int> n: Disk.columns.length;
+    property <bool> strip: root.n < 2;
+    property <length> chart-w: root.width - 68px;
+    property <length> chart-y: 106px;
+    property <length> bars-h: max(120px, root.height - root.chart-y - 114px);
+    property <length> gap: root.n < 2 ? 0px : min(22px, (root.chart-w - 40px) * 0.35 / max(1, root.n - 1));
+    property <length> col-w: root.n == 0 ? 0px : (root.chart-w - root.gap * (root.n - 1)) / root.n;
+    property <int> every: root.n < 2 ? 1 : max(1, ceil(96px / max(1px, root.col-w + root.gap)));
+    property <bool> slow;
+    property <bool> reading: Disk.reading;
+    changed reading => { root.slow = false; }
+    Timer {
+        running: Disk.reading && !root.slow;
+        interval: 330ms;
+        triggered => { root.slow = true; }
+    }
+
+    // Header: sentence on the left, damaged scan error and drive buttons on the right.
+    Headline {
+        x: 34px;
+        y: 20px;
+        width: max(0px, beside.x - self.x - 16px);
+        height: 68px;
+        colour: Disk.reading && root.slow ? T.soft : T.ink;
+        text: Disk.reading && root.slow ? "Still reading saved scans." : Disk.reading && root.n == 0 ? "" : Disk.sentence;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;
+    }
+    beside := HorizontalLayout {
+        x: parent.width - self.width - 34px;
+        y: 22px;
+        width: self.preferred-width;
+        height: 64px;
+        spacing: 10px;
+        if Disk.wrong != "": W {
+            font-size: 21px;
+            text: Disk.wrong;
+            color: T.bad;
+            accessible-role: text;
+            accessible-label: Disk.wrong;
+        }
+        for letter[i] in Disk.drives: BigBtn {
+            text: letter;
+            label: "Drive " + letter;
+            on: i == Disk.drive;
+            about: letter;
+            clicked => { Disk.drive-picked(i); }
+        }
+    }
+
+    // Single-scan strip when there is nothing earlier to compare against.
+    if root.n == 1: Rectangle {
+        x: 34px;
+        y: root.chart-y + 40px;
+        width: root.chart-w;
+        height: 64px;
+        border-radius: 12px;
+        border-width: 2px;
+        border-color: T.off;
+        clip: true;
+        for b[k] in Disk.columns[0].blocks: Rectangle {
+            x: parent.width * (Disk.columns[0].top - b.to);
+            width: max(0px, parent.width * (b.to - b.from) - 2px);
+            height: 100%;
+            background: T.graph[b.tint];
+            opacity: Disk.part < 0 || Disk.part == k ? 1 : 0.55;
+        }
+    }
+
+    // Multi-scan columns with dashed full-capacity line on top.
+    if !root.strip: Rectangle {
+        x: 34px;
+        y: root.chart-y;
+        width: root.chart-w;
+        height: root.bars-h + 44px;
+        for i in ceil(root.chart-w / 14px): Rectangle {
+            x: i * 14px;
+            y: 0px;
+            width: min(8px, root.chart-w - self.x);
+            height: 2px;
+            background: T.line;
+        }
+        for c[i] in Disk.columns: col := Rectangle {
+            property <bool> last: i == root.n - 1;
+            x: i * (root.col-w + root.gap);
+            y: 0px;
+            width: root.col-w;
+            height: parent.height;
+            for b[k] in c.blocks: Rectangle {
+                y: root.bars-h * (1 - b.to);
+                width: parent.width;
+                height: max(0px, root.bars-h * (b.to - b.from) - 3px);
+                border-radius: 5px;
+                background: T.graph[b.tint];
+                opacity: Disk.part < 0 || Disk.part == k ? 1 : 0.55;
+            }
+            if i == Disk.from: Rectangle {
+                x: -4px;
+                y: root.bars-h - self.height + 2px;
+                width: parent.width + 8px;
+                height: max(18px, root.bars-h * c.top + 8px);
+                border-radius: 8px;
+                border-width: 3px;
+                border-color: T.ink;
+            }
+            if !col.last: Tap {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.bars-h + 44px;
+                corner: 8px;
+                fill: transparent;
+                lit: T.ink.with-alpha(0.08);
+                background: self.down ? self.lit : transparent;
+                on: i == Disk.from;
+                about: c.day;
+                label: "Since " + c.day;
+                tip: i == Disk.from ? "" : Disk.files ? "See what grew since " + c.day : "Compare with " + c.day;
+                clicked => { Disk.from-picked(i); }
+            }
+            if mod(root.n - 1 - i, root.every) == 0 || i == Disk.from || col.last: W {
+                x: 0px;
+                y: root.bars-h + 12px;
+                width: parent.width;
+                height: 30px;
+                horizontal-alignment: center;
+                font-size: 21px;
+                text: col.last ? "Now" : c.day;
+                color: col.last || i == Disk.from ? T.ink : T.soft;
+                font-weight: col.last || i == Disk.from ? 600 : 400;
+            }
+            if i > 0 && root.gap > 56px && c.gap != "": WSoft {
+                x: -(root.gap + self.width) / 2;
+                y: root.bars-h + 12px;
+                width: self.preferred-width;
+                height: 30px;
+                font-size: 18px;
+                text: c.gap;
+            }
+        }
+    }
+
+    // Bottom legend: parts on the left, full capacity label on the right.
+    if root.n > 0: Rectangle {
+        x: 34px;
+        y: parent.height - 62px;
+        width: root.chart-w;
+        height: 36px;
+        Flickable {
+            x: 0px;
+            y: 0px;
+            width: max(0px, cap.x - 16px);
+            height: 100%;
+            content-width: max(self.width, legend.preferred-width);
+            content-height: self.height;
+            legend := HorizontalLayout {
+                x: 0px;
+                width: self.preferred-width;
+                height: 100%;
+                spacing: 28px;
+                alignment: start;
+                for p in Disk.parts: Rectangle {
+                    width: 26px + pname.preferred-width + 8px + psize.preferred-width;
+                    height: 100%;
+                    accessible-role: text;
+                    accessible-label: p.name + ", " + p.size + (p.tip == "" ? "" : ". " + p.tip);
+                    hover := TouchArea { enabled: p.tip != ""; }
+                    Tipped { pointed: hover.has-hover; tip: p.tip; }
+                    Rectangle { x: 0px; width: 16px; height: 16px; border-radius: 5px; background: T.graph[p.tint]; }
+                    pname := W { x: 26px; width: self.preferred-width; font-size: 21px; text: p.name; accessible-role: none; }
+                    psize := WSoft { x: pname.x + pname.width + 8px; width: self.preferred-width; font-size: 21px; text: p.size; accessible-role: none; }
+                }
+            }
+        }
+        cap := WSoft {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            height: 100%;
+            font-size: 21px;
+            text: Disk.full;
+        }
+    }
+}
+
+component StoreTab inherits Tap {
+    in property <string> text;
+    height: 52px;
+    width: max(84px, words.preferred-width + 38px);
+    corner: 10px;
+    fill: transparent;
+    lit: T.ctl-hover;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    words := W {
+        width: 100%;
+        horizontal-alignment: center;
+        font-size: 22px;
+        text: root.text;
+        color: root.on ? T.on-ink : T.soft;
+        font-weight: root.on ? 600 : 400;
+    }
+}
+
+component FolderCard inherits Tap {
+    in property <DiskRow> one;
+    property <bool> alone: Disk.from < 0;
+    property <color> fore: root.on ? T.on-ink : T.ink;
+    property <color> less: root.on ? T.on-ink : T.soft;
+    height: 92px;
+    corner: 18px;
+    fill: transparent;
+    lit: T.ctl;
+    on: Disk.chosen == root.one.id;
+    about: root.one.id;
+    upright: true;
+    accessible-role: list-item;
+    accessible-checkable: false;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    label: root.one.name + " in " + root.one.place + ", " + (root.alone ? "" : root.one.change + ", now ") + root.one.now;
+    tab-arrow(d) => { Disk.step(d); return true; }
+    clicked => { Disk.choose(root.one.id); }
+    WBold {
+        x: 22px;
+        y: root.one.place == "" ? 0px : 16px;
+        width: max(0px, mid.x - self.x - 16px);
+        height: root.one.place == "" ? parent.height : 34px;
+        font-size: 25px;
+        text: root.one.name;
+        color: root.fore;
+    }
+    if root.one.place != "": W {
+        x: 22px;
+        y: 52px;
+        width: max(0px, mid.x - self.x - 16px);
+        height: 26px;
+        font-size: 18px;
+        text: root.one.place;
+        color: root.less;
+    }
+    mid := W {
+        x: big.x - self.width - 18px;
+        width: root.alone ? 0px : min(self.preferred-width, 190px);
+        horizontal-alignment: right;
+        font-size: 21px;
+        text: root.alone ? "" : root.one.then + " to " + root.one.now;
+        color: root.less;
+    }
+    big := WBold {
+        x: parent.width - 22px - self.width;
+        width: min(self.preferred-width, 140px);
+        horizontal-alignment: right;
+        font-size: 25px;
+        text: root.alone ? root.one.now : root.one.change;
+        color: root.fore;
+    }
+}
+
+component FileCard inherits Tap {
+    in property <DiskFile> one;
+    property <color> fore: root.on ? T.on-ink : T.ink;
+    property <color> less: root.on ? T.on-ink : T.soft;
+    height: 92px;
+    corner: 18px;
+    fill: transparent;
+    lit: T.ctl;
+    on: Disk.chosen == root.one.id;
+    about: root.one.id;
+    upright: true;
+    accessible-role: list-item;
+    accessible-checkable: false;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    label: root.one.name + " in " + root.one.place + (root.one.size == "" ? "" : ", " + root.one.size) + (root.one.changed == "" ? "" : ", last changed " + root.one.changed);
+    tab-arrow(d) => { Disk.step(d); return true; }
+    clicked => { Disk.choose(root.one.id); }
+    WBold {
+        x: 22px;
+        y: root.one.place == "" ? 0px : 16px;
+        width: max(0px, mid.x - self.x - 16px);
+        height: root.one.place == "" ? parent.height : 34px;
+        font-size: 25px;
+        text: root.one.name;
+        color: root.fore;
+    }
+    if root.one.place != "": W {
+        x: 22px;
+        y: 52px;
+        width: max(0px, mid.x - self.x - 16px);
+        height: 26px;
+        font-size: 18px;
+        text: root.one.place;
+        color: root.less;
+    }
+    mid := W {
+        x: big.x - self.width - 18px;
+        width: root.one.changed == "" ? 0px : min(self.preferred-width, 160px);
+        horizontal-alignment: right;
+        font-size: 21px;
+        text: root.one.changed;
+        color: root.less;
+    }
+    big := WBold {
+        x: parent.width - 22px - self.width;
+        width: root.one.size == "" ? 0px : min(self.preferred-width, 130px);
+        horizontal-alignment: right;
+        font-size: 25px;
+        text: root.one.size;
+        color: root.fore;
+    }
+}
+
+component DiskList inherits Rectangle {
+    property <bool> finding;
+    property <bool> show-find: root.finding || Disk.find != "";
+    property <int> asked: Disk.asked;
+    property <int> all: Disk.files ? Disk.file-rows.length : Disk.rows.length;
+    property <int> first: Disk.first;
+    property <length> list-top: 108px + (root.show-find ? 78px : 0px) + (Disk.count != "" || Disk.since != "" ? 38px : 0px);
+    changed asked => { root.finding = true; }
+    changed first => { list.content-y = -clamp(root.first * 92px, 0px, max(0px, list.content-height - list.height)); }
+    function refit() { Disk.fit = max(1, floor((root.height - root.list-top - 26px) / 92px)); }
+    init => { root.refit(); }
+    changed height => { root.refit(); }
+
+    // Segmented view tabs + Find button.
+    Rectangle {
+        x: 10px;
+        y: 26px;
+        width: clamp(tabs.preferred-width + 12px, 0px, max(0px, find-btn.x - self.x - 12px));
+        height: 64px;
+        border-radius: 14px;
+        background: T.ctl;
+        clip: true;
+        Flickable {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: 52px;
+            content-width: max(self.width, tabs.preferred-width);
+            content-height: self.height;
+            tabs := HorizontalLayout {
+                x: 0px;
+                width: self.preferred-width;
+                height: 52px;
+                spacing: 2px;
+                StoreTab {
+                    text: "Grew";
+                    label: "Grew" + (Disk.grew-by == "" ? "" : ", " + Disk.grew-by);
+                    on: !Disk.files && !Disk.biggest && !Disk.shrank && (Disk.find == "" || Disk.narrowed);
+                    clicked => { Disk.way-picked(false); }
+                }
+                StoreTab {
+                    text: "Shrank";
+                    label: "Shrank" + (Disk.shrank-by == "" ? "" : ", " + Disk.shrank-by);
+                    on: !Disk.files && !Disk.biggest && Disk.shrank && (Disk.find == "" || Disk.narrowed);
+                    clicked => { Disk.way-picked(true); }
+                }
+                StoreTab {
+                    text: "Big folders";
+                    label: "Biggest folders" + (Disk.biggest-by == "" ? "" : ", " + Disk.biggest-by);
+                    on: Disk.biggest;
+                    clicked => { Disk.biggest-picked(); }
+                }
+                StoreTab {
+                    text: "Big files";
+                    label: "Biggest files" + (Disk.files-by == "" ? "" : ", " + Disk.files-by);
+                    on: Disk.files && !Disk.unread;
+                    clicked => { Disk.files-picked(); }
+                }
+                if Disk.unread-by != "": StoreTab {
+                    text: "Not read";
+                    label: "Not read, " + Disk.unread-by;
+                    on: Disk.unread;
+                    clicked => { Disk.unread-picked(); }
+                }
+            }
+        }
+    }
+    find-btn := BigBtn {
+        x: parent.width - self.width - 34px;
+        y: 26px;
+        icon: I.search;
+        on: root.show-find;
+        label: Disk.files && !Disk.unread ? "Find a file" : "Find a folder";
+        clicked => {
+            if (root.show-find && Disk.find == "") { root.finding = false; }
+            else { root.finding = true; }
+        }
+    }
+
+    if root.show-find: Rectangle {
+        x: 10px;
+        y: 104px;
+        width: parent.width - 44px;
+        height: 64px;
+        box := Input {
+            x: 0px;
+            width: parent.width - (Disk.find != "" ? 76px : 0px);
+            height: 64px;
+            border-radius: 14px;
+            pad: 22px;
+            letters: 23px;
+            label: Disk.files && !Disk.unread ? "Find a file" : "Find a folder";
+            hint: Disk.files && !Disk.unread ? "Find a file" : "Find a folder";
+            text <=> Disk.find;
+            property <string> typed: self.text;
+            changed typed => { Disk.find-changed(self.typed); }
+            Timer {
+                property <bool> done;
+                interval: 30ms;
+                running: root.finding && !self.done;
+                triggered => { self.done = true; box.start(); }
+            }
+        }
+        if Disk.find != "": BigBtn {
+            x: parent.width - self.width;
+            icon: I.close;
+            label: "Clear search";
+            clicked => { Disk.find = ""; Disk.find-changed(""); root.finding = false; }
+        }
+    }
+
+    if Disk.count != "" || Disk.since != "": HorizontalLayout {
+        x: 32px;
+        y: root.list-top - 38px;
+        width: parent.width - 66px;
+        height: 32px;
+        spacing: 10px;
+        alignment: start;
+        if Disk.count != "": WBold { font-size: 20px; text: Disk.count; }
+        if Disk.since != "": WSoft { font-size: 20px; text: Disk.since; }
+    }
+
+    list := Flickable {
+        x: 10px;
+        y: root.list-top;
+        width: parent.width - 44px;
+        height: parent.height - self.y - 26px;
+        content-width: self.width;
+        content-height: max(self.height, root.all * 92px + 24px);
+        accessible-role: AccessibleRole.list;
+        accessible-label: Disk.unread ? "Folders not read" : Disk.files ? "Biggest files" : Disk.biggest ? "Biggest folders" : "Folders";
+        for one[i] in Disk.files ? [] : Disk.rows: FolderCard {
+            y: i * 92px;
+            width: list.width;
+            one: one;
+            if i > 0 && Disk.chosen != one.id && Disk.chosen != Disk.rows[i - 1].id: Rectangle { y: 0px; height: 1px; background: T.rule; }
+        }
+        for one[i] in Disk.files ? Disk.file-rows : []: FileCard {
+            y: i * 92px;
+            width: list.width;
+            one: one;
+            if i > 0 && Disk.chosen != one.id && Disk.chosen != Disk.file-rows[i - 1].id: Rectangle { y: 0px; height: 1px; background: T.rule; }
+        }
+        if root.all == 0 && !Disk.reading && Disk.scan-words != "": W {
+            x: 22px;
+            y: 16px;
+            width: list.width - 44px;
+            wrap: word-wrap;
+            overflow: clip;
+            text: Disk.scan-words;
+            accessible-role: text;
+            accessible-label: Disk.scan-words;
+            accessible-live-region: polite;
+        }
+        if root.all == 0 && !Disk.reading && Disk.scan-words == "": WSoft {
+            x: 22px;
+            y: 16px;
+            width: list.width - 44px;
+            wrap: word-wrap;
+            overflow: clip;
+            text: Disk.none;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+}
+
+component DiskChosen inherits Rectangle {
+    property <bool> deeper: Disk.above != "";
+    property <string> path: Disk.path;
+    changed path => { pane.content-y = 0px; }
+
+    // Header: back up when inside a subfolder, then folder or file name.
+    up := BigBtn {
+        x: 34px;
+        y: 22px;
+        visible: root.deeper;
+        enabled: root.deeper;
+        icon: I.up;
+        label: "Back up to " + Disk.above;
+        tip: self.label;
+        about: Disk.path;
+        clicked => { Disk.go-up(); }
+    }
+    if Disk.name != "": WBold {
+        x: root.deeper ? 110px : 34px;
+        y: 22px;
+        width: parent.width - self.x - 34px;
+        height: 44px;
+        font-size: 31px;
+        text: Disk.name;
+    }
+    if Disk.name != "" && !Disk.files && Disk.place != "": WSoft {
+        x: root.deeper ? 110px : 34px;
+        y: 66px;
+        width: parent.width - self.x - 34px;
+        height: 28px;
+        font-size: 20px;
+        text: "in " + Disk.place;
+    }
+
+    // Actions for the selected folder or file.
+    if Disk.name != "" && (Disk.can-open || Disk.can-look || Disk.looking): HorizontalLayout {
+        x: 34px;
+        y: 106px;
+        width: parent.width - 68px;
+        height: 64px;
+        spacing: 12px;
+        alignment: start;
+        if Disk.can-open: BigBtn {
+            about: Disk.path;
+            go: true;
+            icon: I.folder;
+            letters: 20px;
+            text: Disk.files ? "Show in Explorer" : "Open folder";
+            label: Disk.files ? "Show in File Explorer" : "Open folder";
+            clicked => { Disk.open-folder(); }
+        }
+        if Disk.can-look && !Disk.looking: BigBtn {
+            about: Disk.path;
+            letters: 20px;
+            text: "Look inside";
+            tip: "Counts shared files once inside this folder, even if the drive scan counted them elsewhere. A big folder may take a minute.";
+            clicked => { Taps.decided(); Disk.look(); }
+        }
+        if Disk.looking: BigBtn {
+            about: Disk.path;
+            letters: 20px;
+            text: "Stop";
+            clicked => { Taps.decided(); Disk.stop(); }
+        }
+    }
+
+    pane := Flickable {
+        x: 34px;
+        y: Disk.name != "" && (Disk.can-open || Disk.can-look || Disk.looking) ? 184px : 106px;
+        width: parent.width - 68px;
+        height: max(80px, parent.height - self.y - 106px);
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+        body := VerticalLayout {
+            width: pane.width;
+            alignment: start;
+            spacing: 12px;
+            if Disk.said != "": W {
+                font-size: 21px;
+                wrap: word-wrap;
+                overflow: clip;
+                text: Disk.said;
+                color: Disk.said-bad ? T.bad : Disk.looking ? T.soft : T.good;
+                accessible-role: text;
+                accessible-label: Disk.said;
+                accessible-live-region: polite;
+            }
+            if Disk.name != "" && Disk.unread: VerticalLayout {
+                spacing: 12px;
+                W { font-size: 22px; wrap: word-wrap; overflow: clip; text: Disk.break-path(Disk.path); accessible-role: text; accessible-label: Disk.path; }
+                if Disk.words != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Disk.words; }
+            }
+            if Disk.name != "" && Disk.files && !Disk.unread: VerticalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    spacing: 4px;
+                    WSoft { font-size: 20px; text: "Folder"; }
+                    W { font-size: 22px; wrap: word-wrap; overflow: clip; text: Disk.break-path(Disk.folder); accessible-role: text; accessible-label: "Folder: " + Disk.folder; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    WSoft { font-size: 20px; text: "Last changed"; }
+                    W { font-size: 22px; text: Disk.changed; accessible-role: text; accessible-label: "Last changed: " + Disk.changed; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    WSoft { font-size: 20px; text: "Size"; }
+                    W { font-size: 22px; text: Disk.size; accessible-role: text; accessible-label: "Size: " + Disk.size; }
+                }
+                if Disk.words != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Disk.words; }
+            }
+            if Disk.name != "" && !Disk.files && Disk.inside.length == 0 && Disk.words != "": WSoft {
+                font-size: 21px;
+                wrap: word-wrap;
+                overflow: clip;
+                text: Disk.words;
+            }
+            if Disk.name != "" && !Disk.files && Disk.inside.length > 0: WSoft {
+                font-size: 21px;
+                text: "What's inside, biggest first";
+            }
+            for one[i] in (Disk.name != "" && !Disk.files ? Disk.inside : []): Tap {
+                height: 74px;
+                corner: 12px;
+                fill: transparent;
+                lit: T.ctl;
+                enabled: one.folder;
+                opacity: 1;
+                about: Disk.path + "\\" + one.name;
+                label: one.name + ", " + one.size + (one.change == "" ? "" : " " + one.change) + (one.folder ? ". Look inside" : "");
+                clicked => {
+                    Disk.go-in(one.name);
+                    up.focus-tab();
+                }
+                Rectangle {
+                    x: 0px;
+                    y: 48px;
+                    width: parent.width - 34px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: T.ctl;
+                    if one.share > 0: Rectangle { x: 0px; width: max(14px, parent.width * one.share); border-radius: 7px; background: T.graph[2]; }
+                }
+                WBold {
+                    x: 0px;
+                    y: 6px;
+                    height: 38px;
+                    width: max(0px, delta.x - self.x - 10px);
+                    font-size: 23px;
+                    text: one.name;
+                }
+                delta := WSoft {
+                    y: 6px;
+                    height: 38px;
+                    x: sz.x - self.width - 12px;
+                    width: one.change == "" ? 0px : min(self.preferred-width, 100px);
+                    horizontal-alignment: right;
+                    font-size: 20px;
+                    text: one.change;
+                }
+                sz := WSoft {
+                    y: 6px;
+                    height: 38px;
+                    x: parent.width - 34px - self.width;
+                    width: min(self.preferred-width, 110px);
+                    horizontal-alignment: right;
+                    font-size: 22px;
+                    text: one.size;
+                }
+                if one.folder: Icon { x: parent.width - 24px; size: 24px; shape: I.after; colour: T.soft; }
+            }
+        }
+    }
+
+    // Bottom status bar: scan timestamp + Scan now / Stop.
+    HorizontalLayout {
+        x: 34px;
+        y: parent.height - 90px;
+        width: parent.width - 68px;
+        height: 64px;
+        spacing: 12px;
+        WSoft {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            font-size: 20px;
+            text: Disk.when;
+            accessible-role: text;
+            accessible-label: Disk.when;
+        }
+        if Disk.can-scan: BigBtn {
+            text: Disk.scanning ? "Stop" : "Scan now";
+            label: Disk.scanning ? "Stop the scan" : "Scan now";
+            tip: Disk.scan-tip;
+            about: self.text;
+            letters: 21px;
+            clicked => { Taps.decided(); if (Disk.scanning) { Disk.scan-stop(); } else { Disk.scan(); } }
+        }
+    }
+}
+
+export component WideStorage inherits Rectangle {
+    property <length> mid-w: root.width < 2340px ? 680px : 720px;
+    property <length> right-w: 462px;
+    property <length> left-w: max(0px, root.width - root.mid-w - root.right-w);
+    background: T.panel;
+    DiskChart { x: 0px; y: 0px; width: root.left-w; height: 100%; }
+    DiskList { x: root.left-w; y: 0px; width: root.mid-w; height: 100%; }
+    DiskChosen { x: root.width - root.right-w; y: 0px; width: root.right-w; height: 100%; }
+}

@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::*;
 use crate::guard::Result;
 use crate::job::{Job, Pc};
 use crate::wide;
-use crate::wire::{ANSWER_SIZE, ASK_SIZE, Answer, Ask};
+use crate::wire::{ANSWER_SIZE, ASK_SIZE, Answer, Ask, GOT_IT};
 
 /// Who may ask, from the service's own settings, which only an administrator can change.
 pub struct Allowed {
@@ -147,9 +147,14 @@ impl Door {
             _ => Answer::No("only Desk Control may ask".into()),
         }
         .pack();
-        if let Waited::Got(_) = self.wait(|o| unsafe { WriteFile(self.pipe, answer.as_ptr(), answer.len() as u32, null_mut(), o) }, PATIENCE, stop) {
-            // Hanging up now would lose an answer that hasn't been read, so wait for the caller to go.
-            self.wait(|o| unsafe { ReadFile(self.pipe, message.as_mut_ptr(), 1, null_mut(), o) }, PATIENCE, stop);
+        let written = self.wait(|o| unsafe { WriteFile(self.pipe, answer.as_ptr(), answer.len() as u32, null_mut(), o) }, PATIENCE, stop);
+        // Hanging up now would lose an answer that hasn't been read, so wait for the caller to say it has it, or to go.
+        let heard = matches!(written, Waited::Got(_))
+            && matches!(self.wait(|o| unsafe { ReadFile(self.pipe, message.as_mut_ptr(), 1, null_mut(), o) }, PATIENCE, stop), Waited::Got(1))
+            && message[0] == GOT_IT;
+        if !heard {
+            // The caller may think it failed. Then the same colour has to go out when it's asked for again.
+            job.forget();
         }
     }
 
@@ -174,4 +179,4 @@ impl Door {
 
 #[cfg(test)]
 #[path = "pipe_tests.rs"]
-mod tests;
+pub mod tests;

@@ -136,6 +136,9 @@ pub struct Switch {
     pending: RefCell<Vec<u32>>,
     // Don't give a later On request the Off reply for the previous return.
     next: RefCell<Option<Vec<u32>>>,
+    /// A save is on its way to the disk. An answer waits for it, because "it's on" also says that it's saved.
+    pub saving: Cell<bool>,
+    owed: RefCell<Vec<(u32, usize)>>,
 }
 
 impl Switch {
@@ -166,9 +169,21 @@ impl Switch {
             KillTimer(tray, TIMEOUT);
         }
         self.active.set(code == ROCKER);
-        for tid in self.pending.take() {
+        self.owed.borrow_mut().extend(self.pending.take().into_iter().map(|tid| (tid, code)));
+        if !self.saving.get() { self.saved(); }
+    }
+
+    /// Everything is on the disk, or never will be.
+    pub fn saved(&self) {
+        self.saving.set(false);
+        for (tid, code) in self.owed.take() {
             reply(tid, code);
         }
+    }
+
+    /// Something newer decides what those who are still waiting hear.
+    pub fn reopen(&self) {
+        self.pending.borrow_mut().extend(self.owed.take().into_iter().map(|(tid, _)| tid));
     }
 }
 

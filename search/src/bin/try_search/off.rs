@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use desk_search::Search;
@@ -11,7 +12,7 @@ use desk_search::stage::{Screen, Shape};
 use desk_search::window::{self, Ui};
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent, set_platform};
+use slint::platform::{EventLoopProxy, Key, Platform, WindowAdapter, WindowEvent, set_platform};
 
 struct Off(Instant);
 
@@ -31,6 +32,33 @@ impl Platform for Off {
     fn duration_since_start(&self) -> Duration {
         self.0.elapsed()
     }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(Posted))
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+static POSTED: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+
+/// What other threads ask of the window's, kept until [`pump`].
+struct Posted;
+
+impl EventLoopProxy for Posted {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> { Ok(()) }
+
+    fn invoke_from_event_loop(&self, job: Job) -> Result<(), slint::EventLoopError> {
+        POSTED.lock().unwrap().push(job);
+        Ok(())
+    }
+}
+
+/// One short turn of the window's thread.
+pub fn pump() {
+    std::thread::sleep(Duration::from_millis(5));
+    let jobs = std::mem::take(&mut *POSTED.lock().unwrap());
+    jobs.into_iter().for_each(|job| job());
+    slint::platform::update_timers_and_animations();
 }
 
 /// Once, before anything else here.
@@ -154,6 +182,7 @@ impl Shown {
             self.window.request_redraw();
             self.window.draw_if_needed(|r| drop(r.render(&mut px, w)));
         }
+        window::with(|ui| ui.drawn(Some(Instant::now())));
         px
     }
 

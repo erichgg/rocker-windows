@@ -1,0 +1,811 @@
+// Clipboard history in the wide layout, for a finger. Uses the same History global and callbacks as ClipPage in pickers.slint.
+// Private entries stay hidden by the backend exactly as they are in the ordinary layout.
+
+import { T, I, Icon, Tip, Wide, Taps } from "parts.slint";
+import { History, ClipRow } from "pickers.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, BigSeg, Sheet } from "touch.slint";
+
+// Lucide icons (ISC licence), matching clipboard/ui/clipboard.slint.
+global ClipMarks {
+    out property <string> pin: "M12 17v5M9 10.76a2 2 0 0 1 -1.11 1.79l-1.78 0.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1 -1v-0.76a2 2 0 0 0 -1.11 -1.79l-1.78 -0.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1 -1 2 2 0 0 0 0 -4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z";
+    out property <string> text: "M6 22a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2h8a2.4 2.4 0 0 1 1.704 0.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1 -2 2zM14 2v5a1 1 0 0 0 1 1h5M10 9H8M16 13H8M16 17H8";
+    out property <string> link: "M10 13a5 5 0 0 0 7.54 0.54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71M14 11a5 5 0 0 0 -7.54 -0.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71";
+    out property <string> picture: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM11 9a2 2 0 1 1 -4 0a2 2 0 1 1 4 0M21 15l-3.086 -3.086a2 2 0 0 0 -2.828 0L6 21";
+    out property <string> file: "M6 22a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2h8a2.4 2.4 0 0 1 1.704 0.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1 -2 2zM14 2v5a1 1 0 0 0 1 1h5";
+    pure public function shape(kind: string) -> string {
+        return kind == "link" ? root.link : kind == "picture" ? root.picture : kind == "folder" ? I.folder : kind == "file" ? root.file : root.text;
+    }
+}
+
+component ClipCard inherits Rectangle {
+    in property <ClipRow> item;
+    in property <bool> chosen;
+    in property <bool> copied;
+    in property <length> card-tall;
+    in property <int> number;
+    in property <int> total;
+    callback copy-clicked();
+    callback pin-clicked();
+    callback forget-clicked();
+
+    width: 432px;
+    height: root.card-tall + 72px;
+    property <string> body-words: root.item.words != "" ? root.item.words : root.item.name;
+    property <string> sub-line: root.item.from == "" ? "" : "From " + root.item.from;
+
+    // The card itself. Tap copies it, and the about guard stops a press from landing on a shifted entry.
+    Tap {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.card-tall;
+        corner: 18px;
+        fill: T.ctl;
+        lit: T.ctl-hover;
+        on: false;
+        about: root.item.id;
+        accessible-role: list-item;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.chosen;
+        accessible-item-index: root.number;
+        accessible-item-count: root.total;
+        label: root.item.name + (root.item.from != "" ? ", from " + root.item.from : "") + ", " + root.item.when + (root.item.pinned ? ", pinned" : "") + (root.copied ? ", copied" : "");
+        clicked => { root.copy-clicked(); }
+
+        if root.item.has-picture: Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 18px;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.picture;
+                image-fit: cover;
+            }
+            // Frame to keep rounded corners crisp over the photo.
+            Rectangle {
+                x: -4px;
+                y: -4px;
+                width: parent.width + 8px;
+                height: parent.height + 8px;
+                border-width: 4px;
+                border-radius: 22px;
+                border-color: T.panel;
+            }
+        }
+
+        // One that can't be read.
+        if root.item.kind == "picture" && !root.item.has-picture: Rectangle {
+            x: 26px;
+            y: 26px;
+            width: parent.width - 52px;
+            height: parent.height - 52px;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: parent.height * 0.34 - self.height / 2;
+                size: 64px;
+                shape: ClipMarks.picture;
+                colour: T.soft;
+            }
+            W {
+                x: 0px;
+                y: parent.height * 0.56;
+                width: parent.width;
+                height: parent.height * 0.38;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+                wrap: word-wrap;
+                font-size: 26px;
+                text: root.item.name;
+                accessible-role: none;
+            }
+        }
+
+        // Colour entry: code on top, large swatch underneath.
+        if root.item.kind == "colour": Rectangle {
+            x: 26px;
+            y: 26px;
+            width: parent.width - 52px;
+            height: parent.height - 52px;
+            W {
+                x: 0px;
+                y: 0px;
+                width: parent.width - (root.copied ? 120px : root.item.pinned ? 42px : 0px);
+                height: 44px;
+                font-size: 34px;
+                text: root.item.name;
+                accessible-role: none;
+            }
+            Rectangle {
+                x: 0px;
+                y: 66px;
+                width: parent.width;
+                height: max(80px, parent.height - 66px - (root.sub-line != "" ? 42px : 0px));
+                border-radius: 14px;
+                background: root.item.colour;
+                border-width: 1px;
+                border-color: T.ink.with-alpha(0.22);
+            }
+            if root.sub-line != "": WSoft {
+                x: 0px;
+                y: parent.height - 28px;
+                width: parent.width;
+                height: 28px;
+                font-size: 20px;
+                text: root.sub-line;
+                accessible-role: none;
+            }
+        }
+
+        // Text, link, file, or folder entry.
+        if root.item.kind != "picture" && root.item.kind != "colour": Rectangle {
+            x: 26px;
+            y: 26px;
+            width: parent.width - 52px;
+            height: parent.height - 52px;
+            clip: true;
+            Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height - (root.sub-line != "" || root.item.kind != "text" ? 42px : 0px);
+                color: T.ink;
+                font-size: root.body-words.character-count < 60 ? 32px : 26px;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: top;
+                text: root.body-words;
+                accessible-role: none;
+            }
+            if root.sub-line != "" || root.item.kind != "text": Rectangle {
+                x: 0px;
+                y: parent.height - 30px;
+                width: parent.width;
+                height: 30px;
+                if root.item.kind != "text": Icon {
+                    x: 0px;
+                    size: 22px;
+                    shape: ClipMarks.shape(root.item.kind);
+                    colour: T.soft;
+                }
+                WSoft {
+                    x: root.item.kind != "text" ? 32px : 0px;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    font-size: 20px;
+                    text: root.sub-line;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        // Pinned marker when not covered by the Copied pill.
+        if root.item.pinned && !root.copied: Rectangle {
+            x: parent.width - 54px;
+            y: 16px;
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            background: T.panel.with-alpha(0.75);
+            Icon { size: 22px; shape: ClipMarks.pin; colour: T.ink; }
+        }
+
+        // Immediate confirmation after tapping a card to copy it.
+        if root.copied: Rectangle {
+            x: parent.width - self.width - 16px;
+            y: 16px;
+            width: copied-words.preferred-width + 32px;
+            height: 44px;
+            border-radius: 12px;
+            background: T.hot;
+            accessible-role: text;
+            accessible-label: "Copied";
+            accessible-live-region: polite;
+            copied-words := WBold {
+                width: 100%;
+                height: 100%;
+                horizontal-alignment: center;
+                font-size: 22px;
+                color: T.on-hot;
+                text: "Copied";
+                accessible-role: none;
+            }
+        }
+
+        // Crisp white ring around the chosen card, matching the picture.
+        if root.chosen: Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-radius: 21px;
+            border-width: 4px;
+            border-color: T.ink;
+        }
+    }
+
+    // Time, Pin, and Forget under the card.
+    WSoft {
+        x: 2px;
+        y: root.card-tall + 14px;
+        width: pin-btn.x - 14px;
+        height: 58px;
+        font-size: 22px;
+        text: root.item.when;
+        accessible-role: none;
+    }
+    pin-btn := BigBtn {
+        x: forget-btn.x - self.width - 10px;
+        y: root.card-tall + 14px;
+        height: 58px;
+        letters: 22px;
+        on: root.item.pinned;
+        text: root.item.pinned ? "Unpin" : "Pin";
+        label: (root.item.pinned ? "Unpin " : "Pin ") + root.item.name;
+        about: root.item.id + (root.item.pinned ? " pinned" : "");
+        clicked => { root.pin-clicked(); }
+    }
+    forget-btn := BigBtn {
+        x: parent.width - self.width;
+        y: root.card-tall + 14px;
+        height: 58px;
+        letters: 22px;
+        text: "Forget";
+        label: "Forget " + root.item.name;
+        about: root.item.id + " forget";
+        clicked => { root.forget-clicked(); }
+    }
+}
+
+// Clipboard settings overlay: retention period, what Rocker skips, pause/resume, and confirmed clears.
+component ClipSettingsSheet inherits Sheet {
+    in-out property <int> asking; // 1 = all but pinned, 2 = everything
+    property <int> asked;
+    property <int> sure: root.asked == History.edition ? root.asking : 0;
+    property <bool> pins: History.all > History.loose;
+    callback turn-pressed(bool, string);
+    callback done-pressed(string);
+
+    title: "Clipboard history";
+    closed => { root.done-pressed(""); }
+
+    // Left column: how long to keep things.
+    Rectangle {
+        x: 34px;
+        y: 110px;
+        width: (parent.width - 116px) / 2;
+        height: parent.height - 230px;
+        WHead { x: 0px; y: 0px; width: 100%; height: 40px; text: "How long to keep things"; }
+        FocusScope {
+            x: 0px;
+            y: 56px;
+            width: parent.width;
+            height: 64px;
+            accessible-role: groupbox;
+            accessible-label: "How long to keep things";
+            key-pressed(e) => {
+                if (e.text == Key.LeftArrow && History.keep != 1) { History.keep-for(History.keep == 30 ? 7 : 1); return accept; }
+                if (e.text == Key.RightArrow && History.keep != 30) { History.keep-for(History.keep == 1 ? 7 : 30); return accept; }
+                reject
+            }
+            BigSeg {
+                x: 0px;
+                y: 0px;
+                options: ["1 day", "7 days", "30 days"];
+                chosen: History.keep == 1 ? 0 : History.keep == 7 ? 1 : 2;
+                picked(i) => { History.keep-for(i == 0 ? 1 : i == 1 ? 7 : 30); }
+            }
+        }
+        WSoft {
+            x: 0px;
+            y: 142px;
+            width: 100%;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            text: "Pinned items stay until you unpin or delete them.";
+        }
+    }
+
+    // Right column: what it skips.
+    Rectangle {
+        x: parent.width / 2 + 24px;
+        y: 110px;
+        width: (parent.width - 116px) / 2;
+        height: parent.height - 230px;
+        WHead { x: 0px; y: 0px; width: 100%; height: 40px; text: "What it skips"; }
+        WSoft {
+            x: 0px;
+            y: 56px;
+            width: 100%;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            text: "Rocker skips marked copies, known password apps, and likely secrets. In Firefox it also skips short plain words and passphrases. Ctrl+V still works. Rocker can save unmarked passwords from private windows and browser extensions.";
+        }
+    }
+
+    // Bottom action row: Done, Turn off/on, and the two-step confirmed Clear buttons with edition+about guards.
+    HorizontalLayout {
+        x: 34px;
+        y: parent.height - 96px;
+        width: parent.width - 68px;
+        height: 64px;
+        spacing: 16px;
+        alignment: start;
+
+        BigBtn {
+            text: "Done";
+            clicked => { root.done-pressed(self.key); }
+        }
+        BigBtn {
+            text: History.retry-off ? "Retry turning off" : History.on ? "Turn off" : "Turn on";
+            about: History.drawn-on;
+            clicked => { if (History.drawn-on >= 0) { root.turn-pressed(History.drawn-on == 0, self.key); } }
+        }
+        BigBtn {
+            about: self.text + (root.sure == 1 ? History.edition : "");
+            text: root.sure == 1 ? "Clear " + History.loose + "?" : "Clear all but pinned";
+            go: root.sure == 1;
+            enabled: History.loose > 0;
+            clicked => {
+                if (root.sure == 1) { root.asking = 0; History.clear(false); }
+                else { root.asked = History.edition; root.asking = 1; Taps.decided(); }
+            }
+        }
+        BigBtn {
+            about: self.text + (root.sure == 2 ? History.edition : "");
+            text: root.sure == 2 ? "Clear all " + History.all + (root.pins ? ", including pinned items?" : "?")
+                : root.pins ? "Clear everything, including pinned items" : "Clear everything";
+            go: root.sure == 2;
+            clicked => {
+                if (root.sure == 2) { root.asking = 0; History.clear(true); }
+                else { root.asked = History.edition; root.asking = 2; Taps.decided(); }
+            }
+        }
+    }
+}
+
+export component WideClipboard inherits Rectangle {
+    background: T.panel;
+    clip: true;
+
+    // Sizing and focus, matching ClipPage in app/ui/pickers.slint.
+    property <int> focus-request: History.focus-request;
+    changed focus-request => { root.start(); }
+    property <length> rem: T.rem;
+    function measure() { History.sized(root.width / 1px, root.height / 1px, T.rem / 1px); }
+    changed width => { root.measure(); }
+    changed height => { root.measure(); }
+    changed rem => { root.measure(); }
+    init => { History.settings = false; History.cards = true; root.measure(); root.start(); }
+
+    // Known once the backend has answered with the retention period.
+    property <bool> known: History.keep > 0;
+    changed known => { if (!root.known && History.settings) { root.hide-settings(); } }
+
+    // Copied feedback receipt (1500ms one-shot; never ticks while idle).
+    property <int> receipt: History.copied;
+    property <int> seen;
+    property <bool> copied: root.receipt != 0 && root.receipt != root.seen;
+    changed receipt => {
+        if (root.receipt == 0) { root.seen = 0; }
+        else { back.restart(); }
+    }
+    back := Timer {
+        interval: 1500ms;
+        running: root.copied;
+        triggered => { root.seen = root.receipt; }
+    }
+
+    // Delayed "Still reading clipboard history." notice (330ms one-shot, matching Field).
+    property <bool> reading: History.reading-history;
+    property <bool> slow-reading;
+    changed reading => {
+        root.slow-reading = false;
+        if (root.reading) { read-delay.restart(); }
+    }
+    read-delay := Timer {
+        interval: 330ms;
+        running: root.reading && !root.slow-reading;
+        triggered => { root.slow-reading = true; }
+    }
+
+    // Double-press guard after Turn on / Turn off / Done, matching ClipBody.
+    property <string> pressed-by;
+    property <bool> held;
+    function fresh() { History.waiting = false; }
+    function hide-settings() {
+        History.settings = false;
+        search-input.focus();
+    }
+    function show-settings() {
+        root.fresh();
+        History.settings = true;
+    }
+    function pressed-button(key: string) {
+        root.hide-settings();
+        root.fresh();
+        if (key != "") {
+            root.pressed-by = key;
+            root.held = true;
+            History.waiting = true;
+            History.key-ready(true);
+        }
+    }
+    pure function modifier(key: string) -> bool {
+        return key == Key.Shift || key == Key.ShiftR || key == Key.Control || key == Key.ControlR
+            || key == Key.Alt || key == Key.AltGr || key == Key.Meta || key == Key.MetaR;
+    }
+    public function start() {
+        root.fresh();
+        if (!History.settings) { search-input.focus(); }
+    }
+
+    // Keep the chosen card in view when moving with the keyboard.
+    property <int> chosen-slot: History.chosen - History.from;
+    changed chosen-slot => {
+        if (root.chosen-slot >= 0 && root.chosen-slot < History.rows.length) {
+            let lead = (History.from > 0 ? 182px : 0px) + 34px;
+            let card-x = lead + root.chosen-slot * 454px;
+            let cur = -strip.content-x;
+            if (card-x < cur + 34px) {
+                strip.content-x = -max(0px, card-x - 34px);
+            } else if (card-x + 432px > cur + strip.width - 34px) {
+                strip.content-x = -min(max(0px, strip.content-width - strip.width), card-x + 432px - strip.width + 34px);
+            }
+        }
+    }
+
+    property <bool> has-newer: History.from > 0;
+    property <bool> has-older: History.from + History.rows.length < History.count;
+    property <length> trouble-tall: History.trouble == "" ? 0px : trouble-text.preferred-height + 28px;
+    // 432px at full 720px height (matching rocker-edge-clips.png), shrinks cleanly down to 672px.
+    property <length> card-tall: clamp(root.height - 252px - root.trouble-tall, 320px, 432px);
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+
+        capture-key-released(e) => {
+            if (e.text == root.pressed-by) { root.held = false; }
+            reject
+        }
+        capture-key-pressed(e) => {
+            if (e.repeat && (e.text == Key.Return || (root.held && e.text == root.pressed-by))) { return accept; }
+            if (!e.repeat && !root.modifier(e.text)) { root.held = false; }
+            if (e.text == Key.Escape && History.settings) { root.hide-settings(); return accept; }
+            if (History.settings) { return reject; }
+            if (!e.repeat && History.waiting && e.text == root.pressed-by && !History.key-ready(false)
+                && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                History.waiting = false;
+                root.held = true;
+                return accept;
+            }
+            root.fresh();
+            if (e.text == Key.Return && e.modifiers.shift && !e.modifiers.control) { History.do("enter-plain"); return accept; }
+            if (e.modifiers.control && e.text == "p") { if (!e.repeat) { History.do("key-pin"); } return accept; }
+            if (e.text == Key.Delete && (History.typed == "" || e.modifiers.shift)) { if (!e.repeat) { History.do("key-forget"); } return accept; }
+            reject
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { History.escape(); return accept; }
+            if (e.text == Key.DownArrow || (e.text == Key.RightArrow && History.typed == "")) {
+                History.move(1, false);
+                return accept;
+            }
+            if (e.text == Key.UpArrow || (e.text == Key.LeftArrow && History.typed == "")) {
+                History.move(-1, false);
+                return accept;
+            }
+            if (e.text == Key.PageDown) { History.move(1, true); return accept; }
+            if (e.text == Key.PageUp) { History.move(-1, true); return accept; }
+            reject
+        }
+
+        // ---- Top bar: search box + retention status + Keep it / Settings + Change / Turn on ----
+        top-bar := Rectangle {
+            x: 34px;
+            y: 26px;
+            width: parent.width - 68px;
+            height: 76px;
+
+            // Search box
+            search-box := Rectangle {
+                x: 0px;
+                y: 0px;
+                width: max(360px, status-row.x - 16px);
+                height: 76px;
+                border-radius: 16px;
+                background: T.ctl;
+                border-width: search-input.has-focus ? 2px : 0px;
+                border-color: T.ink;
+                accessible-role: text-input;
+                accessible-label: "Search clipboard history";
+                accessible-value: History.typed;
+                accessible-action-set-value(v) => { History.typed = v; History.settings = false; History.edited(); }
+
+                TouchArea {
+                    mouse-cursor: MouseCursor.text;
+                    clicked => { Tip.clicks += 1; search-input.focus(); }
+                }
+
+                Icon {
+                    x: 24px;
+                    size: 32px;
+                    shape: I.search;
+                    colour: T.soft;
+                }
+
+                if History.typed == "" && search-input.preedit-text == "": WSoft {
+                    x: 72px;
+                    width: search-right.x - self.x - 12px;
+                    height: 100%;
+                    font-size: 27px;
+                    text: "Search clipboard history";
+                    accessible-role: none;
+                }
+
+                Rectangle {
+                    x: 72px;
+                    y: 0px;
+                    width: search-right.x - self.x - 12px;
+                    height: 100%;
+                    clip: true;
+
+                    search-input := TextInput {
+                        accessible-role: none;
+                        property <length> moved: 0px;
+                        x: min(0px, max(parent.width - self.width, self.moved));
+                        width: max(parent.width, self.preferred-width + 8px);
+                        height: 100%;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: 27px;
+                        color: T.ink;
+                        selection-background-color: T.hot;
+                        selection-foreground-color: T.on-hot;
+                        text <=> History.typed;
+                        edited => { History.settings = false; History.edited(); }
+                        changed has-focus => { Wide.typing = self.has-focus; }
+                        cursor-position-changed(at) => {
+                            if (at.x + self.moved < 0px) { self.moved = -at.x; }
+                            if (at.x + self.moved > parent.width - 8px) { self.moved = parent.width - at.x - 8px; }
+                        }
+                        key-pressed(e) => {
+                            if (e.text == Key.Return && !e.repeat) { History.do("enter"); return accept; }
+                            if (e.text == Key.Escape) { History.escape(); return accept; }
+                            if (e.text == Key.DownArrow) { root.fresh(); History.move(1, false); return accept; }
+                            if (e.text == Key.UpArrow) { root.fresh(); History.move(-1, false); return accept; }
+                            if (e.text == Key.RightArrow && self.text == "") { root.fresh(); History.move(1, false); return accept; }
+                            if (e.text == Key.LeftArrow && self.text == "") { root.fresh(); History.move(-1, false); return accept; }
+                            if (e.text == Key.PageDown) { root.fresh(); History.move(1, true); return accept; }
+                            if (e.text == Key.PageUp) { root.fresh(); History.move(-1, true); return accept; }
+                            reject
+                        }
+                    }
+                }
+
+                search-right := HorizontalLayout {
+                    x: parent.width - self.preferred-width - 10px;
+                    y: 0px;
+                    width: self.preferred-width;
+                    height: 100%;
+                    spacing: 10px;
+                    alignment: end;
+
+                    if root.slow-reading || (!root.reading && History.found != ""): WSoft {
+                        width: min(self.preferred-width, 420px);
+                        font-size: 22px;
+                        text: root.reading ? "Still reading clipboard history." : History.found;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        accessible-live-region: root.reading ? polite : off;
+                    }
+                    if History.typed != "": VerticalLayout {
+                        alignment: center;
+                        Tap {
+                            width: 58px;
+                            height: 58px;
+                            fill: transparent;
+                            label: "Clear search";
+                            clicked => { History.typed = ""; History.settings = false; History.edited(); search-input.focus(); }
+                            Icon { size: 26px; shape: I.close; colour: T.soft; }
+                        }
+                    }
+                }
+            }
+
+            // Right side of top bar: lock + retention/offer text + Keep it / Settings + Change / Turn on.
+            status-row := HorizontalLayout {
+                x: parent.width - self.width;
+                y: 0px;
+                width: min(self.preferred-width, parent.width - 376px);
+                height: 76px;
+                spacing: 14px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    Icon { size: 26px; shape: I.lock; colour: T.soft; }
+                }
+                WSoft {
+                    width: min(self.preferred-width, 620px);
+                    font-size: 22px;
+                    text: History.offer && !History.settings
+                        ? "Your last copy from Firefox wasn't kept, because it could be a password."
+                        : History.foot;
+                    accessible-role: text;
+                }
+                if !History.settings && (History.offer || (History.manage && History.drawn-on == 0)): VerticalLayout {
+                    alignment: center;
+                    BigBtn {
+                        height: 58px;
+                        letters: 22px;
+                        text: History.offer ? "Keep it" : "Settings";
+                        about: History.drawn-offer;
+                        clicked => {
+                            if (History.drawn-on == 0 && History.drawn-offer == -1) { root.show-settings(); }
+                            else if (History.offer && History.drawn-offer == History.offer-number) { root.fresh(); History.keep-firefox(); }
+                        }
+                    }
+                }
+                if root.known: VerticalLayout {
+                    alignment: center;
+                    BigBtn {
+                        height: 58px;
+                        letters: 22px;
+                        text: History.on || History.retry-off ? "Change" : "Turn on";
+                        about: History.drawn-on;
+                        clicked => {
+                            if (History.drawn-on > 0) { root.show-settings(); }
+                            else if (History.drawn-on == 0) { root.pressed-button(self.key); History.turn(true); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Card strip (slides horizontally with a finger) ----
+        strip := Flickable {
+            x: 0px;
+            y: 124px;
+            width: parent.width;
+            height: root.card-tall + 80px;
+            visible: History.rows.length > 0;
+            property <length> lead-w: root.has-newer ? 182px : 0px;
+            property <length> tail-w: root.has-older ? 182px : 0px;
+            content-width: max(self.width, 68px + self.lead-w + History.rows.length * 454px - 22px + self.tail-w);
+            content-height: self.height;
+            accessible-role: list;
+            accessible-label: "Clipboard history";
+
+            if root.has-newer: Tap {
+                x: 34px;
+                y: 4px;
+                width: 160px;
+                height: root.card-tall;
+                corner: 18px;
+                label: "Newer copies";
+                clicked => { root.fresh(); History.move(-1, true); }
+                Icon { y: parent.height / 2 - 36px; size: 36px; shape: I.before; colour: T.ink; }
+                WBold { y: parent.height / 2 + 10px; width: 100%; height: 32px; horizontal-alignment: center; font-size: 22px; text: "Newer"; accessible-role: none; }
+            }
+
+            for row[i] in History.rows: ClipCard {
+                property <int> idx: History.from + i;
+                x: 34px + strip.lead-w + i * 454px;
+                y: 4px;
+                card-tall: root.card-tall;
+                item: row;
+                chosen: self.idx == History.chosen;
+                copied: self.idx == History.chosen && root.copied;
+                number: self.idx;
+                total: History.count;
+                copy-clicked => {
+                    root.fresh();
+                    History.settings = false;
+                    History.pick(self.idx);
+                    History.do("copy");
+                }
+                pin-clicked => {
+                    root.fresh();
+                    History.settings = false;
+                    History.pick(self.idx);
+                    History.do("pin");
+                }
+                forget-clicked => {
+                    root.fresh();
+                    History.settings = false;
+                    History.pick(self.idx);
+                    History.do("forget");
+                }
+            }
+
+            if root.has-older: Tap {
+                x: 34px + strip.lead-w + History.rows.length * 454px;
+                y: 4px;
+                width: 160px;
+                height: root.card-tall;
+                corner: 18px;
+                label: "Older copies";
+                clicked => { root.fresh(); History.move(1, true); }
+                Icon { y: parent.height / 2 - 36px; size: 36px; shape: I.after; colour: T.ink; }
+                WBold { y: parent.height / 2 + 10px; width: 100%; height: 32px; horizontal-alignment: center; font-size: 22px; text: "Older"; accessible-role: none; }
+            }
+        }
+
+        // Empty / paused / no-match state, using today's exact words.
+        if History.rows.length == 0 && !History.reading-history && History.note != "": Rectangle {
+            x: 34px;
+            y: 128px;
+            width: parent.width - 68px;
+            height: root.card-tall;
+            WSoft {
+                x: 0px;
+                y: 20px;
+                width: min(parent.width, 1200px);
+                font-size: 28px;
+                wrap: word-wrap;
+                vertical-alignment: top;
+                text: History.note;
+                accessible-role: text;
+                accessible-live-region: polite;
+            }
+        }
+
+        // Trouble banner when something goes wrong, using today's exact words.
+        Rectangle {
+            visible: History.trouble != "";
+            x: 0px;
+            y: parent.height - 54px - root.trouble-tall;
+            width: parent.width;
+            height: root.trouble-tall;
+            background: T.strip;
+            accessible-role: text;
+            accessible-label: History.trouble;
+            accessible-live-region: assertive;
+            trouble-text := Text {
+                x: 34px;
+                y: 14px;
+                width: parent.width - 68px;
+                color: T.bad;
+                font-size: 22px;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+                text: History.trouble;
+                accessible-role: none;
+            }
+        }
+
+        // Bottom hint line, matching rocker-edge-clips.png.
+        WSoft {
+            x: 34px;
+            y: parent.height - 50px;
+            width: count-label.x - self.x - 16px;
+            height: 30px;
+            font-size: 22px;
+            text: "Tap a card to copy it. Slide for older ones.";
+        }
+        count-label := WSoft {
+            x: parent.width - self.width - 34px;
+            y: parent.height - 50px;
+            width: self.preferred-width;
+            height: 30px;
+            font-size: 22px;
+            text: History.count > History.rows.length && History.rows.length > 0
+                ? T.span(History.from, History.rows.length, History.count)
+                : "";
+        }
+
+        // Settings sheet over the page.
+        if History.settings && root.known: ClipSettingsSheet {
+            width: 100%;
+            height: 100%;
+            done-pressed(key) => { root.pressed-button(key); }
+            turn-pressed(val, key) => { root.pressed-button(key); History.turn(val); }
+        }
+    }
+}

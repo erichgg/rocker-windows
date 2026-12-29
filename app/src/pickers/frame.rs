@@ -132,7 +132,7 @@ row!(search::Row, SearchRow, before, hit, after, name, near, verb, shape, colour
 row!(search::Kid, Kid, name, dir);
 row!(search::Use, Use, name, amount, share);
 row!(search::RecentFile, RecentFile, name, when);
-row!(clip::Row, ClipRow, name, from, when, kind, colour, pinned, id);
+row!(clip::Row, ClipRow, name, from, when, kind, colour, pinned, id, words, picture, has_picture);
 
 macro_rules! page {
     ($source:ty, $global:ident, $encode:ident, $paint:ident, $clear:ident, $($field:ident => $setter:ident $getter:ident),* $(,)?) => {
@@ -161,10 +161,14 @@ macro_rules! page {
 
 page!(search::Page, Finder, search, paint_search, clear_search,
     reading => set_reading get_reading,
+    looking => set_looking get_looking,
+    detail_wait => set_detail_wait get_detail_wait,
+    selection => set_selection get_selection,
     rows => set_rows get_rows,
     pinned => set_pinned get_pinned,
     home => set_home get_home,
     all_apps => set_all_apps get_all_apps,
+    asking_clear => set_asking_clear get_asking_clear,
     power_open => set_power_open get_power_open,
     confirm_power => set_confirm_power get_confirm_power,
     power_choice => set_power_choice get_power_choice,
@@ -184,6 +188,7 @@ page!(search::Page, Finder, search, paint_search, clear_search,
     left => set_left get_left,
     note => set_note get_note,
     trouble => set_trouble get_trouble,
+    working => set_working get_working,
     two => set_two get_two,
     name => set_name get_name,
     verb => set_verb get_verb,
@@ -209,6 +214,7 @@ page!(clip::Page, History, clips, paint_clips, clear_clips,
     foot => set_foot get_foot,
     copied => set_copied get_copied,
     offer => set_offer get_offer,
+    offers => set_offers get_offers,
     on => set_on get_on,
     retry_off => set_retry_off get_retry_off,
     manage => set_manage get_manage,
@@ -223,14 +229,19 @@ page!(clip::Page, History, clips, paint_clips, clear_clips,
     keep => set_keep get_keep,
     all => set_all get_all,
     loose => set_loose get_loose,
+    edition => set_edition get_edition,
+    offer_number => set_offer_number get_offer_number,
 );
 
 /// Each Search row's name, word, and ID, the pinned ones first, as the page gets them.
 #[cfg(test)]
 pub fn search_ids(mut data: &[u8]) -> Vec<(String, String, i32)> {
     let data = &mut data;
-    SharedString::get(data).unwrap();
-    bool::get(data).unwrap();
+    SharedString::get(data).unwrap(); // typed
+    bool::get(data).unwrap(); // reading
+    SharedString::get(data).unwrap(); // looking
+    SharedString::get(data).unwrap(); // detail_wait
+    i32::get(data).unwrap(); // selection
     let (rows, pinned) = (ModelRc::<SearchRow>::get(data).unwrap(), ModelRc::<SearchRow>::get(data).unwrap());
     pinned.iter().chain(rows.iter()).map(|r| (r.name.into(), r.verb.into(), r.id)).collect()
 }

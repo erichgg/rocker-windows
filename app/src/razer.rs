@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::hid::{self, FeaturePort, HidInfo};
 use crate::keys::COLUMNS;
 use crate::look::{Colour, Direction, Effect, LightId, Speed};
+use crate::session::still_wanted;
 
 const VENDOR: u16 = 0x1532;
 const DONT_STORE: u8 = 0x00;
@@ -78,6 +79,7 @@ impl Razer {
         r[8] = cmd;
         r[9..9 + args.len()].copy_from_slice(args);
         r[89] = r[3..89].iter().fold(0, |sum, b| sum ^ b);
+        still_wanted()?;
         self.port.set(&r)?;
         for _ in 0..60 {
             sleep(Duration::from_millis(5));

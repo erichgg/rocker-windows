@@ -91,7 +91,14 @@ pub fn start(folder: &Path) {
 
 #[cfg(not(feature = "released"))]
 fn fake() -> Option<&'static Fake> {
-    FAKE.get_or_init(|| asked().map(make)).as_ref()
+    FAKE.get_or_init(|| asked().or_else(unit_tests).map(make)).as_ref()
+}
+
+/// This crate's own unit tests share one process, and whichever asks first decides for all of them. So they always get the
+/// stand-ins, and none of them can reach a real device by running in another order.
+#[cfg(not(feature = "released"))]
+fn unit_tests() -> Option<PathBuf> {
+    cfg!(test).then(|| std::env::temp_dir().join(format!("desk-control-test-{}", std::process::id())))
 }
 
 /// The folder a test names with DESK_CONTROL_FAKE.
@@ -122,11 +129,10 @@ pub fn folder() -> Option<PathBuf> {
     fake().map(|f| f.folder.clone())
 }
 
-/// An app and the megabytes a test pretends it has. See tests/stage_history.py.
-pub fn staged() -> Option<(String, u64)> {
-    let text = fs::read_to_string(folder()?.join("staged.txt")).ok()?;
-    let (app, mb) = text.trim().rsplit_once(' ')?;
-    Some((app.into(), mb.parse().ok()?))
+/// The apps and the megabytes a test pretends they have, one to a line. See tests/stage_history.py.
+pub fn staged() -> Vec<(String, u64)> {
+    let text = folder().and_then(|f| fs::read_to_string(f.join("staged.txt")).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| l.trim().rsplit_once(' ')).filter_map(|(app, mb)| Some((app.into(), mb.parse().ok()?))).collect()
 }
 
 const DEVICES: [(&str, u16, u16, u16, u16, usize); 4] = [
@@ -148,14 +154,32 @@ pub fn enumerate() -> Option<Vec<HidInfo>> {
     })
 }
 
+/// The made-up game that's running, if there is one.
+pub fn game() -> Option<String> {
+    fs::read_to_string(fake()?.folder.join("game.txt")).ok()
+}
+
 /// The made-up sticks, unless gone.txt names them. A program's name in game.txt is a game that's running.
 pub struct Sticks;
+
+/// Stop a stand-in at an exact point until the test releases it.
+pub fn ram_pause(point: &str) {
+    let Some(dir) = folder() else { return };
+    let hold = dir.join(format!("hold-{point}"));
+    if !hold.exists() { return }
+    fs::write(dir.join(format!("at-{point}")), "").unwrap();
+    let end = Instant::now() + Duration::from_secs(8);
+    while hold.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 impl desk_ram::Link for Sticks {
     fn ask(&self, ask: &desk_ram::wire::Ask) -> std::result::Result<desk_ram::wire::Answer, desk_ram::Trouble> {
         use desk_ram::Trouble;
         use desk_ram::wire::{Answer, Ask};
         let fake = fake().expect("only made when the stand-ins are on");
+        if *ask == Ask::Forget { return Ok(Answer::Done); }
         if gone("ram") { return Err(Trouble::Failed("the made-up memory light disappeared".into())); }
         let fault = fs::read_to_string(fake.folder.join("ram-fault.txt")).unwrap_or_default();
         if fault == "starting" { return Err(Trouble::Busy("the helper is starting".into())); }
@@ -163,16 +187,29 @@ impl desk_ram::Link for Sticks {
             note(&fake.folder, "ram-busy");
             return Ok(Answer::Busy("the controller is busy".into()));
         }
+        match ask {
+            Ask::Look => { note(&fake.folder, "ram-look"); ram_pause("look"); }
+            Ask::Find => note(&fake.folder, "ram-check"),
+            Ask::Forget | Ask::Show(_) => {}
+        }
+        // The first helper doesn't know this question.
+        if *ask == Ask::Look && fault == "unaddressed" {
+            return Ok(Answer::No("the memory lights can't be read until they've been given a colour".into()));
+        }
+        if *ask == Ask::Look && fake.folder.join("ram-first-helper.txt").exists() {
+            return Ok(Answer::No("that isn't something this can be asked".into()));
+        }
         if let Ask::Show(show) = ask {
+            ram_pause("send");
             note(&fake.folder, &format!("{} ram {show:?}", fake.start.elapsed().as_millis()));
             if fault == "send" { return Ok(Answer::No("the wires failed on send".into())); }
         } else if fault == "read" {
             return Ok(Answer::No("the wires failed on readback".into()));
         }
-        fake.ram.game(fs::read_to_string(fake.folder.join("game.txt")).ok().as_deref());
+        fake.ram.game(game().as_deref());
         let state = fake.folder.join("ram-show.bin");
         // Opening another editor or tray panel should see the same made-up light. Session holds the device lock here.
-        if matches!(ask, Ask::Find)
+        if !matches!(ask, Ask::Show(_))
             && let Some(previous @ Ask::Show(_)) = fs::read(&state).ok().and_then(|bytes| Ask::read(&bytes))
         {
             fake.ram.ask(&previous)?;
@@ -183,12 +220,14 @@ impl desk_ram::Link for Sticks {
         }
         if matches!(ask, Ask::Show(_)) && answer == Answer::Done {
             fs::write(state, ask.pack()).map_err(|e| Trouble::Failed(e.to_string()))?;
-            if fault == "lost" { return Err(Trouble::Failed("the helper lost its reply".into())); }
+            if fault == "lost-gone" { fs::write(fake.folder.join("gone.txt"), "ram").unwrap(); }
+            if matches!(fault.as_str(), "lost" | "lost-gone") { return Err(Trouble::Failed("the helper lost its reply".into())); }
         }
         Ok(answer)
     }
 
     fn there(&self) -> bool {
+        if std::thread::current().name() == Some("test-tray") { ram_pause("offered"); }
         !gone("ram")
     }
 }
@@ -209,6 +248,12 @@ pub struct Port {
 impl Port {
     fn begin(&self, data: &[u8]) -> Result<&'static Fake> {
         let fake = fake().expect("only made when the stand-ins are on");
+        // A test can make a device take this many milliseconds for each question, as "mouse 400".
+        if let Ok(slow) = fs::read_to_string(fake.folder.join("slow.txt"))
+            && let Some(ms) = slow.lines().find_map(|l| l.strip_prefix(self.name)?.trim().parse().ok())
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         if gone(self.name) {
             return Err(Error::Windows { what: "talking to the device", code: 1167 }); // not connected
         }

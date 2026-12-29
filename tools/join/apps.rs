@@ -46,6 +46,7 @@ pub struct AppList {
 
 #[derive(Default)]
 struct State {
+    fixture_visit: usize,
     /// None until the first answer.
     page: Option<Page>,
     pictures: HashMap<String, Image>,
@@ -126,12 +127,31 @@ fn connect_page(ui: &DeskWindow, log: Log, ask: impl Fn(Ask) + 'static, show: im
 }
 
 impl AppList {
+    pub fn delayed_fixture(self: &Rc<Self>, fail: bool) {
+        let count = {
+            let mut state = self.s.borrow_mut();
+            state.fixture_visit += 1;
+            state.fixture_visit
+        };
+        self.heard(News::Checking(true));
+        let apps = self.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(3), move || {
+            if apps.s.borrow().fixture_visit != count { return; }
+            apps.show_fixture();
+            if fail { apps.heard(News::Wrong("It isn't installed any more.".into())); }
+            apps.heard(News::Checking(false));
+        });
+    }
+
     pub fn show_fixture(&self) {
         self.heard(News::Page(fixture_page(self.today.get())));
     }
 
     pub fn heard(&self, news: News) {
         match news {
+            News::Checking(checking) => {
+                if let Some(ui) = self.ui.upgrade() { ui.global::<Apps>().set_checking(checking); }
+            }
             News::Page(page) => {
                 {
                     let mut s = self.s.borrow_mut();

@@ -1,7 +1,9 @@
 //! Shell handover policy. The watcher owns the saved shell state and applies these orders.
 //! Both message-loop readiness and an independently reachable recovery path are required.
 
-pub const PING_SECONDS: u64 = 3;
+/// Also how often the watcher looks at Windows' taskbar. Two are never to show for over 3 seconds, and with a look every 3 it was
+/// 3.002 when Explorer came back without telling anybody.
+pub const PING: std::time::Duration = std::time::Duration::from_millis(2500);
 pub const FULLSCREEN_PING_SECONDS: u64 = 30;
 pub const CRASH_WINDOW_SECONDS: u64 = 10 * 60;
 

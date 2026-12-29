@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use desk_search::act::{Deed, Doer};
@@ -81,6 +81,9 @@ pub struct Stand {
     pub titles: Mutex<Vec<(isize, String)>>,
     /// What Windows says instead of doing it.
     pub refuse: Mutex<Option<String>>,
+    /// Windows is taking its time.
+    pub hold: AtomicBool,
+    pub hold_recent: AtomicBool,
 }
 
 impl Stand {
@@ -90,12 +93,18 @@ impl Stand {
 }
 
 impl Doer for Stand {
+    fn recent_files(&self, _: &str) -> Result<Vec<PathBuf>, ()> {
+        while self.hold_recent.load(Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        if self.refuse.lock().unwrap().as_deref() == Some("recent") { Err(()) } else { Ok(Vec::new()) }
+    }
+
     fn run(&self, deed: &Deed) -> Result<(), String> {
         if let Some(e) = &*self.refuse.lock().unwrap() {
             return Err(e.clone());
         }
         self.did.lock().unwrap().push(deed.clone());
-        Ok(())
+        while self.hold.load(Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        self.refuse.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 
     fn still_open(&self, window: isize) -> bool {
@@ -163,6 +172,7 @@ impl Host for Desk {
         };
         let look = |n: &str, c: [u8; 3]| thing(&format!("look:{n}"), &format!("{n} look"), "Rocker", "Put on", "lights colour rgb", "palette", Some(c), false);
         vec![
+            thing("settings", "Settings", "Rocker", "Open", "rocker preferences", "settings", None, false),
             thing("memory", "What's eating memory", "This PC", "Show", "ram slow leak task manager processes using", "memory-stick", None, true),
             thing("off", "Lights off", "Rocker", "Turn off", "rgb dark keyboard turn", "lightbulb-off", None, false),
             look("Everyday", [0, 0xDC, 0xFF]),
@@ -199,7 +209,7 @@ impl World {
         let home = std::env::temp_dir().join(format!("desk-search-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
         fs::create_dir_all(home.join("data")).unwrap();
         let open = APPS.iter().enumerate().filter(|(_, a)| a.1).map(|(i, a)| (id(a.0), 100 + i as isize)).collect();
-        let doer = Stand { did: Mutex::default(), apps: Mutex::new(apps()), open: Mutex::new(open), titles: Mutex::default(), refuse: Mutex::default() };
+        let doer = Stand { did: Mutex::default(), apps: Mutex::new(apps()), open: Mutex::new(open), titles: Mutex::default(), refuse: Mutex::default(), hold: AtomicBool::new(false), hold_recent: AtomicBool::new(false) };
         let world = World { home, host: Arc::default(), doer: Arc::new(doer) };
         for empty in ["Reading Room", "Videos", "Music"] {
             fs::create_dir_all(world.home.join(empty)).unwrap();

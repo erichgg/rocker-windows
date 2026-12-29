@@ -1,0 +1,628 @@
+// Running now in the wide layout: the picture, every app beside it, and the chosen one on the right. It reads the same Pc as the
+// ordinary page and does everything through it.
+
+import { T, I, Icon, Tip, Wide, Taps, Input } from "parts.slint";
+import { Pc, Look, AppRow, ThenLine, PieceRow, LongRow, Hold } from "pc.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, BigSwitch, BigSeg, Sheet, Headline } from "touch.slint";
+
+component AppPicture inherits Rectangle {
+    in property <string> program;
+    in property <string> plain;
+    in property <color> colour: T.ink;
+    width: 52px;
+    height: self.width;
+    if root.plain == "": Image { width: 100%; height: 100%; source: Pc.app-icon(root.program, root.width, Pc.version); }
+    if root.plain != "": Icon { size: root.width * 0.7; colour: root.colour; shape: root.plain == "lock" ? I.lock : I.app; }
+}
+
+component NowChart inherits Rectangle {
+    callback more();
+    property <length> low: root.height - 106px;
+    if Pc.bad: Icon { x: 34px; y: 38px; size: 32px; shape: I.alert; colour: T.bad; }
+    if Pc.sentence == "": first-read := Rectangle {
+        x: 34px;
+        y: 26px;
+        width: span.x - self.x - 14px;
+        height: 56px;
+        property <bool> slow;
+        Timer { interval: 330ms; running: !first-read.slow; triggered => { first-read.slow = true; } }
+        if first-read.slow: WSoft {
+            x: 0px;
+            width: 100%;
+            height: 100%;
+            font-size: 28px;
+            text: "Still checking what's running.";
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+    }
+    Headline {
+        x: Pc.bad ? 78px : 34px;
+        y: 20px;
+        width: span.x - self.x - 14px;
+        height: 68px;
+        accessible-role: text;
+        accessible-label: self.text;
+        text: Pc.sentence;
+        colour: Pc.bad ? T.bad : T.ink;
+    }
+    span := BigSeg { x: parent.width - self.width; y: 22px; options: ["Minute", "Hour", "Day"]; chosen: Pc.range; picked(n) => { Pc.range-picked(n); } }
+    Rectangle {
+        x: 34px;
+        y: 104px;
+        width: parent.width - 34px;
+        height: root.low - self.y;
+        border-radius: 18px;
+        background: T.mat;
+        clip: true;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: Pc.picture(self.width, self.height, Pc.version);
+            accessible-role: image;
+            accessible-label: Pc.sentence;
+        }
+        over := TouchArea {
+            moved => { Pc.pointed(self.mouse-x / self.width, self.mouse-y / self.height); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move) { Pc.pointed(self.mouse-x / self.width, self.mouse-y / self.height); }
+            }
+            changed has-hover => { if (!self.has-hover) { Pc.pointed(-1, -1); } }
+            clicked => { Tip.clicks += 1; Pc.picked-at(self.mouse-x / self.width, self.mouse-y / self.height); }
+            if Pc.note != "": Rectangle {
+                x: 16px;
+                y: 14px;
+                width: min(note.preferred-width + 16px, parent.width - net.width - 48px);
+                height: 36px;
+                border-radius: 8px;
+                background: Pc.metric == 0 ? T.mat : transparent;
+                note := WSoft { x: 8px; width: parent.width - 16px; height: 100%; text: Pc.note; }
+            }
+            net := Rectangle {
+                visible: Pc.network != "";
+                x: parent.width - self.width - 16px;
+                y: 14px;
+                width: Pc.network == "" ? 0px : speed.preferred-width + 16px;
+                height: 36px;
+                border-radius: 8px;
+                background: Pc.metric == 0 ? T.mat : transparent;
+                speed := WSoft { x: 8px; width: parent.width - 16px; height: 100%; text: Pc.network; }
+            }
+            if self.has-hover: Rectangle { x: parent.mouse-x; width: 2px; height: 100%; background: T.faint; }
+            if self.has-hover && Pc.pointed-text != "": Rectangle {
+                x: min(parent.mouse-x + 16px, parent.width - self.width - 16px);
+                y: max(12px, parent.mouse-y - 54px);
+                width: said.preferred-width + 28px;
+                height: 44px;
+                border-radius: 10px;
+                background: T.ink;
+                said := W { width: 100%; horizontal-alignment: center; font-size: 21px; text: Pc.pointed-text; color: T.on-ink; }
+            }
+            if Pc.then-on: Rectangle { x: clamp(over.width * Pc.then-place - 2px, 0px, over.width - 4px); width: 4px; height: 100%; background: T.ink; }
+            if Pc.then-on: Rectangle {
+                x: clamp(over.width * Pc.then-place - self.width / 2, 0px, over.width - self.width);
+                y: parent.height - self.height - 12px;
+                width: at.preferred-width + 32px;
+                height: 44px;
+                border-radius: 12px;
+                background: T.ink;
+                at := WBold { width: 100%; horizontal-alignment: center; text: Pc.then-time; color: T.on-ink; }
+            }
+            back := FocusScope {
+                focus-on-click: false;
+                accessible-role: slider;
+                accessible-label: "Look back";
+                accessible-value: Pc.then-on ? Pc.then-time : "Now";
+                accessible-action-decrement => { Pc.then-step(-1); }
+                accessible-action-increment => { Pc.then-step(1); }
+                key-pressed(e) => {
+                    if (e.text == Key.LeftArrow) { Pc.then-step(-1); return accept; }
+                    if (e.text == Key.RightArrow && Pc.then-on) { Pc.then-step(1); return accept; }
+                    reject
+                }
+                if self.has-focus: Rectangle { border-width: 3px; border-color: T.ink; border-radius: 16px; }
+            }
+        }
+    }
+    Flickable {
+        x: 34px;
+        y: parent.height - 88px;
+        width: max(0px, actions.x - self.x - 12px);
+        height: 64px;
+        content-width: max(self.width, metrics.preferred-width);
+        content-height: self.height;
+        metrics := HorizontalLayout {
+            x: 0px;
+            width: self.preferred-width;
+            height: 64px;
+            spacing: 12px;
+            for t[i] in ["Memory", "Processor", "Graphics card", "File activity"]: BigBtn {
+                text: t + " " + Pc.tabs[i];
+                on: Pc.page == "apps" && Pc.metric == i;
+                letters: 22px;
+                clicked => { Pc.metric-picked(i); }
+            }
+        }
+    }
+    actions := HorizontalLayout {
+        x: parent.width - self.width;
+        y: parent.height - 88px;
+        width: self.preferred-width;
+        height: 64px;
+        spacing: 12px;
+        if Pc.has-watch && Pc.finds > 0: BigBtn { icon: I.alert; text: Pc.finds; label: "Alerts " + Pc.finds; clicked => { Pc.page-picked("watch"); } }
+        BigBtn { text: "More"; clicked => { root.more(); } }
+    }
+    if Pc.said != "": Rectangle {
+        x: 50px;
+        y: root.low - self.height - 16px;
+        width: parent.width - 66px;
+        height: 88px;
+        border-radius: 18px;
+        border-width: 2px;
+        border-color: Pc.said-bad ? T.bad : T.line;
+        background: T.panel;
+        TouchArea { }
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 24px;
+            spacing: 12px;
+            W { horizontal-stretch: 1; min-width: 0px; text: Pc.said; color: Pc.said-bad ? T.bad : T.good; accessible-role: text; accessible-label: Pc.said; accessible-live-region: polite; }
+            if Pc.said-way == "again": BigBtn { about: Pc.said-id; icon: I.again; text: "Open it again"; clicked => { Pc.do("again"); } }
+            if Pc.said-way == "admin": BigBtn { about: Pc.said-id; go: true; text: "End as administrator"; clicked => { Pc.do("said-admin"); } }
+            BigBtn { about: Pc.said-id; icon: I.close; label: "Close this message"; clicked => { Pc.said-done(); } }
+        }
+    }
+}
+
+component NowRow inherits Tap {
+    in property <AppRow> one;
+    property <color> fore: root.one.chosen ? T.on-ink : T.ink;
+    property <color> less: root.one.chosen ? T.on-ink : T.soft;
+    corner: 18px;
+    fill: transparent;
+    lit: T.ctl;
+    on: root.one.chosen;
+    upright: true;
+    tip: root.one.tip;
+    label: root.one.name + ", " + root.one.memory.text + ", " + root.one.processor.text;
+    tab-arrow(d) => { Pc.step(d); return true; }
+    clicked => { Pc.chosen(root.one.name); }
+    AppPicture { x: 22px; program: root.one.program; plain: root.one.plain; colour: root.fore; }
+    name := WBold { x: 92px; width: min(self.preferred-width, much.x - self.x - 44px); font-size: 26px; text: root.one.name; color: root.fore; }
+    // Its colour in the picture, when it has one of its own there.
+    for band in Pc.bands: Rectangle { visible: band.name == root.one.name; x: name.x + name.width + 18px; width: 16px; height: 16px; border-radius: 5px; background: T.graph[band.colour]; }
+    // The one the picture shows is the big one.
+    much := WBold {
+        x: parent.width - 104px - self.width;
+        width: self.preferred-width;
+        font-size: 26px;
+        color: root.one.growing && !root.one.chosen ? T.bad : root.fore;
+        text: Pc.metric == 0 ? root.one.memory.text : Pc.metric == 1 ? root.one.processor.text : Pc.metric == 2 ? root.one.graphics.text : root.one.files.text;
+    }
+    W { x: parent.width - 98px; width: 76px; horizontal-alignment: right; font-size: 22px; color: root.less; text: Pc.metric == 0 ? root.one.processor.text : root.one.memory.text; }
+}
+
+component NowList inherits Rectangle {
+    property <bool> has-bar: Pc.find != "" || Pc.held;
+    property <length> top: root.has-bar ? 104px : 26px;
+    // Six of them, whatever the window's height.
+    property <length> each: clamp((root.height - root.top - 10px) / 6, 100px, 111px);
+    property <int> from: Pc.from;
+    // The arrow keys move what's chosen, and it stays in sight.
+    changed from => { list.content-y = -clamp(root.from * root.each, 0px, max(0px, list.content-height - list.height)); }
+    function refit() { Pc.fit = max(1, floor((root.height - root.top) / root.each)); }
+    init => { root.refit(); }
+    changed height => { root.refit(); }
+    if root.has-bar: HorizontalLayout {
+        y: 26px;
+        width: 100%;
+        height: 64px;
+        spacing: 12px;
+        alignment: start;
+        if Pc.find != "": BigBtn { text: "Clear \"" + Pc.find + "\""; icon: I.close; clicked => { Pc.find = ""; Pc.find-changed(""); } }
+        if Pc.held: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: held.preferred-width + 28px;
+                height: 44px;
+                border-radius: 10px;
+                border-width: 2px;
+                border-color: T.edge;
+                background: T.hot;
+                held := WBold { width: 100%; horizontal-alignment: center; font-size: 21px; text: "Held"; color: T.on-hot; accessible-label: "List paused while you hold Ctrl"; }
+            }
+        }
+    }
+    list := Flickable {
+        y: root.top;
+        width: 100%;
+        height: parent.height - self.y;
+        content-height: max(self.height, Pc.rows.length * root.each + 24px);
+        for one[i] in Pc.rows: NowRow {
+            y: i * root.each;
+            width: root.width;
+            height: root.each;
+            one: one;
+            about: one.name;
+            if i > 0 && !one.chosen && !Pc.rows[i - 1].chosen: Rectangle { y: 0px; height: 1px; background: T.rule; }
+        }
+    }
+    if Pc.count != "" && Pc.rows.length == 0 && Pc.find != "": W { y: root.top; width: 100%; height: 64px; text: "Nothing here is called \"" + Pc.find + "\"."; }
+}
+
+component NowSays inherits W {
+    in property <length> from;
+    in property <length> wide;
+    in property <color> colour: T.soft;
+    x: root.from + 16px;
+    width: max(0px, root.wide - self.x - 24px);
+    horizontal-alignment: right;
+    font-size: 21px;
+    color: root.colour;
+    // Two short lines when it doesn't fit on one.
+    wrap: word-wrap;
+    height: 60px;
+}
+
+// One of the two big things to do about it, with what it means beside it.
+component NowDo inherits Tap {
+    in property <string> text;
+    in property <string> says;
+    in property <string> icon;
+    in property <bool> go;
+    property <color> fore: root.go ? T.on-hot : T.ink;
+    height: 96px;
+    corner: 16px;
+    label: root.text + (root.says == "" ? "" : ", " + root.says);
+    background: root.go ? (root.down ? T.hot-hover : T.hot) : root.down ? root.lit : root.fill;
+    Icon { x: 25px; size: 30px; shape: root.icon; colour: root.fore; }
+    words := WBold { x: 68px; width: min(self.preferred-width, parent.width - 92px); font-size: 26px; text: root.text; color: root.fore; }
+    NowSays { from: words.x + words.width; wide: parent.width; text: root.says; colour: root.go ? T.on-hot : T.soft; }
+}
+
+component NowFact inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    height: 58px;
+    Rectangle { y: 0px; height: 1px; background: T.rule; }
+    what := WSoft { x: 0px; width: min(self.preferred-width, parent.width * 0.45); font-size: 22px; text: root.name; }
+    W { x: what.width + 16px; width: parent.width - self.x; horizontal-alignment: right; font-size: 22px; text: root.value; }
+}
+
+component NowChosen inherits Rectangle {
+    property <bool> inside;
+    // Drilling into details or a part changes Pc.choice, without leaving the details view.
+    property <bool> want-inside;
+    property <int> choice: Pc.choice;
+    property <bool> asking: Pc.stopping || Pc.ending;
+    property <bool> list: root.inside || !Pc.has-line;
+    property <int> buttons: root.asking ? 2 : (Pc.first-way == "" ? 0 : 1) + (Pc.second-way == "" ? 0 : 1);
+    property <length> second: root.height - 128px;
+    property <length> first: root.buttons == 2 ? root.height - 238px : root.second;
+    property <length> head-end: Pc.under != "" ? 106px : 94px;
+    property <bool> one-line: big.preferred-width + say.preferred-width + 8px <= root.width;
+    property <length> after: Pc.big == "" && Pc.say == "" ? root.head-end + 10px
+        : root.one-line ? root.head-end + 54px : root.head-end + 36px + min(58px, say.preferred-height) + 14px;
+    property <length> end: root.buttons == 0 ? root.height - 32px : root.first - 24px;
+    changed choice => {
+        if (root.want-inside) { root.want-inside = false; }
+        else { root.inside = false; }
+    }
+    if Pc.under != "": BigBtn {
+        x: 0px;
+        y: 22px;
+        icon: I.left;
+        label: "Back to " + Pc.under;
+        clicked => { root.want-inside = root.inside; Pc.back(); }
+    }
+    pic := AppPicture { x: Pc.under != "" ? 78px : 0px; y: 26px; width: 56px; program: Pc.program; plain: Pc.plain; }
+    W {
+        x: pic.x + 74px;
+        y: Pc.under != "" ? 20px : 22px;
+        width: parent.width - self.x - (Pc.has-line && !root.asking ? 78px : 0px);
+        height: Pc.under != "" ? 42px : 64px;
+        font-size: 32px;
+        font-weight: 600;
+        text: Pc.title;
+    }
+    if Pc.under != "": WSoft {
+        x: pic.x + 74px;
+        y: 62px;
+        width: parent.width - self.x - (Pc.has-line && !root.asking ? 78px : 0px);
+        height: 28px;
+        font-size: 20px;
+        text: "in " + Pc.under;
+    }
+    if Pc.has-line && !root.asking: BigBtn {
+        x: parent.width - self.width;
+        y: 22px;
+        icon: I.list;
+        on: root.inside;
+        label: root.inside ? "Back to the picture" : "What's inside it";
+        clicked => { root.inside = !root.inside; }
+    }
+
+    big := WBold { visible: !root.asking && Pc.big != ""; x: 0px; y: root.head-end; width: min(self.preferred-width, root.width); height: 34px; font-size: 23px; text: Pc.big; color: Pc.say-bad ? T.bad : T.ink; }
+    say := W { visible: false; font-size: 23px; text: Pc.say; }
+    if !root.asking && root.one-line && Pc.say != "": WSoft { x: Pc.big == "" ? 0px : big.width + 8px; y: root.head-end; width: parent.width - self.x; height: 34px; font-size: 23px; text: Pc.say; }
+    if !root.asking && !root.one-line && Pc.say != "": WSoft { x: 0px; y: root.head-end + 34px; width: 100%; height: root.after - self.y - 10px; vertical-alignment: top; wrap: word-wrap; font-size: 23px; text: Pc.say; }
+
+    if !root.asking && !root.list: Rectangle {
+        y: root.after;
+        width: 100%;
+        height: max(80px, root.end - self.y);
+        border-radius: 18px;
+        background: T.strip;
+        clip: true;
+        Image {
+            x: 0px;
+            y: 44px;
+            width: 100%;
+            height: max(20px, parent.height - 84px);
+            source: Pc.own-line(self.width, self.height, Pc.version);
+            accessible-role: image;
+            accessible-label: Pc.span + ", " + Pc.then + " to " + Pc.now;
+        }
+        WSoft { x: 18px; y: 12px; width: parent.width - 36px; height: 28px; font-size: 20px; text: Pc.span; }
+        WSoft { x: 18px; y: parent.height - 34px; width: parent.width / 2 - 24px; height: 26px; font-size: 20px; text: Pc.then; }
+        WBold { x: parent.width - self.width - 18px; y: parent.height - 34px; width: min(self.preferred-width, parent.width / 2 - 24px); height: 26px; font-size: 20px; text: Pc.now; color: Pc.growing ? T.bad : T.ink; }
+    }
+    if !root.asking && root.list: Rectangle {
+        y: root.after;
+        height: max(80px, root.end - self.y);
+        property <length> top: Pc.has-details || Pc.has-folder ? 78px : 0px;
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: self.preferred-width;
+            height: 64px;
+            spacing: 12px;
+            if Pc.has-details: BigBtn { text: "Details"; clicked => { root.want-inside = true; Pc.open-details(); } }
+            if Pc.has-folder: BigBtn { icon: I.folder; text: "Open folder"; clicked => { Pc.do("folder"); } }
+        }
+        Flickable {
+            y: parent.top;
+            height: parent.height - self.y;
+            content-height: max(self.height, lines.preferred-height);
+            lines := VerticalLayout {
+                alignment: start;
+                if Pc.words != "": W { wrap: word-wrap; overflow: clip; text: Pc.words; }
+                for f in Pc.figures: NowFact { name: f.name; value: f.value; }
+                for f in Pc.facts: NowFact { name: f.name; value: f.value; }
+                if Pc.pieces.length > 0 && Pc.head != "": WSoft { height: 42px; font-size: 20px; text: Pc.head; }
+                for one[i] in Pc.pieces: Tap {
+                    height: 76px;
+                    corner: 0px;
+                    fill: transparent;
+                    enabled: one.opens;
+                    opacity: 1;
+                    about: Pc.choice + one.name;
+                    label: one.name + (one.more == "" ? "" : ", " + one.more) + (one.memory.text == "" ? "" : ", memory " + one.memory.text);
+                    clicked => { root.want-inside = true; Pc.open-piece(i); }
+                    Rectangle { y: 0px; height: 1px; background: T.rule; }
+                    W { x: 0px; y: 8px; width: gb.x - 12px; height: 32px; font-size: 23px; text: one.name; }
+                    WSoft { x: 0px; y: 40px; width: gb.x - 12px; height: 28px; font-size: 19px; text: one.more; }
+                    gb := WBold { x: parent.width - self.width - (one.opens ? 34px : 0px); y: 8px; width: self.preferred-width; height: 32px; font-size: 23px; text: one.memory.text; }
+                    WSoft { x: parent.width - self.width - (one.opens ? 34px : 0px); y: 40px; width: min(self.preferred-width, 260px); height: 28px; font-size: 19px; text: one.processor.text + "   " + one.graphics.text + "   " + one.files.text; }
+                    if one.opens: Icon { x: parent.width - self.width; size: 24px; shape: I.after; colour: T.faint; }
+                }
+            }
+        }
+    }
+
+    // What ending or stopping it does, and both ways out. The one that does it isn't where the finger just was.
+    if root.asking: Flickable {
+        y: root.head-end;
+        height: root.first - self.y - 20px;
+        content-height: max(self.height, asked.preferred-height);
+        asked := VerticalLayout {
+            alignment: start;
+            spacing: 10px;
+            WBold { wrap: word-wrap; overflow: clip; font-size: 26px; text: Pc.stopping ? Pc.stop-text : Pc.end-text; }
+            WSoft { wrap: word-wrap; overflow: clip; text: Pc.stopping ? Pc.stops : Pc.end-says + "."; }
+        }
+    }
+    if Pc.stopping: NowDo { y: root.first; text: "Leave it running"; icon: I.left; init => { self.focus-tab(); } clicked => { Pc.stopping = false; } }
+    if Pc.stopping: NowDo { y: root.second; go: true; about: Pc.choice + "stop"; text: "Stop job"; icon: I.power; clicked => { Pc.stopping = false; Pc.do("stop"); } }
+    if Pc.ending: NowDo { y: root.first; go: true; about: Pc.choice + "end"; text: "End it"; icon: I.power; clicked => { Pc.ending = false; Pc.do("end"); } }
+    if Pc.ending: NowDo { y: root.second; text: "Leave it open"; icon: I.left; init => { self.focus-tab(); } clicked => { Pc.ending = false; } }
+
+    if !root.asking && Pc.first-way != "": NowDo {
+        y: root.first;
+        about: Pc.choice + Pc.first-way;
+        text: Pc.first-way;
+        says: Pc.first-says;
+        icon: Pc.first-icon;
+        go: Pc.first-go;
+        clicked => { Pc.first-do(); }
+    }
+    if !root.asking && Pc.second-way != "" && !Pc.admin: end := Hold {
+        y: root.second;
+        width: 100%;
+        height: 96px;
+        border-radius: 16px;
+        icon-at: 25px;
+        icon-size: 30px;
+        words-at: 68px;
+        letters: 26px;
+        heavy: true;
+        text: Pc.second-way;
+        seconds: Pc.end-seconds;
+        tip: Pc.end-tip;
+        choice: Pc.choice;
+        began => { Pc.mean(); }
+        asked => { Pc.mean(); Pc.ending = true; Taps.decided(); }
+        done => { Pc.do("end"); }
+        NowSays { from: end.words-end; wide: end.width; text: Pc.end-says; }
+    }
+    if !root.asking && Pc.admin: NowDo { y: root.second; about: Pc.choice + Pc.second-way; go: true; icon: I.power; text: Pc.second-way; says: "Windows asks you first"; clicked => { Pc.do("admin"); } }
+}
+
+// The moment he tapped on the picture, in place of both columns.
+component NowThen inherits Rectangle {
+    // Where each number ends.
+    property <length> files: root.width;
+    property <length> processor: root.files - 170px;
+    property <length> today: root.processor - 170px;
+    property <length> memory: root.today - 190px;
+    W { x: 0px; y: 22px; width: back.x - 14px; height: 64px; font-size: 32px; font-weight: 600; text: Pc.then-time; }
+    back := BigBtn { x: parent.width - self.width; y: 22px; go: true; icon: I.left; text: "Back to now"; clicked => { Pc.then-done(); } }
+    W { x: 0px; y: 92px; width: 100%; height: 36px; text: Pc.then-says; }
+    WSoft { x: 0px; y: 136px; height: 36px; font-size: 21px; text: "App"; }
+    for head[i] in ["Memory", "Memory now", "Processor", "Files"]: W {
+        x: [root.memory, root.today, root.processor, root.files][i] - self.width;
+        y: 136px;
+        width: self.preferred-width;
+        height: 36px;
+        font-size: 21px;
+        text: head;
+        property <bool> on: Pc.then-sort == [1, -1, 2, 4][i];
+        color: self.on ? T.ink : T.soft;
+        font-weight: self.on ? 600 : 400;
+    }
+    Flickable {
+        y: 176px;
+        height: parent.height - self.y;
+        content-height: max(self.height, Pc.then-rows.length * 76px + 24px);
+        for one[i] in Pc.then-rows: Rectangle {
+            property <int> weight: i == 0 ? 600 : 400;
+            y: i * 76px;
+            height: 76px;
+            accessible-role: list-item;
+            accessible-label: one.name + ", " + one.memory.text + ", now " + one.now.text + ", " + one.processor.text + ", " + one.files.text;
+            accessible-item-index: i;
+            Rectangle { y: 0px; height: 1px; background: T.rule; }
+            AppPicture { x: 0px; width: 44px; program: one.program; plain: one.plain; }
+            W { x: 62px; width: root.memory - 130px - self.x; text: one.name; font-weight: parent.weight; accessible-role: none; }
+            W { x: root.memory - self.width; width: self.preferred-width; text: one.memory.text; font-weight: parent.weight; accessible-role: none; }
+            WSoft { x: root.today - self.width; width: self.preferred-width; text: one.now.text; accessible-role: none; }
+            W { x: root.processor - self.width; width: self.preferred-width; text: one.processor.text; font-weight: parent.weight; accessible-role: none; }
+            W { x: root.files - self.width; width: self.preferred-width; text: one.files.text; font-weight: parent.weight; accessible-role: none; }
+        }
+    }
+}
+
+// Health check findings, when Alerts is open.
+component NowWatch inherits Rectangle {
+    property <length> split: root.width - 564px;
+    Rectangle {
+        x: 34px;
+        y: 0px;
+        width: root.split - 68px;
+        height: 100%;
+        back := BigBtn { x: 0px; y: 22px; icon: I.left; text: "Back to Running"; clicked => { Pc.page-picked("apps"); } }
+        W { x: back.width + 20px; y: 22px; width: parent.width - self.x; height: 64px; font-size: 32px; font-weight: 600; text: "Alerts " + Pc.finds; }
+        WSoft { x: 0px; y: 98px; width: 100%; height: 34px; text: Pc.long-note; }
+        Flickable {
+            y: 144px;
+            width: 100%;
+            height: parent.height - self.y;
+            content-height: max(self.height, Pc.long.length * 88px + 24px);
+            for one[i] in Pc.long: Tap {
+                y: i * 88px;
+                width: parent.width;
+                height: 84px;
+                corner: 16px;
+                fill: transparent;
+                lit: T.ctl;
+                on: one.chosen;
+                about: one.name;
+                label: one.name + (one.more == "" ? "" : ", " + one.more);
+                clicked => { Pc.long-chosen(i); }
+                if i > 0 && !one.chosen && !Pc.long[i - 1].chosen: Rectangle { y: 0px; height: 1px; background: T.rule; }
+                Rectangle { x: 22px; width: 14px; height: 14px; border-radius: 7px; background: one.chosen ? T.on-ink : T.bad; }
+                WBold { x: 52px; width: since.x - self.x - 16px; text: one.name; color: one.chosen ? T.on-ink : T.ink; }
+                since := W { x: parent.width - self.width - 22px; width: self.preferred-width; font-size: 21px; text: one.more; color: one.chosen ? T.on-ink : T.soft; }
+            }
+        }
+    }
+    Rectangle { x: root.split; y: 0px; width: 1px; height: 100%; background: T.line; }
+    if Pc.title != "": NowChosen { x: root.split + 34px; y: 0px; width: 496px; height: 100%; }
+}
+
+export component WideRunning inherits Rectangle {
+    // What starts with Windows, which is on the Apps page.
+    callback startup();
+    property <bool> more;
+    property <bool> focus-find;
+    property <int> asked: Look.asked;
+    property <bool> want-run: Pc.running;
+    changed more => {
+        Wide.open = root.more;
+        if (!root.more) {
+            root.focus-find = false;
+            Pc.running = false;
+        }
+    }
+    changed asked => { root.focus-find = true; root.more = true; }
+    changed want-run => { if (root.want-run) { root.more = true; } }
+    background: T.panel;
+    init => { Pc.windows-last(true); }
+    if Pc.page != "watch": NowChart { x: 0px; y: 0px; width: parent.width - 1224px; height: 100%; more => { root.more = true; } }
+    if Pc.page != "watch" && !Pc.then-on: NowList { x: parent.width - 1184px; y: 0px; width: 600px; height: 100%; }
+    if Pc.page != "watch" && !Pc.then-on: Rectangle { x: parent.width - 564px; y: 0px; width: 1px; height: 100%; background: T.line; }
+    if Pc.page != "watch" && !Pc.then-on && Pc.rows.length > 0: NowChosen { x: parent.width - 530px; y: 0px; width: 496px; height: 100%; }
+    if Pc.page != "watch" && Pc.then-on: NowThen { x: parent.width - 1184px; y: 0px; width: 1150px; height: 100%; }
+    if Pc.page == "watch": NowWatch { width: 100%; height: 100%; }
+    if root.more: Sheet {
+        x: parent.width - self.width;
+        width: 1224px;
+        height: 100%;
+        title: "More";
+        closed => { root.more = false; }
+        WSoft { x: 130px; y: 26px; width: parent.width - 260px; height: 56px; text: Pc.count + "   " + Pc.processes; }
+        WHead { x: 34px; y: 112px; width: 150px; height: 64px; text: "Find"; }
+        looking := Input {
+            x: 190px;
+            y: 112px;
+            width: parent.width - self.x - (Pc.find != "" ? 112px : 34px);
+            height: 64px;
+            border-radius: 14px;
+            pad: 22px;
+            letters: 23px;
+            label: "Find an app";
+            hint: "Find an app";
+            text <=> Pc.find;
+            property <string> typed: self.text;
+            changed typed => { Pc.find-changed(self.typed); }
+            accepted => { root.more = false; }
+            Timer {
+                property <bool> done;
+                interval: 30ms;
+                running: root.focus-find && !self.done;
+                triggered => { self.done = true; looking.start(); }
+            }
+        }
+        if Pc.find != "": BigBtn { x: parent.width - self.width - 34px; y: 112px; icon: I.close; label: "Clear search"; clicked => { Pc.find = ""; Pc.find-changed(""); } }
+        WHead { x: 34px; y: 200px; width: 150px; height: 64px; text: "Sort by"; }
+        BigSeg { x: 190px; y: 200px; options: ["App", "Memory", "Processor", "Graphics", "Files"]; chosen: Pc.sort; picked(n) => { Pc.sort-picked(n); } }
+        WHead { x: 34px; y: 288px; width: 150px; height: 64px; text: "Run"; }
+        line := Input {
+            x: 190px;
+            y: 288px;
+            width: parent.width - self.x - 180px;
+            height: 64px;
+            border-radius: 14px;
+            pad: 22px;
+            letters: 23px;
+            label: "What to run";
+            hint: "Program, folder, or page";
+            accepted => { self.go(); }
+            function go() { if (self.text != "") { Pc.run(self.text, Pc.as-admin); root.more = false; } }
+        }
+        BigBtn { x: parent.width - self.width - 34px; y: 288px; width: 130px; go: true; text: "Run"; clicked => { line.go(); } }
+        W { x: 190px; y: 364px; width: 220px; height: 64px; text: "As administrator"; }
+        BigSwitch { x: 420px; y: 364px; label: "As administrator"; on: Pc.as-admin; clicked => { Pc.as-admin = !Pc.as-admin; } }
+        HorizontalLayout {
+            x: 34px;
+            y: 464px;
+            width: self.preferred-width;
+            height: 64px;
+            spacing: 12px;
+            BigBtn { text: "Startup"; label: "What starts with Windows"; clicked => { root.more = false; root.startup(); } }
+            if Pc.has-watch: BigBtn { text: (Pc.finds > 0 ? "\u{25CF} " : "") + "Alerts " + Pc.finds; clicked => { root.more = false; Pc.page-picked("watch"); } }
+        }
+    }
+}

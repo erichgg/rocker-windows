@@ -1,16 +1,36 @@
+![Rocker: what your PC is doing, and the way to change it. Free and open source, for Windows](docs/hero.png)
+
 # Rocker for Windows
 
-**Rocker is free.** It brings eight tools together in one Windows app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
+**Rocker is free.** It brings nine tools together in one Windows app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
 
 For the Windows x64 download, [install from the ZIP](#install-from-the-zip). You won't need Rust or the Windows SDK.
 
-![Running now: an hour of memory use, and the list of apps under it](docs/running-now.png)
+Every screen on this page is the real app with made-up data.
 
-The pictures here use made-up readings.
+![Running now: an hour of memory use, and the apps behind it](docs/running.png)
 
-Click Rocker's icon by the clock with either mouse button to open **Quick controls**. Adjust the volume and switch Wi-Fi or Bluetooth there, or choose **Open** beside **Rocker app** for the full window. Click the icon again, or the X, to close the panel.
+![Storage: eight days of what fills the drive, and what grew](docs/storage.png)
 
-<img src="docs/quick-controls.png" width="370" alt="Quick controls: volume, Wi-Fi, Bluetooth, and the way to the full window">
+![Search: pinned apps, recent files, and one box for apps, files, settings, and sums](docs/search.png)
+
+![Clipboard history: notes, code, and a picture that were copied earlier](docs/clipboard.png)
+
+![Installed apps: each app's size, when it was last opened, and whether it starts with Windows](docs/apps.png)
+
+## Quick controls
+
+Click Rocker's icon by the clock with either mouse button to open **Quick controls**. Adjust the volume, change the brightness of screens that support it, and switch Wi-Fi or Bluetooth there, or choose **Open** beside **Rocker app** for the full window. Click the icon again, or the X, to close the panel.
+
+![Quick controls: volume, brightness, Wi-Fi, Bluetooth, and the way to the full window](docs/quick.png)
+
+## A layout for wide touch screens
+
+Put Rocker on a wide, low touch screen, such as a 2560 by 720 one, and make the window full size. Every page changes to a layout with targets big enough for a finger.
+
+![The wide layout: Quick controls, Running now, Search, and Clipboard history on wide screens](docs/wide.png)
+
+## What's in it
 
 The window opens on **Running now**. The list on the left starts with **Search** and **Clipboard history**. **Settings** is at the bottom. In a narrow window, point to an icon to see its name.
 
@@ -22,10 +42,9 @@ The window opens on **Running now**. The list on the left starts with **Search**
 | Search | Select **Search** and switch it on. It finds apps, files, and settings, in the window or from anywhere with Alt+Space. If another app has that shortcut, Rocker tries Ctrl+Alt+Space. |
 | Clipboard history | In the installed copy, choose **Clipboard history** in the window, or press Ctrl+Alt+V from anywhere. |
 | Volume | Open **Quick controls** to change the volume for one app or for everything. |
+| Brightness | Open **Quick controls** and drag a screen's slider. A screen that can't be changed over its cable isn't listed. |
 | Wi-Fi and Bluetooth | Switch either one on or off from **Quick controls**. Click its name for Windows' own page. |
 | Mic | Turn on **Mic controls and tray icon** under **Settings > General**. You can then see which apps have a microphone open and mute your microphones from **Quick controls**. |
-
-![Installed apps: each app's size, when it was last opened, and whether it starts with Windows](docs/installed-apps.png)
 
 **Clipboard history is off by default.** If you turn it on, Rocker can save sensitive text you copy, including passwords that look like ordinary text.
 
@@ -37,10 +56,10 @@ The public build leaves out lights, mouse controls, Jobs, and the Theme page. Th
 
 ## Install from the ZIP
 
-Download `rocker-windows-0.2.0-x64.zip` and `SHA256SUMS` from the same release. In PowerShell, open the download folder and run this command.
+Download `rocker-windows-0.3.0-x64.zip` and `SHA256SUMS` from the same release. In PowerShell, open the download folder and run this command.
 
 ```powershell
-Get-FileHash .\rocker-windows-0.2.0-x64.zip -Algorithm SHA256
+Get-FileHash .\rocker-windows-0.3.0-x64.zip -Algorithm SHA256
 ```
 
 Compare the hash with the line for the x64 ZIP in `SHA256SUMS`. If they differ, stop.

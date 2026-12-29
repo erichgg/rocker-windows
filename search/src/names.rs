@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, BufWriter, Write};
 use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
@@ -143,6 +144,13 @@ impl Saved {
             }
             Ok((Saved { _file: Some(file), view, repaired: Vec::new(), ..Saved::none() }, len))
         }
+    }
+
+    fn hash(&self, size: usize) -> DefaultHasher {
+        let mut hash = DefaultHasher::new();
+        // SAFETY: the caller gives the exact length of this read-only mapping.
+        hash.write(unsafe { std::slice::from_raw_parts(self.view, size) });
+        hash
     }
 
     fn rows(&self) -> &[Row] {
@@ -320,6 +328,13 @@ impl Names {
         self.row(id).when
     }
 
+    /// Windows can give the parent an old date until the folder itself has been opened.
+    pub(crate) fn folder_date(&mut self, id: u32, when: Option<u32>) {
+        if let Some(when) = when && self.parent(id).is_some() && self.when(id) != when {
+            self.edit(id, |r| r.when = when);
+        }
+    }
+
     /// Which of his folders it's in.
     pub fn root_of(&self, mut id: u32) -> usize {
         while self.row(id).parent != NONE {
@@ -464,6 +479,11 @@ impl Names {
 
     /// Write it all in order. The old copy is only replaced once the new one is whole.
     pub fn save(&self, to: &Path) -> io::Result<()> {
+        self.save_ordered(to).map(drop)
+    }
+
+    /// The journal stores folder numbers in the same order as the saved rows.
+    pub(crate) fn save_ordered(&self, to: &Path) -> io::Result<(Vec<u32>, DefaultHasher)> {
         let mut order: Vec<u32> = (0..self.roots.len() as u32).collect();
         let mut parents: Vec<u32> = vec![NONE; order.len()];
         let mut at = 0;
@@ -513,7 +533,19 @@ impl Names {
             out.write_all(self.text_of(self.row(id)))?;
         }
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        put_in_place(&part, to)
+        // Hash our own file before publishing it. A concurrent save must never receive our journal position.
+        let (saved, size) = Saved::open(&part)?;
+        let hash = saved.hash(size);
+        drop(saved);
+        put_in_place(&part, to)?;
+        Ok((order, hash))
+    }
+
+    /// Check the actual mapping, even if another process has since replaced the file.
+    pub(crate) fn saved_hash(&self) -> DefaultHasher {
+        if self.saved.view.is_null() { return DefaultHasher::new(); }
+        let size = self.saved.text as usize - self.saved.view as usize + self.saved.text_len;
+        self.saved.hash(size)
     }
 
     /// Use a saved copy, from where it is. An error means it's damaged, from another version, or for other folders, so
@@ -622,8 +654,8 @@ pub fn seconds(t: io::Result<std::time::SystemTime>) -> u32 {
 pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
     let mut found = Vec::new();
     for e in fs::read_dir(path)? {
-        let Ok(e) = e else { continue };
-        let (Ok(kind), name) = (e.file_type(), e.file_name().to_string_lossy().into_owned()) else { continue };
+        let e = e?;
+        let (kind, name) = (e.file_type()?, e.file_name().to_string_lossy().into_owned());
         if ((kind.is_dir() || kind.is_symlink_dir()) && skipped(&name)) || name.len() > u16::MAX as usize {
             continue;
         }

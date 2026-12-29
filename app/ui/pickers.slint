@@ -1,5 +1,5 @@
 // The same components as the shortcut windows. Each page exists only while selected.
-import { T } from "parts.slint";
+import { T, Taps } from "parts.slint";
 import { ClipBody, ClipRow } from "../../clipboard/ui/clipboard.slint";
 import { SearchBody, SearchRow, Kid, Use, RecentFile } from "../../search/ui/search.slint";
 export { SearchRow, Kid, Use, RecentFile }
@@ -12,10 +12,16 @@ export global Finder {
     callback refresh();
     in-out property <string> typed;
     in-out property <bool> reading;
+    in-out property <string> connecting;
+    in-out property <string> looking;
+    in-out property <string> detail-wait;
+    in-out property <int> selection;
     in-out property <[SearchRow]> rows;
     in-out property <[SearchRow]> pinned;
     in-out property <bool> home;
     in-out property <bool> all-apps;
+    callback clear-press() -> bool;
+    in-out property <bool> asking-clear;
     in-out property <bool> power-open;
     in-out property <string> confirm-power;
     in-out property <int> power-choice;
@@ -35,6 +41,7 @@ export global Finder {
     in-out property <int> left;
     in-out property <string> note;
     in-out property <string> trouble;
+    in-out property <bool> working;
     in-out property <bool> two;
     in-out property <string> name;
     in-out property <string> verb;
@@ -73,10 +80,17 @@ export component SearchPage inherits SearchBody {
     init => { root.measure(); if (!root.covered) { root.start(); } }
     typed <=> Finder.typed;
     reading: Finder.reading;
+    connecting: Finder.connecting;
+    looking: Finder.looking;
+    detail-wait: Finder.detail-wait;
+    selection: Finder.selection;
     rows: Finder.rows;
     pinned: Finder.pinned;
     home: Finder.home;
     all-apps: Finder.all-apps;
+    clear-press => { return Finder.clear-press(); }
+    asking-clear: Finder.asking-clear;
+    changed covered => { if (root.covered) { Finder.key("cancel-clear"); } }
     power-open: Finder.power-open;
     confirm-power: Finder.confirm-power;
     power-choice: Finder.power-choice;
@@ -96,6 +110,7 @@ export component SearchPage inherits SearchBody {
     left: Finder.left;
     note: Finder.note;
     trouble: Finder.trouble;
+    working: Finder.working;
     two: Finder.two;
     name: Finder.name;
     verb: Finder.verb;
@@ -123,11 +138,14 @@ export component SearchPage inherits SearchBody {
 export { ClipRow }
 
 export global History {
+    in-out property <bool> reading-history;
     in-out property <int> focus-request;
     callback sized(float, float, float);
     callback refresh();
     in-out property <string> typed;
     in-out property <[ClipRow]> rows;
+    // The page shows a card for each copy, with what's in it, instead of a list.
+    in-out property <bool> cards;
     in-out property <int> from;
     in-out property <int> chosen;
     in-out property <int> count;
@@ -137,6 +155,10 @@ export global History {
     in-out property <string> foot;
     in-out property <int> copied;
     in-out property <bool> offer;
+    // The page says that Enter turns history on, unless its Settings covers that.
+    in-out property <bool> offers;
+    in-out property <bool> settings;
+    in-out property <bool> waiting;
     in-out property <bool> on;
     in-out property <bool> retry-off;
     in-out property <bool> manage;
@@ -151,6 +173,11 @@ export global History {
     in-out property <int> keep;
     in-out property <int> all;
     in-out property <int> loose;
+    in-out property <int> edition;
+    in-out property <int> offer-number;
+    // What the page said when the window was last drawn. See clipboard.slint.
+    in-out property <int> drawn-on: -1;
+    in-out property <int> drawn-offer: -2;
     callback keep-firefox();
     callback edited();
     callback move(int, bool);
@@ -158,6 +185,7 @@ export global History {
     callback do(string);
     callback escape();
     callback turn(bool);
+    callback key-ready(bool) -> bool;
     callback keep-for(int);
     callback clear(bool);
 }
@@ -171,7 +199,10 @@ export component ClipPage inherits ClipBody {
     changed width => { root.measure(); }
     changed height => { root.measure(); }
     changed rem => { root.measure(); }
-    init => { root.measure(); root.start(); }
+    // A new page starts without Settings, as it did when only the page knew about them.
+    init => { root.settings = false; History.cards = false; root.measure(); root.start(); }
+    settings <=> History.settings;
+    waiting <=> History.waiting;
     copy-only: true;
     property <int> receipt: History.copied;
     property <int> seen;
@@ -190,8 +221,9 @@ export component ClipPage inherits ClipBody {
     from: History.from;
     chosen: History.chosen;
     count: History.count;
+    reading-history: History.reading-history;
     found: History.found;
-    note: History.note;
+    note: History.reading-history ? "" : History.note;
     trouble: History.trouble;
     foot: History.foot;
     offer: History.offer;
@@ -209,6 +241,10 @@ export component ClipPage inherits ClipBody {
     keep: History.keep;
     all: History.all;
     loose: History.loose;
+    edition: History.edition;
+    offer-number: History.offer-number;
+    drawn-on: History.drawn-on;
+    drawn-offer: History.drawn-offer;
     keep-firefox => { History.keep-firefox(); }
     edited => { History.edited(); }
     move(a, b) => { History.move(a, b); }
@@ -216,6 +252,8 @@ export component ClipPage inherits ClipBody {
     do(a) => { History.do(a); }
     escape => { History.escape(); }
     turn(a) => { History.turn(a); }
+    key-ready(start) => { return History.key-ready(start); }
     keep-for(a) => { History.keep-for(a); }
     clear(a) => { History.clear(a); }
+    asked-first => { Taps.decided(); }
 }

@@ -90,7 +90,11 @@ impl Pages {
                     let scanner = Scanner::here().filter(|_| drive).map(|s| Scanner { fake: Some(home.clone()), ..s });
                     disks.open_with(&self.scans, scanner);
                 } else {
-                    disks.open_fixture(&self.scans.history);
+                    if home.join("delay-drives").exists() {
+                        disks.delayed_fixture(self.scans.history.clone(), home.join("fail-drives").exists());
+                    } else {
+                        disks.open_fixture(&self.scans.history);
+                    }
                 }
             } else {
                 disks.open(&self.scans);
@@ -99,7 +103,11 @@ impl Pages {
         if tab == APPS && was != APPS {
             apps::revisit(&ui);
             if let Some(apps) = &self.fixture_apps {
-                apps.show_fixture();
+                if self.fixture.as_ref().is_some_and(|home| home.join("delay-inventory").exists()) {
+                    apps.delayed_fixture(self.fixture.as_ref().is_some_and(|home| home.join("fail-inventory").exists()));
+                } else {
+                    apps.show_fixture();
+                }
             }
         }
         if tab == APPS && let Some(at) = &self.at {

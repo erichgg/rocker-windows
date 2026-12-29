@@ -182,6 +182,14 @@ pub struct Store {
     key: Arc<Key>,
     wrapped: Vec<u8>,
     lists: [File; 2],
+    // Mark before a write, even one that could stop part way through.
+    // Only a successful flush of both copies clears this.
+    dirty: bool,
+    // Only open() sets files aside. Once an expiry pass has found
+    // none, another folder listing under the store lock buys nothing.
+    check_aside: bool,
+    #[cfg(test)]
+    pub(crate) flushes: [usize; 2],
     ends: [u64; 2],
     all: BTreeMap<u64, Entry>,
     marks: HashMap<u64, u64>,
@@ -206,8 +214,12 @@ struct Found {
 }
 
 /// Another program can hold a file for a moment: a virus scan or a backup. It only counts once it has lasted.
-fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let end = Instant::now() + Duration::from_secs(2);
+fn patiently<T>(attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_for(Duration::from_secs(2), attempt)
+}
+
+pub(crate) fn retry_for<T>(wait: Duration, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let end = Instant::now() + wait;
     loop {
         match attempt() {
             Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
@@ -339,6 +351,10 @@ impl Store {
             key: Arc::new(key),
             wrapped,
             lists,
+            dirty: false,
+            check_aside: true,
+            #[cfg(test)]
+            flushes: [0; 2],
             ends: [TOP as u64; 2],
             all: BTreeMap::new(),
             marks: HashMap::new(),
@@ -379,10 +395,12 @@ impl Store {
         for which in 0..2 {
             let whole = top(&self.wrapped);
             if raw[which].get(..TOP) != Some(&whole[..]) {
+                self.dirty = true;
                 put(&mut self.lists[which], 0, &whole)?;
             }
             // Half a thing at the end, from when the power went. Nothing after it was ever finished.
             if raw[which].len() as u64 > self.ends[which] {
+                self.dirty = true;
                 self.lists[which].set_len(self.ends[which])?;
             }
         }
@@ -414,7 +432,7 @@ impl Store {
                 self.mend(id, &head, both.bad)?;
             }
         }
-        self.lists.iter_mut().try_for_each(|f| f.sync_data())
+        self.settle()
     }
 
     /// Write it again where it's damaged or missing. On a full disk it stays in the one list that has it.
@@ -428,6 +446,7 @@ impl Store {
                     self.all.get_mut(&id).expect("just read").at[which] = at;
                 }
             } else {
+                self.dirty = true;
                 put(&mut self.lists[which], at + STATE as u64, &e.state.pack(id))?;
                 if bad[which] && sealed.len() == e.len as usize {
                     put(&mut self.lists[which], at + BODY as u64, &sealed)?;
@@ -464,6 +483,7 @@ impl Store {
         b.extend(sealed);
         let (file, end) = (&mut self.lists[which], self.ends[which]);
         file.seek(SeekFrom::Start(end))?;
+        self.dirty = true;
         if let Err(e) = grow(file, &b) {
             let _ = file.set_len(end);
             return Err(e);
@@ -508,7 +528,15 @@ impl Store {
 
     /// Make sure it's on the disk and not only on its way there.
     pub fn settle(&mut self) -> io::Result<()> {
-        self.lists.iter_mut().try_for_each(|f| f.sync_data())
+        if !self.dirty { return Ok(()); }
+        let result = self.lists.iter_mut().enumerate().try_for_each(|(_which, f)| {
+            f.sync_data()?;
+            #[cfg(test)]
+            { self.flushes[_which] += 1; }
+            Ok(())
+        });
+        if result.is_ok() { self.dirty = false; }
+        result
     }
 
     fn write_side(&self, id: u64, side: &Side) -> io::Result<u64> {
@@ -539,6 +567,7 @@ impl Store {
         let Some(e) = self.all.get_mut(&id) else { return Ok(()) };
         e.state = state;
         let at = e.at;
+        self.dirty = true;
         for (file, at) in self.lists.iter_mut().zip(at) {
             if at != NOWHERE {
                 put(file, at + STATE as u64, &state.pack(id))?;
@@ -585,6 +614,7 @@ impl Store {
 
     fn erase(&mut self, id: u64, at: [u64; 2], len: u32) -> io::Result<()> {
         let path = self.side(id);
+        self.dirty = true;
         for (file, at) in self.lists.iter_mut().zip(at) {
             if at != NOWHERE {
                 put(file, at + STATE as u64, &seal_state(GONE, 0, 0, id))?;
@@ -619,11 +649,17 @@ impl Store {
         }
         self.forget_all(&ids)?;
         // Nobody can open what was set aside. It only waits this long in case Windows can again.
-        for f in fs::read_dir(&self.folder)?.flatten() {
-            let path = f.path();
-            if aside(&path).is_some_and(|s| s + keep <= now) {
-                shred(&path)?;
+        if self.check_aside {
+            let mut more = false;
+            for file in fs::read_dir(&self.folder)? {
+                let Ok(file) = file else { more = true; continue };
+                let path = file.path();
+                if let Some(since) = aside(&path) {
+                    if since.saturating_add(keep) <= now { shred(&path)?; }
+                    else { more = true; }
+                }
             }
+            self.check_aside = more;
         }
         Ok(ids.len())
     }
@@ -745,6 +781,7 @@ impl Store {
         let _ = self.clear(true);
         self.all.clear();
         self.marks.clear();
+        self.dirty = true;
         for file in &mut self.lists {
             // The old key goes first.
             zero(file, 0, TOP as u64)?;

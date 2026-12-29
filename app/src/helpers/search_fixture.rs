@@ -22,17 +22,43 @@ impl Catalogue {
     fn notebook_open(&self) -> bool { self.dock || self.root.parent().is_some_and(|p| p.join("notebook-open").exists()) }
 }
 
+// Wait for the screenshot, with a deadline in case the test stops early.
+fn hold(path: &std::path::Path) {
+    for _ in 0..1500 {
+        if !path.exists() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 impl Doer for Catalogue {
+    fn before_names(&self) {
+        hold(&self.root.join("delay-names"));
+    }
+
     fn apps(&self) -> Result<Vec<App>, String> {
+        if self.root.join("delay-apps").exists() {
+            hold(&self.root.join("delay-apps"));
+            if self.root.join("fail-apps").exists() { return Err("Test catalogue unavailable".into()); }
+        }
         let mut names = vec!["Notebook", "Sketchbook", "Recorder"];
         if self.dock { names.extend(["Atlas", "Workbench", "Lantern", "Parcel"]); }
+        let swapped = self.root.parent().is_some_and(|home| home.join("replace-recorder").is_file());
         Ok(names.into_iter().map(|name| App {
-            name: name.into(), id: format!("fixture.{name}"), exe: String::new(),
+            name: name.into(),
+            id: if swapped && name == "Recorder" { "fixture.Replacement".into() } else { format!("fixture.{name}") },
+            exe: String::new(),
         }).collect())
     }
 
     fn still_open(&self, hwnd: isize) -> bool { self.notebook_open() && hwnd == 7 }
-    fn open_now(&self, _: &[App]) -> HashMap<String, isize> {
+    fn open_now(&self, apps: &[App]) -> HashMap<String, isize> {
+        #[cfg(test)]
+        if self.root.join("slow-window-list").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(750));
+        }
+        if apps.iter().any(|app| app.id == "fixture.Replacement") {
+            let _ = fs::write(self.root.parent().unwrap().join("replaced-recorder"), b"yes");
+        }
         if self.notebook_open() { HashMap::from([("fixture.Notebook".into(), 7)]) } else { HashMap::new() }
     }
     fn icon(&self, id: &str, px: u32) -> Option<Picture> {
@@ -50,23 +76,33 @@ impl Doer for Catalogue {
         })).collect();
         Some(Picture { wide: px, tall: px, pixels })
     }
-    fn recent_files(&self, app: &str) -> Vec<PathBuf> {
+    fn recent_files(&self, app: &str) -> Result<Vec<PathBuf>, ()> {
         if let Some(home) = self.root.parent().filter(|p| p.join("delay-recent").exists()) {
             use std::io::Write;
             if let Ok(mut calls) = fs::OpenOptions::new().create(true).append(true).open(home.join("recent-calls")) {
                 let _ = writeln!(calls, "{app}");
             }
             if app == "fixture.Notebook" {
-                std::thread::sleep(std::time::Duration::from_millis(6500));
+                if std::env::var_os("DESK_TEST_WAITS").is_some() {
+                    hold(&home.join("delay-recent"));
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(6500));
+                }
             }
         }
-        if self.dock && app == "fixture.Notebook" { DESKTOP_FILES.map(|file| self.root.join(file)).into() }
-        else { Vec::new() }
+        if self.root.join("fail-recent").exists() { return Err(()); }
+        Ok(if self.dock && app == "fixture.Notebook" { DESKTOP_FILES.map(|file| self.root.join(file)).into() }
+        else { Vec::new() })
+    }
+    fn power(&self, action: desk_search::start::Power) -> Result<(), String> {
+        record_action(self.root.parent().unwrap(), action.name());
+        Err("Power actions aren’t available in this session.".into())
     }
     fn run(&self, deed: &Deed) -> Result<(), String> {
         record_action(self.root.parent().unwrap(), match deed {
             Deed::App(id) if id == "fixture.Sketchbook" => "sketchbook",
             Deed::SwitchTo(7) => "notebook",
+            Deed::App(id) if id == "fixture.Replacement" => "replacement",
             _ => "other",
         });
         if matches!(deed, Deed::App(id) if id == "fixture.Sketchbook") {
@@ -77,7 +113,15 @@ impl Doer for Catalogue {
             Deed::App(id) if id == "fixture.Notebook" => Some("started"),
             _ => None,
         };
-        if let Some(how) = notebook { let _ = fs::write(self.root.parent().unwrap().join("ran-notebook"), how); }
+        if let Some(how) = notebook {
+            let home = self.root.parent().unwrap();
+            let _ = fs::write(home.join("ran-notebook"), how);
+            // Stand in for a launch waiting on a Windows question.
+            for _ in 0..250 {
+                if !home.join("hold-notebook").exists() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         Err("External actions are off in this test".into())
     }
 }
@@ -108,6 +152,9 @@ pub(crate) fn start(folder: PathBuf, host: Arc<dyn Host>) -> Search {
             let _ = used.opened(&format!("file:{}", root.join(name).display()), desk_search::used::now().saturating_sub(i as u64 * 3600));
         }
     }
+    if dock && fixture.folder.join("late-start-test").is_file() {
+        desk_search::stage::prepare(std::time::Duration::from_secs(12));
+    }
     let search = Search::start_with(fixture, host, Arc::new(Catalogue { root, dock }));
     Search::warm_up();
     search
@@ -121,6 +168,10 @@ pub(crate) fn history(folder: &std::path::Path, log: Arc<dyn desk_clipboard::Hos
     const OTHER: [u8; 4] = [201, 90, 40, 255];
     struct Sample(PathBuf);
     impl desk_clipboard::Doer for Sample {
+        fn before_preview(&self) -> bool {
+            if self.0.join("delay-picture").exists() { std::thread::sleep(std::time::Duration::from_secs(3)); }
+            !self.0.join("fail-picture").exists()
+        }
         fn put(&self, back: Back) -> Result<(), String> {
             let result = match back.text.as_deref() {
                 Some("Shelf dimensions") if back.html.is_some() => "rich",
@@ -152,6 +203,20 @@ pub(crate) fn history(folder: &std::path::Path, log: Arc<dyn desk_clipboard::Hos
     if folder.parent().is_some_and(|p| p.join("two-pictures").exists()) {
         let other = Picture { wide: 160, tall: 90, dots: OTHER.repeat(160 * 90) };
         keeper.copied(Copied { what: What::Picture(Raw::Png(to_png(&other).unwrap())), from: None, when: now() - 120 });
+    }
+    // The page's own pictures need words worth reading. Oldest first, one a block, and a picture if there is one.
+    let own = folder.parent().and_then(|p| Some((fs::read_to_string(p.join("picture-clips.txt")).ok()?, fs::read(p.join("picture-clip.png")).ok())));
+    if let Some((words, picture)) = own {
+        let blocks: Vec<&str> = words.split("\n--\n").collect();
+        for (i, text) in blocks.iter().enumerate() {
+            let age = (blocks.len() - 1 - i) as u64;
+            if age == 0 && let Some(png) = &picture {
+                keeper.copied(Copied { what: What::Picture(Raw::Png(png.clone())), from: None, when: now() - 60 });
+            }
+            keeper.copied(Copied { what: What::Text { text: text.trim().into(), rich: [None, None] }, from: None, when: now() - age * age * 170 });
+        }
+        keeper.finish();
+        return clips;
     }
     let image = Picture { wide: 160, tall: 90, dots: [61, 182, 160, 255].repeat(160 * 90) };
     for (age, what) in [

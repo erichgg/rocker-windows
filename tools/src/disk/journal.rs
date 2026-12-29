@@ -98,6 +98,9 @@ pub struct Drive {
 #[derive(Debug, PartialEq)]
 pub(super) enum Gap { Lost, TooMuch, Stopped }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Lookup { Denied, Unknown }
+
 /// Keep the original endpoint fixed. A writer can keep appending while we read.
 fn collect(from: Mark, now: Mark, first: i64, most: usize, stop: &mut dyn FnMut() -> bool,
     mut fetch: impl FnMut(i64, &mut [u64]) -> Option<usize>) -> Result<Changes, Gap> {
@@ -157,20 +160,21 @@ impl Drive {
     /// because reading that many again costs more than a whole scan.
     #[cfg(test)]
     pub fn since(&self, from: Mark, most: usize) -> Option<Changes> {
-        self.read_since(from, most, &mut || false).ok()
+        self.read_since(from, most, &mut || false, None).ok().map(|(changes, _)| changes)
     }
 
-    pub(super) fn read_since(&self, from: Mark, most: usize, stop: &mut dyn FnMut() -> bool) -> Result<Changes, Gap> {
+    pub(super) fn read_since(&self, from: Mark, most: usize, stop: &mut dyn FnMut() -> bool,
+        #[cfg(test)] fixture: Option<HashSet<u128>>) -> Result<(Changes, Mark), Gap> {
         #[cfg(test)]
-        if from.next == -2 {
-            // A synthetic write below a folder whose number Windows refuses to resolve.
+        if let Some(number) = match from.next { -2 => Some(WONT_SAY), -3 => Some(MIXED), -4 => Some(DENIED_OUTSIDE), _ => None } {
+            // A made-up write whose parent lookup fails.
             let mut changes = Changes::default();
-            changes.inside.insert(u128::MAX);
+            changes.inside.insert(number);
             changes.files.insert(1);
-            return Ok(changes);
+            return Ok((changes, from));
         }
         let (now, first) = self.now().ok_or(Gap::Lost)?;
-        collect(from, now, first, most, stop, |at, block| {
+        let fetch = |at: i64, block: &mut [u64]| {
             // READ_USN_JOURNAL_DATA_V1: from where, what to tell of, not only when a file is closed, don't wait for more,
             // which list, and the oldest and newest shape of a change we know.
             let ask = [at as u64, u64::from(MATTERS), 0, 0, now.list, 2 | 3 << 16];
@@ -178,7 +182,12 @@ impl Drive {
             // SAFETY: the folder is open, `ask` is 48 bytes laid out as Windows wants, and `block` is ours for its length.
             unsafe { DeviceIoControl(self.top.0, READ, Some(ask.as_ptr().cast()), 48, Some(block.as_mut_ptr().cast()), (block.len() * 8) as u32, Some(&mut got), None) }.ok()?;
             Some(got as usize)
-        })
+        };
+        #[cfg(test)]
+        if let Some(ids) = fixture {
+            return collect(from, now, first, most, stop, tests::scoped(ids, now.next, fetch)).map(|changes| (changes, now));
+        }
+        collect(from, now, first, most, stop, fetch).map(|changes| (changes, now))
     }
 
     /// Where a file or folder with this number is now, under the top folder: "" for the top itself, or "one\two". None
@@ -190,18 +199,21 @@ impl Drive {
         }
     }
 
-    /// For a changed parent, losing the lookup isn't proof the directory vanished.
-    /// Some directories grant list access without granting read-attributes.
-    pub fn changed_parent(&self, number: u128) -> Result<Option<Vec<u16>>, ()> {
-        match self.ask(number) {
-            Now::Gone => Ok(None),
-            Now::Here(folder) => self.place(&folder).ok_or(()),
-            Now::Refused => match self.by_number(number, FILE_LIST_DIRECTORY.0) {
-                Ok(folder) => self.place(&folder).ok_or(()),
-                Err(e) if is_gone(&e) => Ok(None),
-                Err(_) => Err(()),
-            }
+    /// Decision: even when both opens by number are denied, a walk may still list the folder
+    /// by path. Only a proven match for Windows' deleted-files folder can be skipped by refresh.
+    pub(super) fn changed_parent(&self, number: u128) -> Result<Option<Vec<u16>>, Lookup> {
+        match self.parent(number) {
+            Ok(folder) => self.place(&folder).ok_or(Lookup::Unknown),
+            Err(e) if is_gone(&e) => Ok(None),
+            Err(e) if is_refused(&e) => Err(Lookup::Denied),
+            Err(_) => Err(Lookup::Unknown),
         }
+    }
+
+    fn parent(&self, number: u128) -> windows::core::Result<Folder> {
+        self.by_number(number, FILE_READ_ATTRIBUTES.0).or_else(|why| {
+            if is_refused(&why) { self.by_number(number, FILE_LIST_DIRECTORY.0) } else { Err(why) }
+        })
     }
 
     /// Every name of a file that's open, each as its path on its drive. Not one that was deleted, nor one in a folder this
@@ -209,6 +221,65 @@ impl Drive {
     ///
     /// Asked of the file itself. `FindFirstFileNameW` gives up on a file with one name that's deleted and still open.
     pub fn names(&self, there: &Folder) -> Option<Vec<Vec<u16>>> {
+        let mut names = vec![];
+        Self::links(there, |folder, name| {
+            if let Some(mut path) = self.folder(folder.into())? {
+                if path.last() != Some(&(b'\\' as u16)) {
+                    path.push(b'\\' as u16);
+                }
+                path.extend(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+                if !is_deleted(&path) {
+                    names.push(path);
+                }
+            }
+            Some(())
+        })?;
+        Some(names)
+    }
+
+    /// Identify the folder where Windows keeps deleted files that are still open. Ask about a file of our
+    /// own, in the pinned folder where we save scans. Never assume a particular directory number.
+    pub(super) fn deleted_parent(&self, saved: &std::path::Path) -> Option<u128> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_DELETE_ON_CLOSE, FileDispositionInfoEx, ReOpenFile, SetFileInformationByHandle,
+        };
+
+        // Use the resolved volume name even for creation. The drive letter could change in the meantime.
+        let folder = super::walk::open_itself(&saved.as_os_str().encode_wide().collect::<Vec<_>>()).ok()?;
+        let here = on_volume(&folder)?;
+        let root = on_volume(&self.top)?;
+        let (volume, _) = root.strip_prefix(r"\\?\Volume{")?.split_once(r"}\")?;
+        let volume = format!(r"\\?\Volume{{{volume}}}");
+        if !here.starts_with(&volume) || super::walk::is_link(&folder)? { return None; }
+        let name = std::path::Path::new(&here).join(format!(".rocker-{:016x}.tmp", super::saved::new_id()));
+        // SAFETY: CREATE_NEW never replaces anything. Windows removes the file even if the process stops.
+        let file = Folder(unsafe { CreateFileW(&windows::core::HSTRING::from(name.as_os_str()), FILE_READ_ATTRIBUTES.0 | DELETE.0,
+            FILE_SHARE_DELETE, None, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, None) }.ok()?);
+        // Unlink by handle. A different file at the same path must never be removed.
+        // SAFETY: file stays open until after its second, independent handle is closed.
+        let unlink = Folder(unsafe { ReOpenFile(file.0, DELETE.0, FILE_SHARE_DELETE, Default::default()) }.ok()?);
+        let info = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0) };
+        // SAFETY: the handle is open for deletion and info matches the class and size.
+        unsafe { SetFileInformationByHandle(unlink.0, FileDispositionInfoEx, (&raw const info).cast(), size_of::<FILE_DISPOSITION_INFO_EX>() as u32) }.ok()?;
+        drop(unlink);
+        let path = on_volume(&file)?;
+        let leaf = path.strip_prefix(&volume)?.strip_prefix(DELETED)?;
+        let mut parent = None;
+        Self::links(&file, |folder, name| {
+            if parent.is_some() || !leaf.encode_utf16().flat_map(u16::to_le_bytes).eq(name.iter().copied()) {
+                return None;
+            }
+            parent = Some(u128::from(folder));
+            Some(())
+        })?;
+        #[cfg(test)]
+        LAST_CHECK.set(super::walk::number_of(&file));
+        parent
+    }
+
+    fn links(there: &Folder, mut each: impl FnMut(u64, &[u8]) -> Option<()>) -> Option<()> {
         /// FileHardLinkInformation: the room it needs, how many there are, then for each where the next one starts, its
         /// folder, and its name.
         const NAMES: i32 = 46;
@@ -228,22 +299,14 @@ impl Drive {
         // SAFETY: any bytes are good u8s, and the view covers `block` exactly.
         let bytes = unsafe { std::slice::from_raw_parts(block.as_ptr().cast::<u8>(), block.len() * 8) };
         let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-        let (mut names, mut at) = (vec![], 8);
+        let mut at = 8;
         for _ in 0..u32_at(4)? {
             let folder = u64::from_le_bytes(bytes.get(at + 8..at + 16)?.try_into().ok()?);
             let name = bytes.get(at + 20..)?.get(..u32_at(at + 16)? as usize * 2)?;
-            if let Some(mut path) = self.folder(folder.into())? {
-                if path.last() != Some(&(b'\\' as u16)) {
-                    path.push(b'\\' as u16);
-                }
-                path.extend(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-                if !is_deleted(&path) {
-                    names.push(path);
-                }
-            }
+            each(folder, name)?;
             at += u32_at(at)? as usize;
         }
-        Some(names)
+        Some(())
     }
 
     /// Where something that's open is under the top folder. The outer None is for when Windows won't say, and the inner one
@@ -267,20 +330,25 @@ impl Drive {
         }
     }
 
-    /// Where the folder with this number is on its drive. The inner None is for one that's gone or that this account can't
-    /// list, and the outer one for when Windows won't say.
+    /// For enumerating hard links, omit a parent that's gone or denied by number.
+    /// A changed parent needs stronger evidence (see changed_parent).
     pub fn folder(&self, number: u128) -> Option<Option<Vec<u16>>> {
-        let refused = |why: &windows::core::Error| why.code() == ERROR_ACCESS_DENIED.to_hresult();
-        match self.by_number(number, FILE_READ_ATTRIBUTES.0).or_else(|why| if refused(&why) { self.by_number(number, FILE_LIST_DIRECTORY.0) } else { Err(why) }) {
+        match self.parent(number) {
             Ok(folder) => path_of(&folder).map(Some),
-            Err(why) => (refused(&why) || is_gone(&why)).then_some(None),
+            Err(why) => (is_refused(&why) || is_gone(&why)).then_some(None),
         }
     }
 
     fn by_number(&self, number: u128, access: u32) -> windows::core::Result<Folder> {
         #[cfg(test)]
-        if number == u128::MAX {
-            return Err(windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult()));
+        if let Some(why) = match number {
+            WONT_SAY => Some(windows::Win32::Foundation::ERROR_GEN_FAILURE),
+            DENIED_OUTSIDE => Some(ERROR_ACCESS_DENIED),
+            MIXED if access == FILE_LIST_DIRECTORY.0 => Some(ERROR_ACCESS_DENIED),
+            MIXED => Some(windows::Win32::Foundation::ERROR_GEN_FAILURE),
+            _ => None,
+        } {
+            return Err(windows::core::Error::from_hresult(why.to_hresult()));
         }
         let short = number >> 64 == 0;
         let which = if short { FILE_ID_DESCRIPTOR_0 { FileId: number as i64 } } else { FILE_ID_DESCRIPTOR_0 { ExtendedFileId: FILE_ID_128 { Identifier: number.to_le_bytes() } } };
@@ -305,6 +373,23 @@ impl Drive {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LAST_CHECK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Made-up folder numbers for the tests: one always fails, the other would deny a second open.
+#[cfg(test)]
+const WONT_SAY: u128 = u128::MAX;
+#[cfg(test)]
+const MIXED: u128 = u128::MAX - 1;
+#[cfg(test)]
+const DENIED_OUTSIDE: u128 = u128::MAX - 2;
+
+fn is_refused(why: &windows::core::Error) -> bool {
+    why.code() == ERROR_ACCESS_DENIED.to_hresult()
+}
+
 fn is_gone(why: &windows::core::Error) -> bool {
     [ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().any(|gone| gone.to_hresult() == why.code())
 }
@@ -315,10 +400,18 @@ fn is_deleted(path: &[u16]) -> bool {
 
 /// Its path on its drive, without the drive: "\Samples\one".
 fn path_of(of: &Folder) -> Option<Vec<u16>> {
+    final_path(of, VOLUME_NAME_NONE)
+}
+
+fn on_volume(of: &Folder) -> Option<String> {
+    String::from_utf16(&final_path(of, windows::Win32::Storage::FileSystem::VOLUME_NAME_GUID)?).ok()
+}
+
+fn final_path(of: &Folder, flags: windows::Win32::Storage::FileSystem::GETFINALPATHNAMEBYHANDLE_FLAGS) -> Option<Vec<u16>> {
     let mut path = vec![0u16; 512];
     loop {
         // SAFETY: the file is open, and Windows is told how much room there is.
-        let len = unsafe { GetFinalPathNameByHandleW(HANDLE(of.0.0), &mut path, VOLUME_NAME_NONE) } as usize;
+        let len = unsafe { GetFinalPathNameByHandleW(HANDLE(of.0.0), &mut path, flags) } as usize;
         if len == 0 {
             return None;
         }
@@ -393,6 +486,53 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// Feed collect only the fixture's records. Repack them so a busy drive can't charge it for
+    /// other directories, bytes, or blocks. Track a file after it leaves (including a deletion
+    /// while open). The number in its old-name record identifies the new-name record too.
+    pub(super) fn scoped(mut ids: HashSet<u128>, end: i64, mut fetch: impl FnMut(i64, &mut [u64]) -> Option<usize>)
+        -> impl FnMut(i64, &mut [u64]) -> Option<usize> {
+        let mut input = vec![0u64; 8192];
+        let (mut pos, mut used) = (0, 0);
+        move |from, out| {
+            let mut next = from;
+            let mut written = 1;
+            loop {
+                if pos == used {
+                    if next >= end { break; }
+                    let got = fetch(next, &mut input)?;
+                    if got < 8 || got % 8 != 0 || got > input.len() * 8 || input[0] as i64 <= next { return None; }
+                    (pos, used) = (1, got / 8);
+                }
+                while pos < used {
+                    let header = input[pos];
+                    let len = header as u32 as usize;
+                    if len < 64 || len % 8 != 0 || pos + len / 8 > used { return None; }
+                    let one = &input[pos..pos + len / 8];
+                    let wide = |n| u128::from(one[n]) | (u128::from(one[n+1]) << 64);
+                    let (file, parent) = match (header >> 32) as u16 {
+                        2 => (one[1].into(), one[2].into()),
+                        3 => (wide(1), wide(3)),
+                        _ => return None,
+                    };
+                    if ids.contains(&parent) || ids.contains(&file) {
+                        if written + one.len() > out.len() {
+                            // The next call resumes in this input block, at this record's USN.
+                            out[0] = one[if (header >> 32) as u16 == 2 { 3 } else { 5 }];
+                            return Some(written * 8);
+                        }
+                        ids.insert(file);
+                        out[written..written + one.len()].copy_from_slice(one);
+                        written += one.len();
+                    }
+                    pos += one.len();
+                }
+                next = input[0] as i64;
+            }
+            out[0] = next as u64;
+            Some(written * 8)
+        }
+    }
+
     /// One change the way Windows writes it, in either shape.
     fn change(shape: u16, file: u64, inside: u64, why: u32, kind: u32) -> Vec<u8> {
         let (len, wide) = if shape == 2 { (64, 8) } else { (80, 16) };
@@ -405,6 +545,29 @@ mod tests {
         one[at..at + 4].copy_from_slice(&why.to_le_bytes());
         one[at + 12..at + 16].copy_from_slice(&kind.to_le_bytes());
         one
+    }
+
+    #[test]
+    fn outside_records_count_towards_too_much_only_on_the_whole_drive() {
+        let from = Mark { list: 1, next: 0 };
+        let end = Mark { list: 1, next: 600 };
+        let fetch = |at: i64, block: &mut [u64]| {
+            block[0] = at as u64 + 1;
+            let (file, parent, why) = match at {
+                0 => (10, 1, OLD_NAME),
+                599 => (10, 2, NEW_NAME),
+                _ => (20, 3, NEW_NAME),
+            };
+            let record = change(if at % 2 == 0 { 2 } else { 3 }, file, parent, why, FOLDER);
+            for (n, part) in record.chunks_exact(8).enumerate() {
+                block[n+1] = u64::from_le_bytes(part.try_into().unwrap());
+            }
+            Some(record.len()+8)
+        };
+        assert_eq!(collect(from, end, 0, 1, &mut || false, fetch).err(), Some(Gap::TooMuch));
+        let kept = collect(from, end, 0, 2, &mut || false, scoped(HashSet::from([1]), end.next, fetch)).unwrap();
+        assert_eq!(kept.inside, HashSet::from([1, 2]));
+        assert_eq!(kept.new, HashSet::from([10]));
     }
 
     #[test]

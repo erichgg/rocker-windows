@@ -2,10 +2,11 @@
 //! anything. Ending the tray's process tree then leaves the watcher alive.
 use crate::{
     host::{self, Host},
-    recovery::{Event, Order, PING_SECONDS, Recovery},
+    recovery::{Event, Order, PING, Recovery},
     taskbar::{self, Lock, Shell},
 };
 use std::{
+    cell::Cell,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -33,6 +34,9 @@ fn window(h: Host) -> HWND {
     HWND(h.window as _)
 }
 fn ask(h: Host, msg: u32, value: usize, from: HWND) -> bool {
+    ask_within(h, msg, value, from, 500)
+}
+fn ask_within(h: Host, msg: u32, value: usize, from: HWND, millis: u32) -> bool {
     let mut reply = 0;
     unsafe {
         taskbar::owner(window(h)) == h.pid
@@ -42,7 +46,7 @@ fn ask(h: Host, msg: u32, value: usize, from: HWND) -> bool {
                 WPARAM(value),
                 LPARAM(from.0 as isize),
                 SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-                500,
+                millis,
                 Some(&mut reply),
             )
             .0 != 0
@@ -87,6 +91,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT
                 PostQuitMessage(1);
                 return LRESULT(0);
             }
+            WM_POWERBROADCAST if !crate::run::resumed(a.0) => {}
             WM_DISPLAYCHANGE | WM_POWERBROADCAST => {
                 let _ = PostMessageW(Some(w), CHANGE, WPARAM(0), LPARAM(0));
             }
@@ -121,8 +126,8 @@ fn return_failed(tray: Host, watcher: HWND) {
 
 // Release the ownership lock between attempts. A restarted tray or
 // installer can then restore the same marker while this watcher waits.
-fn wait_for_shell(home: &Path, created: u32, watcher: HWND, tray: Host, marker: taskbar::Marker) -> bool {
-    let attempt = || taskbar::rescue_for(home, Some(marker), 2000);
+fn wait_for_shell(home: &Path, created: u32, watcher: HWND, tray: Host, marker: taskbar::Marker, gone: &Cell<bool>, up: &dyn Fn()) -> bool {
+    let attempt = || taskbar::rescue_for(home, Some(marker), 2000, up);
     let start = Instant::now();
     let mut next = Duration::ZERO;
     loop {
@@ -131,7 +136,9 @@ fn wait_for_shell(home: &Path, created: u32, watcher: HWND, tray: Host, marker: 
         if SIGNING_OUT.get() || taskbar::shutting_down() { return false; }
         if elapsed >= next {
             if attempt() { return true; }
-            let interval = if elapsed < Duration::from_secs(30) { 1 } else { 5 };
+            // While Windows' taskbar is there and frozen, both are showing.
+            // Look often enough to end that soon after it answers.
+            let interval = if elapsed < Duration::from_secs(30) { 1 } else if gone.get() { 5 } else { 2 };
             next = start.elapsed() + Duration::from_secs(interval);
             continue;
         }
@@ -146,7 +153,7 @@ fn wait_for_shell(home: &Path, created: u32, watcher: HWND, tray: Host, marker: 
                 let manual = m.message == host::SWITCH_OFF && m.lParam.0 == tray.window;
                 if m.message == created || m.message == CHANGE || manual {
                     if attempt() { return true; }
-                    if manual { return_failed(tray, watcher); }
+                    if manual && !gone.get() { return_failed(tray, watcher); }
                 } else {
                     DispatchMessageW(&m);
                 }
@@ -154,6 +161,10 @@ fn wait_for_shell(home: &Path, created: u32, watcher: HWND, tray: Host, marker: 
         }
     }
 }
+
+// Twelve five-second windows tolerate a late tray through a 48 s stall.
+// Its process handle is still in every wait, independent of these pings.
+const TRAY_MISSES: u8 = 12;
 
 // Only the two owners can answer their own outstanding challenge.
 #[derive(Default)]
@@ -166,13 +177,13 @@ struct Heartbeats {
 }
 impl Heartbeats {
     fn cadence(&mut self, now: Duration, full: bool) {
-        self.period = Duration::from_secs(if full { crate::recovery::FULLSCREEN_PING_SECONDS } else { PING_SECONDS });
+        self.period = if full { Duration::from_secs(crate::recovery::FULLSCREEN_PING_SECONDS) } else { PING };
         if self.dock.is_none() { self.dock_due = now + self.period; }
         if self.tray == 0 { self.tray_due = now + self.period; }
     }
 
     fn dock_wait(&self) -> Duration {
-        Duration::from_secs(if self.period == Duration::from_secs(PING_SECONDS) { 3 } else { 5 })
+        Duration::from_secs(if self.period == PING { 3 } else { 5 })
     }
 
     fn allow_late_wake(&mut self, now: Duration) {
@@ -254,10 +265,19 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
         )
     };
     stamp(window);
+    // The launcher can start us before the tray has received and verified
+    // our process handle. Never reveal a bar until both sides agree.
+    let ready = || ask(tray, host::WATCH_READY, pid as usize, window);
+    let started_wait = Instant::now();
+    while !ready() {
+        if started_wait.elapsed() >= Duration::from_secs(3)
+            || handles.iter().any(|&h| unsafe { WaitForSingleObject(h, 0) } != WAIT_TIMEOUT)
+            || ending() { return None; }
+        std::thread::sleep(Duration::from_millis(40));
+    }
     if created == 0
         || !shell.arm(window)
         || !ask(dock, host::PING, 0, window)
-        || !ask(tray, host::WATCH_READY, pid as usize, window)
     {
         return None;
     }
@@ -288,9 +308,40 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
     };
     // Don't take Windows away on a promise to show a frame later.
     // The key and the saved choice still wait for TAKEN below.
-    let revealed = armed && alive() && ask(dock, host::HANDOVER, 0, window);
-    let hidden = policy.on(Event::SavedShellState, 0) == [Order::HideTaskbar]
-        && revealed && alive() && shell.hide(None);
+    let revealed = armed && alive() && ready() && shell.ready() && ask(dock, host::HANDOVER, 0, window);
+    // Leave Windows up through a short stall. Repeated show messages
+    // must neither spend the second chance early nor postpone it.
+    let check_again = Cell::new(None::<Duration>);
+    let slow = Cell::new(false);
+    let yielding = Cell::new(false);
+    let dock_ready = || {
+        if yielding.get() { return false; }
+        // The main wait knows which owner ended, and replaces a dock that
+        // crashed. Giving up here would lose that for a crash during a hide.
+        if !alive() { return false; }
+        if check_again.get().is_some_and(|at| started.elapsed() < at) { return false; }
+        // A slow but pumping dock must also get the longer check after
+        // the shell state call in the same hide attempt.
+        if ask_within(dock, host::CHECK_BAR, 0, window, if slow.get() { 300 } else { 100 }) {
+            check_again.set(None);
+            return true;
+        }
+        if !alive() { return false; }
+        if check_again.get().is_some() {
+            yielding.set(true);
+        } else {
+            slow.set(true);
+            check_again.set(Some(started.elapsed() + Duration::from_secs(1)));
+        }
+        false
+    };
+    let mut hidden = policy.on(Event::SavedShellState, 0) == [Order::HideTaskbar]
+        && revealed && shell.hide(None, &dock_ready);
+    // One slow answer costs a second here too, not the whole take.
+    if !hidden && !yielding.get() && let Some(at) = check_again.get() {
+        std::thread::sleep(at.saturating_sub(started.elapsed()));
+        hidden = !ending() && shell.hide(None, &dock_ready);
+    }
     let mut chosen = false;
     let mut repeated_show = false;
     let mut shows = std::collections::VecDeque::new();
@@ -300,13 +351,14 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
     let mut held = None;
     // Since when a new taskbar has refused to hide.
     let mut busy: Option<Duration> = None;
+    let mut looked = Duration::ZERO;
     let mut reservation = crate::reservation::Reservation::new(fake, dock.window);
     // A taskbar can be rebuilt before Windows sends TaskbarCreated, or
     // without it. Both paths reattach to the same verified shell.
     let reconnect = |shell: &mut taskbar::Shell<'_>, reservation: &mut crate::reservation::Reservation,
                      policy: &mut Recovery, now: Duration| {
         if policy.on(Event::ExplorerStarted, now.as_secs()) != [Order::HideTaskbar]
-            || !shell.arm(window) || !shell.hide(None) { return false; }
+            || !shell.arm(window) || !shell.hide(None, &dock_ready) { return false; }
         reservation.sync(home, true);
         unsafe {
             let _ = PostMessageW(Some(crate::watcher::window(dock)), WM_DISPLAYCHANGE, WPARAM(0), LPARAM(0));
@@ -330,10 +382,20 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
         'run: loop {
             stamp(window);
             let now = started.elapsed();
-            if now >= limit {
+            if now >= limit || yielding.get() {
                 break;
             }
-            if now >= pending.due() {
+            // The ordinary wait includes Explorer's process. Look more
+            // often only after it exits, while waiting for its replacement.
+            if check_again.get().is_none() { slow.set(false); }
+            let due = if let Some(at) = check_again.get() {
+                pending.due().min(at)
+            } else if !shell.armed() || busy.is_some() {
+                pending.due().min(looked + Duration::from_secs(1))
+            } else {
+                pending.due()
+            };
+            if now >= due {
                 // A wake can deliver the timer and an already queued reply
                 // together. Drain replies before counting either miss.
                 let mut m = MSG::default();
@@ -356,23 +418,44 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 // The news that Windows showed its bar can be lost too.
                 if shell.missing() {
                     busy = None;
+                    check_again.set(None);
                 } else {
                     let ready = if !shell.unchanged() || busy.is_some() {
                         drop(peek.take());
                         reconnect(&mut shell, &mut reservation, &mut policy, now)
                     } else {
-                        peek.is_some() || !shell.showing() || shell.hide(None)
+                        peek.is_some() || !shell.showing() || shell.hide(None, &dock_ready)
                     };
                     if ready {
                         busy = None;
                     } else if now.saturating_sub(*busy.get_or_insert(now)) >= Duration::from_secs(30) {
                         break 'run;
                     }
+                    // If Explorer itself stopped answering, there may have
+                    // been no dock probe at the deadline. Avoid a busy loop.
+                    if check_again.get().is_some_and(|at| started.elapsed() >= at) {
+                        check_again.set(None);
+                    }
                 }
                 let now = started.elapsed();
+                looked = now;
                 pending.allow_late_wake(now);
                 if now >= pending.tray_due {
-                    if pending.tray == 2 {
+                    // Explorer work above can itself take time. A reply
+                    // posted during that work still counts at the deadline.
+                    if pending.tray == TRAY_MISSES {
+                        let mut reply = MSG::default();
+                        for _ in 0..32 {
+                            if !unsafe { PeekMessageW(&mut reply, Some(window), host::TRAY_PONG, host::TRAY_PONG, PM_REMOVE) }.as_bool() {
+                                break;
+                            }
+                            if reply.message == WM_QUIT {
+                                shutdown = reply.wParam.0 != 0;
+                                break 'run;
+                            }
+                            pending.reply(&reply, tray, dock, &mut policy, started.elapsed());
+                            if pending.tray == 0 { continue 'run; }
+                        }
                         tray_hung = true;
                         break;
                     }
@@ -401,14 +484,14 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 }
                 continue;
             }
-            let mut sleep = limit.min(pending.due()) - now;
+            let mut sleep = limit.min(due) - now;
             if let Some(p) = peek.as_mut() {
                 let left = p.remaining(shell.current());
                 if left.is_zero() {
                     // Release Escape and input observation before asking
                     // Explorer to hide, even when Explorer is slow.
                     drop(peek.take());
-                    if shell.unchanged() && !shell.hide(None) {
+                    if shell.unchanged() && !shell.hide(None, &dock_ready) {
                         if taskbar::shutting_down() { break; }
                         // The next check tries again, for up to 30 s.
                         busy.get_or_insert(started.elapsed());
@@ -418,9 +501,11 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 sleep = sleep.min(left);
             }
             let timeout = sleep.as_millis().max(1) as u32;
+            let sources = [handles[0], handles[1], shell.process()];
+            let count = if sources[2].is_invalid() { 2 } else { 3 };
             let wait = unsafe {
                 MsgWaitForMultipleObjectsEx(
-                    Some(&handles),
+                    Some(&sources[..count]),
                     timeout,
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE,
@@ -435,7 +520,13 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                     .contains(&Order::StartDock);
                 break;
             }
-            if wait.0 != 2 {
+            if wait.0 == 2 && count == 3 {
+                shell.disarm();
+                drop(peek.take());
+                check_again.set(None);
+                continue;
+            }
+            if wait.0 != count as u32 {
                 break;
             }
             let mut m = MSG::default();
@@ -454,7 +545,7 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                             || m.message == created && !shell.unchanged()));
                 if dismiss {
                     drop(peek.take());
-                    if shell.unchanged() && !shell.hide(None) {
+                    if shell.unchanged() && !shell.hide(None, &dock_ready) {
                         if taskbar::shutting_down() { break 'run; }
                         busy.get_or_insert(started.elapsed());
                     }
@@ -462,14 +553,15 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 match m.message {
                     host::PEEK if m.lParam.0 == dock.window => {
                         if peek.take().is_some() {
-                            if shell.unchanged() && !shell.hide(None) { busy.get_or_insert(started.elapsed()); }
+                            if shell.unchanged() && !shell.hide(None, &dock_ready) { busy.get_or_insert(started.elapsed()); }
                             continue;
                         }
                         let result = if !shell.unchanged() {
                             Err("Explorer changed".to_string())
                         } else {
-                            crate::peek::Peek::open(window, fake != 0, shell.current(), m.wParam.0)
+                            crate::peek::Peek::open(window, fake != 0, shell.current(), m.wParam.0, &dock_ready)
                         };
+                        if yielding.get() { break 'run; }
                         if let Ok(watch) = result {
                             peek = Some(watch);
                         } else if let Err(reason) = result {
@@ -486,7 +578,7 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                                 if peek.is_some() { continue; }
                             }
                             // hide() retries a slow Explorer for up to a second.
-                            if shell.unchanged() && !shell.hide(None) {
+                            if shell.unchanged() && !shell.hide(None, &dock_ready) {
                                 if taskbar::shutting_down() { break 'run; }
                                 busy.get_or_insert(started.elapsed());
                             }
@@ -510,14 +602,19 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                         shutdown = m.wParam.0 != 0;
                         break 'run;
                     }
-                    taskbar::SHOW if peek.is_none() => {
-                        // Only the window we own can be re-hidden. Ignore
-                        // stale events while Explorer is replacing it.
+                    taskbar::SHOW => {
+                        // Explorer can replace just the window without
+                        // broadcasting TaskbarCreated. Reattach through
+                        // the same verified route, never via a stale HWND.
                         if HWND(m.wParam.0 as _) != shell.current() {
+                            if !shell.unchanged() {
+                                unsafe { let _ = PostMessageW(Some(window), created, WPARAM(0), LPARAM(0)); }
+                            }
                             continue;
                         }
+                        if peek.is_some() { continue; }
                         let old = shell.shows;
-                        if !shell.hide(Some(HWND(m.wParam.0 as _))) {
+                        if !shell.hide(Some(HWND(m.wParam.0 as _)), &dock_ready) {
                             if taskbar::shutting_down() { break 'run; }
                             // The next check tries again.
                             busy.get_or_insert(started.elapsed());
@@ -559,7 +656,7 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                             if n == CHANGE {
                                 reservation.sync(home, true);
                             }
-                            n != CHANGE || shell.hide(Some(shell.current()))
+                            n != CHANGE || shell.hide(Some(shell.current()), &dock_ready)
                         } else {
                             reconnect(&mut shell, &mut reservation, &mut policy, now)
                         };
@@ -618,13 +715,28 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
     policy.on(Event::UseWindows, started.elapsed().as_secs());
     // Release the icon host first, but keep the only usable bar alive.
     let running = || unsafe { WaitForSingleObject(handles[1], 0) == WAIT_TIMEOUT };
-    if running() { let _ = ask(dock, host::RETURN, 1, window); }
+    let return_time = if yielding.get() { 100 } else { 500 };
+    if running() { let _ = ask_within(dock, host::RETURN, 1, window, return_time); }
     reservation.release();
-    if !path.exists() && taskbar::orphaned(home) {
+    // Rocker's taskbar goes once, the moment Windows' is back.
+    let gone = Cell::new(false);
+    let up = || {
+        if !gone.replace(true) && running() && !ask_within(dock, host::RETURN, 0, window, return_time) {
+            unsafe {
+                let _ = TerminateProcess(handles[1], 1);
+                WaitForSingleObject(handles[1], 500);
+            }
+        }
+    };
+    // Explorer can already be back. A disk stall reading the record
+    // mustn't leave a frozen dock over a working Windows taskbar.
+    if yielding.get() && taskbar::windows_ready(home) { up(); }
+    if !path.exists() {
         // The record is gone, but his own auto-hide choice is still known here.
+        // Explorer can be away now and come back with Rocker's.
         let _ = std::fs::write(home.join(taskbar::OWED), (2 | usize::from(original)).to_string());
     }
-    let mut restored = taskbar::given_back(home, marker) || shell.restore(2000);
+    let mut restored = marker.superseded(&path) || shell.restore(2000, &up);
     if !restored {
         retry = false;
         unsafe {
@@ -635,9 +747,9 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
             );
         }
         drop(lock.take());
-        if acknowledged { return_failed(tray, window); }
+        if acknowledged && !gone.get() { return_failed(tray, window); }
         if !shutdown && !SIGNING_OUT.get() && !taskbar::shutting_down() {
-            restored = wait_for_shell(home, created, window, tray, marker);
+            restored = wait_for_shell(home, created, window, tray, marker, &gone, &up);
         }
         if !restored && (shutdown || SIGNING_OUT.get() || taskbar::shutting_down()) {
             // A cancelled sign-out may leave these processes as the last
@@ -647,17 +759,13 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 std::thread::sleep(Duration::from_millis(100));
                 let left = until.saturating_duration_since(Instant::now()).as_millis();
                 if left == 0 { break; }
-                restored = taskbar::rescue_for(home, Some(marker), left.min(2000) as u32);
+                restored = taskbar::rescue_for(home, Some(marker), left.min(2000) as u32, &up);
                 if restored { break; }
             }
         }
     }
-    if restored && running() && !ask(dock, host::RETURN, 0, window) {
-        unsafe {
-            let _ = TerminateProcess(handles[1], 1);
-            WaitForSingleObject(handles[1], 500);
-        }
-    }
+    // Something else may have given Windows' taskbar back.
+    if restored { up(); }
     #[cfg(not(feature = "released"))]
     if fake != 0 {
         use std::io::Write;
@@ -792,6 +900,11 @@ pub fn command(args: &[String]) -> Option<i32> {
         let fake = taskbar::shell_id(home)?;
         if mode == "--watch-launcher" {
             use std::os::windows::process::CommandExt;
+            #[cfg(not(feature = "released"))]
+            if fake != 0 && home.join("slow-launch").exists() {
+                std::fs::write(home.join("launching"), []).ok()?;
+                std::thread::sleep(Duration::from_secs(4));
+            }
             let mut child = Command::new(std::env::current_exe().ok()?);
             child.arg("--watch-taskbar").args(&args[1..]);
             // The scheduler may own a kill-on-close job. Some jobs

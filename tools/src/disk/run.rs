@@ -404,7 +404,7 @@ fn reason(why: &Whole) -> (&'static str, &'static str) {
         Whole::TooMuch => ("too_much", "Too much had changed to read only that."),
         Whole::NoNext => ("biggest", "Too many of the biggest files had gone."),
         Whole::Access => ("access", "A folder that couldn't be read before can be now, or the other way round."),
-        Whole::Unsure => ("unsure", "Windows wouldn't say everything about a file with several names."),
+        Whole::Unsure => ("unsure", "Windows wouldn't say everything about what had changed."),
         Whole::Damaged => ("damaged", "The last scan's file was damaged."),
         Whole::OtherDrive => ("other_drive", "The last scan was of another drive."),
         Whole::Clock => ("clock", "The last scan's date was in the future."),

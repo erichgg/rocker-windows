@@ -1,7 +1,7 @@
 // Volume, for the panel over the tray icon: everything, each app that's making sound, and the quiet ones after them, in
 // grey. After the approved design/tools/tools.html?s=sound, and the pictures 3-volume and 3-volume-outputs. The Rust side only fills and reads the global below.
 
-import { T, I, Tip, Txt, Bold, Soft, Icon, Press, Btn, Slider } from "../../app/ui/parts.slint";
+import { T, I, Tip, Txt, Bold, Soft, Icon, Press, Btn, Slider, Rolls } from "../../app/ui/parts.slint";
 
 export struct VolumeRow {
     // Empty for everything.
@@ -247,14 +247,30 @@ export component VolumeSection inherits Rectangle {
     changed all => { Volume.from = clamp(Volume.from, 0, max(0, root.all - root.fit)); }
     height: Volume.section-tall;
 
-    TouchArea {
+    Rolls {
         enabled: root.pages;
-        scroll-event(e) => {
-            Volume.from = clamp(Volume.from + (e.delta-y < 0 ? 1 : e.delta-y > 0 ? -1 : 0), 0, max(0, root.all - root.fit));
-            accept
+        notch: 1;
+        rolled(by) => { Volume.from = clamp(Volume.from + by, 0, max(0, root.all - root.fit)); }
+    }
+    // The previous output level, and the default zero, are both wrong until this visit gets a reply.
+    if !Volume.ready: sound-wait := Rectangle {
+        x: root.edge;
+        y: T.rem * 10 / 14;
+        width: root.width - 2 * root.edge;
+        height: root.line;
+        property <bool> slow;
+        Timer { interval: 330ms; running: !sound-wait.slow; triggered => { sound-wait.slow = true; } }
+        Icon { x: T.rem * 2 / 14; size: T.rem * 20 / 14; shape: VolumeIcons.loud; colour: T.soft; }
+        if sound-wait.slow: Soft {
+            x: T.rem * 38 / 14;
+            width: parent.width - self.x;
+            text: "Still checking sound.";
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
         }
     }
-    Row {
+    if Volume.ready: Row {
         x: root.edge;
         y: T.rem * 10 / 14;
         width: root.width - 2 * root.edge;
@@ -349,11 +365,9 @@ export component VolumeMenu inherits Rectangle {
                 reject
             }
         }
-        TouchArea {
-            scroll-event(e) => {
-                box.from = clamp(box.from + (e.delta-y < 0 ? 1 : e.delta-y > 0 ? -1 : 0), 0, max(0, box.all - box.fit));
-                accept
-            }
+        Rolls {
+            notch: 1;
+            rolled(by) => { box.from = clamp(box.from + by, 0, max(0, box.all - box.fit)); }
         }
         if Volume.levels: Rectangle {
             y: box.pad;

@@ -12,3 +12,24 @@ export component WaitingRow inherits Rectangle { }
 export component WaitingMenu inherits Rectangle { }
 
 export component PlanLines inherits Rectangle { }
+
+export component WideWaiting inherits Rectangle { }
+
+export component FlatDesk inherits Rectangle {
+    in property <int> picked;
+    in property <int> screen;
+    in property <string> does;
+    in property <bool> can-pick-screens;
+    in property <[bool]> gone;
+    in property <bool> memory;
+    in property <bool> memory-there;
+    in property <string> memory-wrong;
+    in property <int> version;
+    pure callback picture(length, length, float, int) -> image;
+    pure callback glass(bool, length) -> image;
+    callback device(int);
+    callback screen-picked(int);
+    callback running();
+    callback storage();
+    callback nothing();
+}

@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Pipes::{PIPE_READMODE_MESSAGE, SetNamedPipeHandl
 use windows_sys::Win32::System::Services::*;
 
 use crate::{Trouble, games};
-use crate::wire::{ANSWER_SIZE, Answer, Ask, PIPE, SERVICE};
+use crate::wire::{ANSWER_SIZE, Answer, Ask, GOT_IT, PIPE, SERVICE};
 
 /// The way to whatever holds the lights.
 pub trait Link: Send {
@@ -91,8 +91,13 @@ pub fn once(pipe: &str, ask: &Ask) -> Option<Result<Answer, String>> {
         // Once sent, a lost reply can mean the move succeeded. Never replay it.
         let ok = ReadFile(h, answer.as_mut_ptr(), answer.len() as u32, &mut got, null_mut()) != 0;
         let error = GetLastError();
+        let answer = if ok { Answer::read(&answer[..got as usize]).ok_or("Memory lights sent an unexpected reply".into()) } else { Err(format!("Memory lights didn’t respond ({error})")) };
+        if answer.is_ok() {
+            // Until it hears this, the helper takes its answer for lost, and sends the same colour again when it's asked to.
+            WriteFile(h, &GOT_IT, 1, &mut got, null_mut());
+        }
         CloseHandle(h);
-        Some(if ok { Answer::read(&answer[..got as usize]).ok_or("Memory lights sent an unexpected reply".into()) } else { Err(format!("Memory lights didn’t respond ({error})")) })
+        Some(answer)
     }
 }
 

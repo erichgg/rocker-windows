@@ -128,7 +128,7 @@ impl Dock {
             }
             "network" => {
                 self.view.status.net_words = text("title").into();
-                self.view.status.net = match text("type") { "wired" => Net::Wired, "wifi" => Net::Wifi, _ => Net::None };
+                self.network_is(match text("type") { "wired" => Net::Wired, "wifi" => Net::Wifi, _ => Net::None });
             }
             _ => return false,
         }
@@ -225,7 +225,7 @@ impl Dock {
         self.show_card(Card { title, rows, previews, anchor, active: true });
     }
 
-    fn anchor(&self, cell: CellId) -> Option<Rect> {
+    pub(super) fn anchor(&self, cell: CellId) -> Option<Rect> {
         let laid = self.shown.laid()?;
         let at = laid.cell(cell).map(|c| c.at)?;
         let top = if matches!(cell, CellId::Quick | CellId::Bell | CellId::Clock | CellId::Arrow) { laid.status.at.y } else { laid.apps.at.y };
@@ -576,14 +576,20 @@ fn window_rows(app: &crate::model::App, preview: bool) -> Vec<Row> {
     }).collect()
 }
 
+#[path = "preferences.rs"]
+mod preferences;
+
 fn write_setting(folder: &Path, key: &str, value: bool) -> std::io::Result<()> {
-    let mut settings = match std::fs::read(folder.join("dock.json")) {
-        Ok(bytes) => serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(e) => return Err(e),
-    };
-    settings.insert(key.into(), value.into());
-    write_state(folder, "dock.json", &serde_json::to_vec_pretty(&settings)?)
+    preferences::change(folder, |settings| {
+        settings.insert(key.into(), value.into());
+        // A menu choice while the tray is gone is still an explicit Off.
+        if key == "enabled" && !value {
+            settings.insert("taskbar".into(), false.into());
+            settings.insert("taskbarRunning".into(), false.into());
+            settings.remove("taskbarAfterTrial");
+            settings.remove("taskbarCrash");
+        }
+    })
 }
 
 fn write_state(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {

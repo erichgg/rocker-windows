@@ -10,21 +10,71 @@ use desk_control::look::{Colour, Effect, Light, LightId};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 
 /// What a picture shows, in millimetres. ui/make_art.mjs has the same numbers.
-#[derive(Debug, PartialEq)]
 pub struct View {
     left: f32,
     top: f32,
     pub wide: f32,
     /// The place that sits in the middle of the window, whatever its shape.
     middle: (f32, f32),
+    /// Where the keyboard's corner is, and how big one of its millimetres is.
+    keyboard: (f32, f32, f32),
+    /// Where the lights on the board's strips start, and how far apart they are.
+    strip: (f32, f32),
+    desk: &'static [u8],
+    lights: &'static [(LightId, &'static [u8])],
+    /// It has a picture of each device unplugged.
+    fades: bool,
 }
 
-pub static DESK: View = View { left: 0.0, top: -137.13, wide: 1322.0, middle: (661.0, 213.0) };
+pub static DESK: View = View {
+    left: 0.0,
+    top: -137.13,
+    wide: 1322.0,
+    middle: (661.0, 213.0),
+    keyboard: (66.0, 118.0, 1.0),
+    strip: (57.0, 293.0 / 20.0),
+    desk: include_bytes!("../ui/desk.png"),
+    lights: &[
+        (LightId::Mousemat, include_bytes!("../ui/light-mat.png")),
+        (LightId::Keyboard, include_bytes!("../ui/light-kb.png")),
+        (LightId::Board, include_bytes!("../ui/light-board.png")),
+    ],
+    fades: true,
+};
 /// The keyboard up close.
-pub static KEYS: View = View { left: -61.0, top: 81.0, wide: 720.0, middle: (299.0, 206.0) };
+pub static KEYS: View = View {
+    left: -61.0,
+    top: 81.0,
+    wide: 720.0,
+    middle: (299.0, 206.0),
+    keyboard: (66.0, 118.0, 1.0),
+    strip: (57.0, 293.0 / 20.0),
+    desk: include_bytes!("../ui/keys.png"),
+    lights: &[(LightId::Mousemat, include_bytes!("../ui/keys-light-mat.png")), (LightId::Keyboard, include_bytes!("../ui/keys-light-kb.png"))],
+    fades: false,
+};
+/// The wide layout's desk, from straight above, with the PC's parts laid out on it. Its sizes are the drawing's own, not
+/// millimetres. The parts are this PC's, so it's only in the private build. The two screens on it are ui/private-flat.slint's.
+#[cfg(feature = "jobs")]
+pub static FLAT: View = View {
+    left: 0.0,
+    top: 0.0,
+    wide: 1492.0,
+    middle: (746.0, 360.0),
+    keyboard: (53.04, 547.6, 0.7458),
+    strip: (20.4, 21.2),
+    desk: include_bytes!("../ui/private-flat-desk.png"),
+    lights: &[
+        (LightId::Mousemat, include_bytes!("../ui/private-flat-light-mat.png")),
+        (LightId::Keyboard, include_bytes!("../ui/private-flat-light-kb.png")),
+        (LightId::Board, include_bytes!("../ui/private-flat-light-board.png")),
+        (LightId::Ram, include_bytes!("../ui/private-flat-light-mem.png")),
+    ],
+    fades: false,
+};
 
-/// Where the keyboard sits, and how wide it is.
-const KEYBOARD: (f32, f32, f32) = (66.0, 118.0, 466.0);
+/// How wide the keyboard is.
+const KEYBOARD: f32 = 466.0;
 
 /// What every device is doing. Lights are in LightId order, and None paints that one dark.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,9 +104,6 @@ pub struct Scene {
     keys: Vec<u8>,
 }
 
-/// Where the lights on the board's strips start, and how far apart they are, in millimetres.
-const STRIP: (f32, f32) = (57.0, 293.0 / 20.0);
-
 /// A number from 0 to 1 that looks random and is always the same for the same key.
 fn chance(i: usize) -> f32 {
     ((i as f64 * 12.9898).sin() * 43758.5453).rem_euclid(1.0) as f32
@@ -66,7 +113,7 @@ fn chance(i: usize) -> f32 {
 fn each_key(effect: &Effect, plain: Colour) -> Vec<(Colour, f32)> {
     let one = |(i, k): (usize, &Key)| match effect {
         Effect::Painted(p) => p.get(i).map_or((plain, 0.0), |c| (c, 1.0)),
-        Effect::Wave(..) => (hsl(k.x / KEYBOARD.2 * 300.0, 0.95, 0.58), 1.0),
+        Effect::Wave(..) => (hsl(k.x / KEYBOARD * 300.0, 0.95, 0.58), 1.0),
         Effect::Wheel(..) => (hsl((k.y - 78.0).atan2((k.x - 220.0) / 2.0).to_degrees() + 200.0, 0.95, 0.58), 1.0),
         Effect::Starlight(cs, _) => {
             let colour = match cs[..] {
@@ -107,42 +154,83 @@ fn decode(png: &[u8]) -> (usize, usize, usize, Vec<u8>) {
     (info.width as usize, info.height as usize, channels, buf)
 }
 
-/// Resize by averaging the area each new pixel covers, one direction at a time.
-pub fn shrink(src: &[u8], w: usize, h: usize, ch: usize, nw: usize, nh: usize) -> Vec<u8> {
-    fn spans(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
-        let step = from as f32 / to as f32;
-        (0..to)
-            .map(|i| {
-                let (a, b) = (i as f32 * step, ((i + 1) as f32 * step).min(from as f32));
-                let first = a as usize;
-                let last = (b.ceil() as usize).min(from);
-                let part = |p: usize| ((p + 1) as f32).min(b) - (p as f32).max(a);
-                (first, (first..last).map(|p| part(p) / (b - a)).collect())
-            })
-            .collect()
-    }
-    let across = spans(w, nw);
-    let mut mid = vec![0f32; nw * h * ch];
-    for y in 0..h {
-        let row = &src[y * w * ch..(y + 1) * w * ch];
-        for (x, (first, weights)) in across.iter().enumerate() {
-            for c in 0..ch {
-                let sum: f32 = weights.iter().enumerate().map(|(i, k)| row[(first + i) * ch + c] as f32 * k).sum();
-                mid[(y * nw + x) * ch + c] = sum;
+/// For each new pixel along one direction, the first old one it covers and how much it takes of each from there.
+type Span = (usize, Vec<f32>);
+
+fn spans(from: usize, to: usize) -> Vec<Span> {
+    let step = from as f32 / to as f32;
+    (0..to)
+        .map(|i| {
+            let (a, b) = (i as f32 * step, ((i + 1) as f32 * step).min(from as f32));
+            let first = a as usize;
+            let last = (b.ceil() as usize).min(from);
+            let part = |p: usize| ((p + 1) as f32).min(b) - (p as f32).max(a);
+            (first, (first..last).map(|p| part(p) / (b - a)).collect())
+        })
+        .collect()
+}
+
+/// One row, made narrower or wider. The number of channels is fixed when it's compiled, which more than halves its time.
+fn across<const CH: usize>(row: &[u8], columns: &[Span], out: &mut [f32]) {
+    let (row, out) = (row.as_chunks::<CH>().0, out.as_chunks_mut::<CH>().0);
+    for ((first, weights), px) in columns.iter().zip(out) {
+        let mut sum = [0f32; CH];
+        for (k, p) in weights.iter().zip(&row[*first..]) {
+            for c in 0..CH {
+                sum[c] += p[c] as f32 * k;
             }
         }
+        *px = sum;
     }
-    let line = nw * ch;
-    let mut out = Vec::with_capacity(line * nh);
+}
+
+/// These rows of the new picture. It keeps one old row at a time, so it needs no copy of the whole picture, and it doesn't do
+/// a row again that's the same as the last. Most of a light's picture is black, and black rows cost next to nothing.
+fn band(src: &[u8], w: usize, ch: usize, columns: &[Span], rows: &[Span], out: &mut [u8]) {
+    let across = match ch {
+        1 => across::<1>,
+        2 => across::<2>,
+        3 => across::<3>,
+        _ => across::<4>,
+    };
+    let row = |y: usize| &src[y * w * ch..(y + 1) * w * ch];
+    let line = columns.len() * ch;
+    let (mut kept, mut lit, mut mid) = (None, false, vec![0f32; line]);
     let mut sum = vec![0f32; line];
-    for (first, weights) in spans(h, nh) {
+    for ((first, weights), out) in rows.iter().zip(out.chunks_exact_mut(line)) {
         sum.fill(0.0);
-        for (i, k) in weights.iter().enumerate() {
-            let row = &mid[(first + i) * line..(first + i + 1) * line];
-            sum.iter_mut().zip(row).for_each(|(s, v)| *s += v * k);
+        for (y, k) in (*first..).zip(weights) {
+            if kept.is_none_or(|kept| kept != y && row(kept) != row(y)) {
+                lit = row(y).iter().any(|v| *v != 0);
+                if lit {
+                    across(row(y), columns, &mut mid);
+                }
+            }
+            kept = Some(y);
+            if lit {
+                sum.iter_mut().zip(&mid).for_each(|(s, v)| *s += v * k);
+            }
         }
-        out.extend(sum.iter().map(|v| (v + 0.5) as u8));
+        out.iter_mut().zip(&sum).for_each(|(o, v)| *o = (v + 0.5) as u8);
     }
+}
+
+/// Resize by averaging the area each new pixel covers, one direction at a time.
+pub fn shrink(src: &[u8], w: usize, h: usize, ch: usize, nw: usize, nh: usize) -> Vec<u8> {
+    let (columns, rows) = (spans(w, nw), spans(h, nh));
+    let mut out = vec![0; nw * ch * nh];
+    // The desk in colour takes far longer than the rest, so it's shared out. A small picture isn't worth a thread.
+    if w * h * ch < 6_000_000 {
+        band(src, w, ch, &columns, &rows, &mut out);
+        return out;
+    }
+    let each = nh.div_ceil(4);
+    std::thread::scope(|s| {
+        for (rows, out) in rows.chunks(each).zip(out.chunks_mut(each * nw * ch)) {
+            let columns = &columns;
+            s.spawn(move || band(src, w, ch, columns, rows, out));
+        }
+    });
     out
 }
 
@@ -167,41 +255,34 @@ impl Scene {
     pub fn new(view: &'static View, width: usize) -> Scene {
         let w = width.clamp(320, 8000);
         let mut s = Scene { view, w, h: 0, desk: Vec::new(), gone: [false; 4], lights: Vec::new(), keys: Vec::new() };
-        s.load_desk();
-        let light = |id, png: &[u8]| (id, crop(&load(png, w).1, w));
-        if *view == KEYS {
-            s.lights = vec![
-                light(LightId::Mousemat, include_bytes!("../ui/keys-light-mat.png")),
-                light(LightId::Keyboard, include_bytes!("../ui/keys-light-kb.png")),
-            ];
-            return s;
-        }
-        s.lights = vec![
-            light(LightId::Mousemat, include_bytes!("../ui/light-mat.png")),
-            light(LightId::Keyboard, include_bytes!("../ui/light-kb.png")),
-            light(LightId::Board, include_bytes!("../ui/light-board.png")),
-        ];
+        crate::steps::at("scene-new");
+        // All at once, because the window's first picture waits for them. One after another they took half of a first opening.
+        std::thread::scope(|t| {
+            let loading: Vec<_> = view.lights.iter().map(|&(id, png)| t.spawn(move || (id, crop(&load(png, w).1, w)))).collect();
+            s.load_desk();
+            s.lights = loading.into_iter().map(|l| l.join().expect("the drawing is part of the program")).collect();
+        });
         s
     }
 
     fn load_desk(&mut self) {
-        let png: &[u8] = if *self.view == KEYS { include_bytes!("../ui/keys.png") } else { include_bytes!("../ui/desk.png") };
-        (self.h, self.desk) = load(png, self.w);
+        (self.h, self.desk) = load(self.view.desk, self.w);
     }
 
     pub fn is(&self, view: &View, width: usize) -> bool {
-        self.view == view && self.w == width.clamp(320, 8000)
+        std::ptr::eq(self.view, view) && self.w == width.clamp(320, 8000)
     }
 
     /// Which key each pixel of the keyboard's light belongs to: the nearest one.
     fn find_keys(&mut self) {
         let (_, layer) = self.lights.iter().find(|(id, _)| *id == LightId::Keyboard).expect("every view has it");
+        let (left, top, size) = self.view.keyboard;
         let scale = self.view.wide / self.w as f32;
         let away = |v: f32, from: f32, long: f32| (from - v).max(v - from - long).max(0.0);
         let mut last = 0;
         let mut nearest = |i: usize| {
-            let x = (layer.x + i % layer.w) as f32 * scale + self.view.left - KEYBOARD.0;
-            let y = (layer.y + i / layer.w) as f32 * scale + self.view.top - KEYBOARD.1;
+            let x = ((layer.x + i % layer.w) as f32 * scale + self.view.left - left) / size;
+            let y = ((layer.y + i / layer.w) as f32 * scale + self.view.top - top) / size;
             let far = |k: &Key| away(x, k.x, k.w).powi(2) + away(y, k.y, k.h).powi(2);
             // Most pixels are on the same key as the one before.
             if far(&keys()[last as usize]) == 0.0 {
@@ -221,7 +302,7 @@ impl Scene {
     }
 
     fn fade(&mut self, gone: [bool; 4]) {
-        if gone == self.gone || *self.view == KEYS {
+        if gone == self.gone || !self.view.fades {
             return;
         }
         // With no overlays the current pixels are already the clean desk.
@@ -245,6 +326,7 @@ impl Scene {
     /// `w` by `h` pixels of it, with the middle of the desk in the middle. The picture's edges run on past
     /// its end.
     pub fn paint(&mut self, showing: &Showing, w: usize, h: usize) -> Image {
+        crate::steps::at("scene-paint");
         self.fade(showing.gone);
         if self.keys.is_empty() && showing.lights[0].as_ref().is_some_and(|l| by_key(&l.effect)) {
             self.find_keys();
@@ -267,7 +349,9 @@ impl Scene {
         }
         for (id, layer) in &self.lights {
             let slot = LightId::ALL.iter().position(|i| i == id).expect("every light is in the list");
-            let Some(light) = showing.lights[slot].as_ref().filter(|l| l.effect != Effect::Off && !showing.gone[slot]) else {
+            // The fourth of `gone` is the mouse, which has no light. Memory can't be unplugged.
+            let gone = *id != LightId::Ram && showing.gone[slot];
+            let Some(light) = showing.lights[slot].as_ref().filter(|l| l.effect != Effect::Off && !gone) else {
                 continue;
             };
             let strength = light.brightness.unwrap_or(100) as u32 * 256 / 100;
@@ -284,7 +368,7 @@ impl Scene {
                 }
                 let plain = if strips {
                     let mm = (layer.y + row) as f32 / k + self.view.top;
-                    hsl(((mm - STRIP.0) / STRIP.1).floor().clamp(0.0, 19.0) * 18.0, 0.95, 0.58)
+                    hsl(((mm - self.view.strip.0) / self.view.strip.1).floor().clamp(0.0, 19.0) * 18.0, 0.95, 0.58)
                 } else {
                     plain
                 };
@@ -307,6 +391,7 @@ impl Scene {
                 }
             }
         }
+        crate::steps::at("scene-painted");
         Image::from_rgb8(buf)
     }
 }
@@ -314,6 +399,16 @@ impl Scene {
 /// Effects where the keys aren't all alike.
 fn by_key(effect: &Effect) -> bool {
     matches!(effect, Effect::Wave(..) | Effect::Wheel(..) | Effect::Starlight(..) | Effect::Painted(_) | Effect::Reactive { .. })
+}
+
+/// What's on one of the flat desk's two screens, this many pixels across: Windows' own wallpaper, or a still picture of Rocker.
+/// It's never what's really on them.
+#[cfg(feature = "jobs")]
+pub fn glass(edge: bool, width: usize) -> Image {
+    let w = width.clamp(1, 4000);
+    let png: &[u8] = if edge { include_bytes!("../ui/private-flat-edge.png") } else { include_bytes!("../ui/private-flat-main.png") };
+    let (h, px) = load(png, w);
+    Image::from_rgb8(SharedPixelBuffer::clone_from_slice(&px, w as u32, h as u32))
 }
 
 /// The mouse on its own, close up, this many pixels across.
@@ -367,6 +462,41 @@ mod tests {
         assert_eq!(shrink(&[0, 100, 200, 100], 4, 1, 1, 2, 1), [50, 150]);
     }
 
+    /// The way it was before it was made quicker. Every pixel has to be the same.
+    fn plainly(src: &[u8], w: usize, h: usize, ch: usize, nw: usize, nh: usize) -> Vec<u8> {
+        let mut mid = vec![0f32; nw * h * ch];
+        for y in 0..h {
+            for (x, (first, weights)) in spans(w, nw).iter().enumerate() {
+                for c in 0..ch {
+                    mid[(y * nw + x) * ch + c] = weights.iter().enumerate().map(|(i, k)| src[(y * w + first + i) * ch + c] as f32 * k).sum();
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (first, weights) in spans(h, nh) {
+            let of = |x: usize| weights.iter().enumerate().fold(0.0, |s, (i, k)| s + mid[(first + i) * nw * ch + x] * k);
+            out.extend((0..nw * ch).map(|x| (of(x) + 0.5) as u8));
+        }
+        out
+    }
+
+    #[test]
+    fn a_quicker_resize_gives_the_same_pixels() {
+        let (w, h, ch, desk) = decode(include_bytes!("../ui/desk.png"));
+        assert!(w * h * ch >= 6_000_000, "the one that's shared out");
+        let (lw, lh, lch, light) = decode(include_bytes!("../ui/light-kb.png"));
+        for nw in [641, 1370, 2700] {
+            let nh = (h * nw + w / 2) / w;
+            assert!(shrink(&desk, w, h, ch, nw, nh) == plainly(&desk, w, h, ch, nw, nh), "the desk at {nw}");
+            assert!(shrink(&light, lw, lh, lch, nw, nh) == plainly(&light, lw, lh, lch, nw, nh), "a light at {nw}");
+        }
+        // An icon has four channels, and rows that repeat, some of them black.
+        let icon: Vec<u8> = (0..48 * 48 * 4).map(|i| if i / 192 % 7 < 3 { 0 } else { (i % 192 * 5 + i / 384) as u8 }).collect();
+        for to in [16, 31, 48, 70] {
+            assert!(shrink(&icon, 48, 48, 4, to, to) == plainly(&icon, 48, 48, 4, to, to), "an icon at {to}");
+        }
+    }
+
     #[test]
     fn light_and_fading_only_change_the_device_they_belong_to() {
         let mut s = Scene::new(&DESK, 640);
@@ -389,6 +519,29 @@ mod tests {
         assert_eq!(draw(&Showing::default()), dark, "plugged back in");
     }
 
+    #[cfg(feature = "jobs")]
+    #[test]
+    fn the_flat_desk_has_the_same_keys_and_the_memory() {
+        let mut s = Scene::new(&FLAT, 1492); // one pixel to a step of the drawing
+        s.find_keys();
+        let layer = &s.lights.iter().find(|(id, _)| *id == LightId::Keyboard).unwrap().1;
+        for (i, k) in keys().iter().enumerate() {
+            let (left, top, size) = FLAT.keyboard;
+            let x = left + (k.x + k.w / 2.0) * size - layer.x as f32;
+            let y = top + (k.y + k.h / 2.0) * size - layer.y as f32;
+            let at = y as usize * layer.w + x as usize;
+            assert!(layer.px[at] == 0 || s.keys[at] as usize == i, "{}", k.name);
+        }
+        let mut draw = |showing: &Showing| s.paint(showing, 1492, 720).to_rgb8().unwrap().as_bytes().to_vec();
+        let dark = draw(&Showing::default());
+        let red = Light { effect: Effect::Solid(Colour(255, 0, 0)), brightness: Some(100) };
+        // A mouse that's unplugged is nothing to the memory.
+        let lit = draw(&Showing { lights: [None, None, None, Some(red)], gone: [false, false, false, true] });
+        let across = |i: usize| i / 3 % 1492;
+        let changed: Vec<usize> = (0..dark.len()).filter(|i| dark[*i] != lit[*i]).map(across).collect();
+        assert!(changed.len() > 5000 && changed.iter().all(|x| (1000..1296).contains(x)));
+    }
+
     #[test]
     fn finds_the_key_under_a_pixel() {
         let mut s = Scene::new(&DESK, 1322); // one pixel to a millimetre
@@ -396,7 +549,7 @@ mod tests {
         let layer = &s.lights.iter().find(|(id, _)| *id == LightId::Keyboard).unwrap().1;
         for label in ["Esc", "G", "Space", "Num Enter"] {
             let k = keys().iter().find(|k| k.name == label).unwrap();
-            let (left, top) = (KEYBOARD.0 + k.x - layer.x as f32, KEYBOARD.1 - DESK.top + k.y - layer.y as f32);
+            let (left, top) = (DESK.keyboard.0 + k.x - layer.x as f32, DESK.keyboard.1 - DESK.top + k.y - layer.y as f32);
             // The caps are dark, and a dark pixel needs no key, so only the lit ones count.
             let inside = (top as usize + 1..(top + k.h) as usize).flat_map(|y| (left as usize + 1..(left + k.w) as usize).map(move |x| (x, y)));
             let lit: Vec<usize> = inside.map(|(x, y)| y * layer.w + x).filter(|&i| layer.px[i] != 0).collect();

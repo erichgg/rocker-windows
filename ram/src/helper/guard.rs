@@ -117,9 +117,17 @@ fn may_read(at: Place, register: u16) -> bool {
     at != Place::Start && matches!(register, DIRECT..=DIRECTION | COLOURS..=0x8117)
 }
 
+/// What a command is for. Only a colour he asked for may write to a light chip or give it an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum For {
+    Look,
+    Colour,
+}
+
 /// Every rule is checked here, on every use. It lives for one command, and so does the driver's handle inside it.
 pub struct Guard<W: Wires> {
     wires: W,
+    what_for: For,
     counted: Vec<Place>,
     named: Vec<Place>,
 }
@@ -127,7 +135,7 @@ pub struct Guard<W: Wires> {
 impl<W: Wires> Guard<W> {
     /// The caller holds the lock that every hardware tool shares, for as long as this lives.
     /// `named` is which chips already gave their name to this same run of the program.
-    pub fn new(mut wires: W, named: &[Place]) -> Result<Guard<W>> {
+    pub fn new(mut wires: W, named: &[Place], what_for: For) -> Result<Guard<W>> {
         let controller = wires.controller()?;
         if controller != CONTROLLER {
             return Err(format!("this PC's memory wires are {controller:08X}, not the ones this was written for, so nothing was touched"));
@@ -135,7 +143,7 @@ impl<W: Wires> Guard<W> {
         if !wires.identity_is_protected()? {
             return Err("SPD Write Disable is off, so the memory's identity chips aren't protected. Nothing was touched. It's switched on in the BIOS".into());
         }
-        Ok(Guard { wires, counted: Vec::new(), named: named.to_vec() })
+        Ok(Guard { wires, what_for, counted: Vec::new(), named: named.to_vec() })
     }
 
     pub fn named(&self) -> &[Place] {
@@ -206,6 +214,9 @@ impl<W: Wires> Guard<W> {
     }
 
     pub fn write(&mut self, at: Place, register: u16, bytes: &[u8]) -> Result<()> {
+        if self.what_for == For::Look {
+            return Err("a look may not write anything".into());
+        }
         self.proven(at)?;
         let what = match *bytes {
             _ if !may_write(at, register, bytes) => return Err(format!("{bytes:02X?} may not go to {register:#06X} at {:#04X}", at.address())),
@@ -235,6 +246,10 @@ impl<W: Wires> Guard<W> {
 
     /// The address write may take effect before the chip can answer again. The 200 ms is
     /// our limit. Repeat only the receive-byte probe, only on no response, never on a bus error.
+    ///
+    /// Decision: the 200 ms is how long it keeps asking, not how old an answer may be. A wait can run over, so the last probe can
+    /// come later than that, and its answer still counts. It has to pass the count and the name like any other before anything is
+    /// written to it. Refusing it would leave a good move half done, with the second stick still at the shared address.
     fn wait_for_move(&mut self, to: Place) -> Result<()> {
         let until = self.wires.now() + Duration::from_millis(200);
         loop {
@@ -252,6 +267,9 @@ impl<W: Wires> Guard<W> {
 
     /// Return true if the old colours can no longer be trusted. Only one interrupted state is ours:
     /// the first stick at its own address and the second still at the shared address.
+    ///
+    /// Decision: a look stops here when they aren't both at their own addresses. Moving them is a write, and only a colour he asked
+    /// for may do that.
     pub fn prove_sticks(&mut self) -> Result<bool> {
         let first = self.anyone_at(Place::First)?;
         let second = self.anyone_at(Place::Second)?;
@@ -267,6 +285,9 @@ impl<W: Wires> Guard<W> {
         // A different arrangement invalidates every name from an earlier command.
         self.named.clear();
         self.counted.clear();
+        if self.what_for == For::Look {
+            return Err("the memory lights can't be read until they've been given a colour".into());
+        }
         for to in Place::STICKS {
             if first && to == Place::First {
                 self.identify(to)?;

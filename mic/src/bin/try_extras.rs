@@ -209,12 +209,18 @@ fn until(most: Duration, mut what: impl FnMut() -> bool) -> Option<Duration> {
     Some(from.elapsed())
 }
 
-/// How many different colours the window has really drawn.
+/// How many different colours the window has really drawn. None when it isn't mostly the panel's own colour: a window that
+/// hasn't drawn on a hidden desktop holds a piece of the real screen, and that has colours too.
 fn colours(w: HWND) -> usize {
-    pixels(w).2.chunks(3).collect::<std::collections::HashSet<_>>().len()
+    let (_, _, px) = pixels(w);
+    let mut all = std::collections::HashMap::new();
+    px.chunks(3).for_each(|p| *all.entry(p).or_insert(0) += 1);
+    let p = rocker_theme::now().colours.panel;
+    let ours = all.iter().max_by_key(|a| a.1).is_some_and(|(most, _)| most.iter().zip([p.0, p.1, p.2]).all(|(a, b)| a.abs_diff(b) < 4));
+    if ours { all.len() } else { 0 }
 }
 
-/// What the window really shows.
+/// What the window really shows. Only ever counted, and never saved, because of what it can hold.
 fn pixels(w: HWND) -> (usize, usize, Vec<u8>) {
     unsafe {
         let mut r = RECT::default();
@@ -297,16 +303,19 @@ fn walk(said: &Path, only_first: bool) -> u8 {
         check("a press asks for the other one", got == Ok(muted), format!("{got:?} after {:.1} ms", from.elapsed().as_secs_f64() * 1000.0));
         check("no sign before it's read back", i > 0 || find(SIGN).is_none(), String::new());
         extras.changed(&made(muted, &[("Discord", State::Listening)]));
-        // Well inside the time it stays, and how long it was there without being drawn.
+        // Decision (29 December 2026): the window is left alone for a moment before it's read. Reading its pixels while Windows
+        // is still putting it up leaves it blank for good, so this test used to make the empty sign it was looking for.
+        let there = until(Duration::from_millis(1200), || find(SIGN).is_some());
+        times.push(from.elapsed().as_millis());
+        std::thread::sleep(Duration::from_millis(150));
         let (mut seen, start) = (vec![], Instant::now());
-        let up = until(Duration::from_millis(1200), || {
+        let up = there.and_then(|_| until(Duration::from_millis(800), || {
             let drawn = find(SIGN).map(colours);
             if seen_last.replace(drawn) != drawn {
                 seen.push((start.elapsed().as_millis(), drawn));
             }
             drawn.is_some_and(|c| c > 10)
-        });
-        times.push(from.elapsed().as_millis());
+        }));
         check("the sign is up and drawn", up.is_some(), format!("{seen:?}"));
         if let Some(w) = find(SIGN) {
             let (mut r, mut its) = (RECT::default(), GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() });
@@ -329,10 +338,6 @@ fn walk(said: &Path, only_first: bool) -> u8 {
         std::thread::sleep(Duration::from_millis(300));
     }
     if let Some(w) = find(SIGN) {
-        if let Some(folder) = std::env::var_os("TRY_EXTRAS_PICTURE") {
-            let (wide, tall, px) = pixels(w);
-            save(Path::new(&folder), "real", [wide, tall], px);
-        }
         let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32);
         for (name, one) in [("never takes the keyboard", WS_EX_NOACTIVATE), ("lets clicks through", WS_EX_TRANSPARENT), ("stays on top", WS_EX_TOPMOST)] {
             check(name, style.contains(one), String::new());

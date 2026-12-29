@@ -13,7 +13,7 @@ use crate::memory::{self, Memory, Plan, StoredProfile};
 use crate::mouse::{Mode, Mouse};
 use crate::onboard::{self, Change, Choices};
 use crate::razer::Razer;
-use crate::session::{Lock, Parts, Session, is_offered};
+use crate::session::{Lock, Parts, Session, is_offered, memory_waits};
 use crate::settings::{self, Settings};
 
 /// What a light is doing now.
@@ -76,6 +76,7 @@ impl Engine {
             panic_log.line(&format!("CRASH {info}"));
             show(info);
         }));
+        if crate::PRIVATE_BUILD || crate::fake::on() { let _ = settings::pending(&home); }
         Engine { home, log }
     }
 
@@ -158,6 +159,10 @@ impl Engine {
         let hids = hid::enumerate();
         let settings = self.settings().unwrap_or_default();
         let state = |id: LightId| {
+            if id == LightId::Ram {
+                // What was sent last. Asking the sticks is for when he opens the page.
+                return Ok(LightState { id, firmware: "AUDA0-E6K5-0101".into(), light: settings.last.get(id).cloned(), note: None });
+            }
             let s = Session::open(id, &hids)?;
             let (light, note) = s.read(settings.last.get(id), &settings.setup(id))?;
             Ok(LightState { id, firmware: s.firmware, light, note })
@@ -193,11 +198,14 @@ impl Engine {
     /// Set every light the look names, once, and check it. Lights it doesn't name are left alone.
     /// A window uses `live` instead, which holds the devices open.
     pub fn set_lights(&self, look: &Look) -> Vec<(LightId, Outcome)> {
-        let wanted = LightId::ALL.into_iter().filter(|&id| is_offered(id)).filter_map(|id| Some((id, look.get(id)?)));
+        let wanted = LightId::ALL.into_iter().filter_map(|id| Some((id, look.get(id)?))).filter(|&(id, _)| {
+            is_offered(id) || ((crate::PRIVATE_BUILD || crate::fake::on()) && (self.settings().is_ok_and(|s| s.last.ram.is_some())
+                || LightId::ALL.into_iter().all(|i| i == id || look.get(i).is_none())))
+        });
         let (hids, mut set) = (hid::enumerate(), Vec::new());
         let done = wanted
             .map(|(id, light)| {
-                let outcome = self.set_light(id, light, Parts { effect: true, brightness: light.brightness.is_some() }, &hids, &mut set);
+                let outcome = self.set_light(id, light, Parts { effect: true, brightness: light.brightness.is_some() }, &hids, &mut set, false);
                 (id, self.note(id.name(), outcome.unwrap_or_else(|e| Outcome::Failed(e.to_string()))))
             })
             .collect();
@@ -224,6 +232,11 @@ impl Engine {
     /// long as it's told to, or until something newer is wanted. A mouse running from its own memory is left alone, because it already
     /// has what it needs. Returns false when something never came back.
     pub fn put_back(&self, which: &[LightId], patience: Duration, overtaken: &dyn Fn() -> bool) -> bool {
+        self.restore(which, patience, overtaken, false)
+    }
+
+    pub fn restore(&self, which: &[LightId], patience: Duration, overtaken: &dyn Fn() -> bool, after_unlock: bool) -> bool {
+        let ready = !which.contains(&LightId::Ram) || settings::flush(&self.home).is_ok();
         let settings = match self.settings() {
             Ok(s) => s,
             Err(e) => {
@@ -233,9 +246,12 @@ impl Engine {
         };
         let start = Instant::now();
         let light = |id| settings.showing(id);
-        let mut lights: Vec<_> = which.iter().filter(|&&id| is_offered(id)).filter_map(|&id| Some((id, light(id)?))).collect();
+        let mut lights: Vec<_> = which.iter().filter(|&&id| is_offered(id) && (id != LightId::Ram || ready && (!after_unlock || settings.ram_waits))).filter_map(|&id| Some((id, light(id)?))).collect();
         let mut mouse = settings.mouse.as_ref().filter(|_| which.len() == LightId::ALL.len());
         let mut ram_failed = false;
+        let mut waits = settings.ram_waits;
+        let mut expected = settings.last.ram.clone();
+        let mut sent = false;
         loop {
             let last_try = start.elapsed() >= patience;
             // Quiet until it works or it's given up, so a slow start doesn't fill the log.
@@ -253,24 +269,29 @@ impl Engine {
                     return false;
                 }
                 let parts = Parts { effect: true, brightness: light.brightness.is_some() };
-                let result = self.set_light(*id, light, parts, &hids, &mut set);
+                let result = (|| {
+                    if *id != LightId::Ram { return self.set_light(*id, light, parts, &hids, &mut set, false); }
+                    let _lock = Lock::take("ram-delivery")?;
+                    let now = self.settings()?;
+                    if now.ram_waits != waits || now.last.ram != expected { return Ok(Outcome::Skipped(light.to_string())); }
+                    // An automatic send needs the claim saved, even when the file is held.
+                    if waits { settings::memory(&self.home, light, false)?; }
+                    let result = self.set_light(*id, light, parts, &hids, &mut set, true);
+                    waits = true;
+                    expected = self.settings()?.last.ram;
+                    result
+                })();
+                sent |= matches!(result, Ok(Outcome::Done(_)));
                 // A slow helper can start later. Once it reports a failure, loses the reply, or
                 // reads back a different colour, sending again could repeat a hardware write.
+                let result = match result {
+                    Err(e) if *id == LightId::Ram && !e.never_went() => Ok(Outcome::Failed(e.to_string())),
+                    other => other,
+                };
                 match (*id, result) {
-                    (LightId::Ram, Err(Error::RamBusy(why))) if last_try => {
-                        // No transfer was attempted. The tray can pick this up on its next minute.
-                        if let Err(e) = self.ram_waits(*id, true) {
-                            self.log.line(&format!("FAILED remembering the waiting memory colour: {e}"));
-                        }
-                        !settled(id.name(), Err(Error::RamBusy(why)))
-                    }
-                    (LightId::Ram, Err(Error::Refused(why)) | Ok(Outcome::Failed(why))) => {
+                    (LightId::Ram, Ok(Outcome::Failed(why))) => {
                         ram_failed = true;
                         self.note(id.name(), Outcome::Failed(why));
-                        // A colour deferred by a game mustn't be retried every minute either.
-                        if settings.ram_waits && let Err(e) = self.ram_waits(*id, false) {
-                            self.log.line(&format!("FAILED clearing the waiting memory colour: {e}"));
-                        }
                         false
                     }
                     (_, result) => !settled(id.name(), result),
@@ -286,7 +307,8 @@ impl Engine {
             if done || last_try {
                 let took = start.elapsed().as_millis();
                 let success = done && !ram_failed;
-                self.log.line(&format!("{} put back, {took} ms", if success { "ok" } else { "FAILED" }));
+                let status = if !success { "FAILED" } else if sent || which.len() > 1 { "ok" } else { "skipped" };
+                self.log.line(&format!("{status} put back, {took} ms"));
                 return success;
             }
             for _ in 0..20 {
@@ -298,46 +320,55 @@ impl Engine {
         }
     }
 
-    fn set_light(&self, id: LightId, light: &Light, parts: Parts, hids: &[HidInfo], set: &mut Vec<(LightId, Light)>) -> Result<Outcome> {
+    fn set_light(&self, id: LightId, light: &Light, parts: Parts, hids: &[HidInfo], set: &mut Vec<(LightId, Light)>, automatic: bool) -> Result<Outcome> {
         let name = light.effect.name();
         if !id.effects().contains(&name) {
             return Ok(Outcome::Skipped(format!("can't do {name} by itself, so it was left as it was")));
         }
-        let settings = self.settings()?;
+        let ram = id == LightId::Ram;
+        let (delivery, settings) = if ram {
+            let (d, s) = settings::Delivery::start(&self.home, light, automatic)?;
+            (Some(d), s)
+        } else { (None, self.settings()?) };
         let setup = settings.setup(id);
         let mut light = light.clone();
         if id.start_brightness().is_some() {
             light.brightness = light.brightness.or(settings.last.get(id).and_then(|l| l.brightness)).or(id.start_brightness());
         }
-        let mut session = Session::open(id, hids)?;
-        match session.send(&light, parts, &setup).and_then(|_| session.mismatch(&light, &setup)) {
-            Ok(None) => self.ram_waits(id, false)?,
+        let result = (|| {
+            let mut session = Session::open(id, hids)?;
+            session.send(&light, parts, &setup)?;
+            session.mismatch(&light, &setup)
+        })();
+        if let Some(d) = delivery {
+            let went = if matches!(result, Ok(Some(_))) { settings::Went::Wrong } else { settings::Went::of(&result) };
+            d.finish(&self.home, &light, went)?;
+        }
+        match result {
+            Ok(None) => {}
             Ok(Some(why)) => return Ok(Outcome::Failed(why)),
-            // Kept as what he wants, and the tray sends it once the game has closed.
-            Err(Error::Waiting(why)) => {
-                self.ram_waits(id, true)?;
-                set.push((id, light));
-                return Ok(Outcome::Skipped(why));
-            }
+            Err(Error::Waiting(why) | Error::NotFound(why)) if ram => return Ok(Outcome::Skipped(why)),
             Err(e) => return Err(e),
         }
         let checked = if id == LightId::Board { "sent (the board never confirms)" } else { "read back the same" };
         let done = format!("{light}, {checked}");
-        set.push((id, light));
+        if !ram { set.push((id, light)); }
         Ok(Outcome::Done(done))
     }
 
-    /// A game or a busy controller can leave a colour waiting. Written only when that changes.
-    pub fn ram_waits(&self, id: LightId, waits: bool) -> Result<()> {
-        if id == LightId::Ram && self.settings()?.ram_waits != waits {
-            self.edit_settings(|s| s.ram_waits = waits)?;
+    pub fn settled<T>(&self, id: LightId, light: &Light, result: &Result<T>) -> Result<()> {
+        if id == LightId::Ram {
+            return settings::memory(&self.home, light, result.as_ref().is_err_and(Error::never_went));
         }
+        if result.is_ok() { self.remember(id, light)?; }
         Ok(())
     }
 
-    /// Once a minute, from the tray. It reads his settings and nothing else, unless a colour is waiting.
+    /// The first check avoids waking the helper. The second owns the decision.
     pub fn send_waiting(&self) {
-        if self.settings().is_ok_and(|s| s.ram_waits) && (crate::fake::on() || desk_ram::games::running().is_none()) {
+        if settings::flush(&self.home).is_ok() && self.settings().is_ok_and(|s| s.ram_waits) && is_offered(LightId::Ram) && memory_waits().is_none()
+            && let Ok(_lock) = Lock::take("ram-delivery") && self.settings().is_ok_and(|s| s.ram_waits && s.last.ram.is_some())
+        {
             self.put_back(&[LightId::Ram], Duration::ZERO, &|| false);
         }
     }
@@ -394,7 +425,7 @@ impl Engine {
             let hids = hid::enumerate();
             for id in lights {
                 let red = Light::solid(crate::look::Colour(255, 0, 0));
-                let done = self.set_light(id, &red, Parts { effect: true, brightness: false }, &hids, &mut Vec::new());
+                let done = self.set_light(id, &red, Parts { effect: true, brightness: false }, &hids, &mut Vec::new(), false);
                 // An unplugged one is no fault, and it's asked again when it's back.
                 self.note(&format!("{} while an app is listening", id.name()), done.unwrap_or_else(|e| Outcome::Failed(e.to_string())));
             }
@@ -410,14 +441,16 @@ impl Engine {
         let (hids, mut set) = (hid::enumerate(), Vec::new());
         let mut one = |id: LightId| {
             let settings = self.settings()?;
-            let session = Session::open(id, &hids)?;
-            let (now, _) = session.read(settings.last.get(id), &settings.setup(id))?;
-            drop(session);
+            let now = if id == LightId::Ram {
+                settings.last.get(id).cloned()
+            } else {
+                Session::open(id, &hids)?.read(settings.last.get(id), &settings.setup(id))?.0
+            };
             let Some(now) = now else {
                 return Ok(Outcome::Skipped("its colour isn't known yet, so there's nothing to dim; set a colour first".into()));
             };
             let light = Light { brightness: Some(brightness), ..now };
-            self.set_light(id, &light, Parts { effect: false, brightness: true }, &hids, &mut set)
+            self.set_light(id, &light, Parts { effect: false, brightness: true }, &hids, &mut set, false)
         };
         let done = ids.iter().filter(|&&id| is_offered(id)).map(|&id| (id, one(id).unwrap_or_else(|e: Error| Outcome::Failed(e.to_string()))));
         let done = done.map(|(id, o)| (id, self.note(id.name(), o))).collect();

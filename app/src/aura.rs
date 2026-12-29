@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::hid::{self, HidInfo, ReportPort};
 use crate::look::{Colour, Effect};
+use crate::session::still_wanted;
 
 /// The order a strip wants its three bytes in. The board can't tell, so he picks what looks right.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,10 +80,12 @@ impl Aura {
     }
 
     pub fn with_port(port: Box<dyn ReportPort>) -> Result<Aura> {
+        still_wanted()?;
         let name = ask(&*port, 0x82, |r| r[1] == 0x02)?;
         let name = &name[2..18];
         let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
         let firmware = String::from_utf8_lossy(&name[..end]).into_owned();
+        still_wanted()?;
         let table = ask(&*port, 0xB0, |r| r[1] == 0x30)?;
         let channels = layout(&*port)?;
         let headers = channels.iter().filter(|c| c.header.is_some()).count() as u8;
@@ -171,6 +174,7 @@ impl Aura {
 fn layout(port: &dyn ReportPort) -> Result<Vec<Channel>> {
     let mut out = Vec::new();
     for effect in 0..16 {
+        still_wanted()?; // not between the question and its answer
         port.write(&[0xEC, 0x31, effect])?;
         let r = ask(port, 0xB1, |r| r[1] == 0x31 && r[2] == effect)?;
         let header = match r[3] & 0xF0 {

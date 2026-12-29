@@ -1,9 +1,28 @@
 use super::*;
 use crate::board::{self, Board, Source, Taken};
 
+mod saves;
+
 struct Quiet;
 impl Host for Quiet {
     fn log(&self, _: &str) {}
+}
+
+#[test]
+fn opening_a_clean_history_does_not_flush_either_list() {
+    let path = std::env::temp_dir().join(format!("rocker-clean-history-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let k = Keeper::start(&path, win::now, Arc::new(Quiet));
+    k.change(|s| s.on = true);
+    k.copied(copy("notes.exe"));
+    k.finish();
+    let before = k.with(|s| Ok(s.flushes)).unwrap();
+    k.index().1.unwrap();
+    k.finish();
+    let after = k.with(|s| Ok(s.flushes)).unwrap();
+    k.stop();
+    fs::remove_dir_all(path).unwrap();
+    assert_eq!(after, before);
 }
 
 // A regular file in place of the folder makes every store open fail before any Windows key calls.
@@ -25,17 +44,33 @@ fn copy(from: &str) -> Copied {
 }
 
 #[test]
+fn a_failed_index_still_requests_expiry() {
+    offline("failed-index", |k| {
+        let (tx, rx) = channel();
+        let old = std::mem::replace(&mut *lock(&k.asks), tx);
+        let failed = k.index().1.is_err();
+        *lock(&k.asks) = old;
+        assert!(failed);
+        assert!(matches!(rx.try_recv(), Ok(Ask::Look)));
+    });
+}
+
+#[test]
 fn both_clear_commands_cancel_reads_queued_jobs_and_disk_retries() {
     offline("clear", |k| {
         k.change(|s| s.on = true);
-        for all in [false, true] {
+        for (all, shown) in [(false, false), (true, false), (false, true), (true, true)] {
             let stamp = k.begin().unwrap();
             let posted = win::uptime() as u32;
             k.copied(copy("notes.exe"));
             k.finish();
             assert_eq!(k.said().waiting, 1);
             // Even a failed disk clear must cancel older work in memory.
-            let result = if all { k.wipe() } else { k.clear_unpinned() };
+            let result = match (shown, all) {
+                (true, _) => k.clear_shown(all, &[]),
+                (_, true) => k.wipe(),
+                _ => k.clear_unpinned(),
+            };
             assert!(result.is_err());
             assert!(k.begin_update(Some(posted)).is_none());
             // A read that returns now, and a message delivered to keep after clear.
@@ -107,6 +142,25 @@ fn queued_copies_cannot_cross_an_off_on_cycle() {
         k.finish();
         assert_eq!(k.said().waiting, 0);
         assert_eq!(*lock(&k.busy.0), 0);
+    });
+}
+
+/// The tray asks on the thread that answers his keys and clicks, and a copy can take seconds to write on a busy disk.
+#[test]
+fn whether_its_on_never_waits_for_a_write() {
+    offline("asked", |k| {
+        for on in [true, false, true] {
+            k.change(|s| s.on = on);
+            // What saving a copy holds for as long as the disk takes.
+            let writing = lock(&k.policy);
+            let (say, hear) = std::sync::mpsc::channel();
+            std::thread::scope(|s| {
+                s.spawn(|| say.send(k.is_on()).unwrap());
+                let heard = hear.recv_timeout(std::time::Duration::from_secs(5));
+                drop(writing);
+                assert_eq!(heard, Ok(on));
+            });
+        }
     });
 }
 

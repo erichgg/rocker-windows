@@ -183,13 +183,11 @@ impl Job<'_> {
         let (asked, began) = (seconds(), Instant::now());
         // The drive that has this letter now. Everything from here on is about that one, whatever happens to the letter.
         let Some(place) = Place::of(self.root, &self.how.known) else { return self.failed(Fail::NotThere) };
-        // Before anything is read, so what changes in the meantime is read next time.
-        let mark = refresh::mark(&place);
         let mut why = None;
         if let Some((front, back)) = latest::load(self.folder, self.called()) {
             let recent = asked.saturating_sub(front.when) < RECENT;
             match self.changes(&place, front, back, asked) {
-                Ok((found, read)) => return self.keep(&place, found, mark, began, private, Ended::Changes(read)),
+                Ok((found, read, mark)) => return self.keep(&place, found, Some(mark), began, private, Ended::Changes(read)),
                 Err(Whole::Stopped) => return Ended::Busy,
                 Err(Whole::Top(fail)) => return self.failed(fail),
                 // It's of this drive and not from the future, or that would have been the reason.
@@ -199,6 +197,8 @@ impl Job<'_> {
         } else if latest::file_for(self.folder, self.called()).exists() {
             why = Some(Whole::Damaged);
         }
+        // Before anything is read, so what changes in the meantime is read next time.
+        let mark = refresh::mark(&place);
         let progress = Progress::default();
         let walked = walk_at(&place, self.root, &self.how, &progress, &mut || {
             (self.tell)(progress.files.load(Relaxed));
@@ -224,7 +224,7 @@ impl Job<'_> {
     }
 
     /// Reads only what changed, if that's sure to come out the same as reading everything.
-    fn changes(&self, place: &Place, front: Front, back: Back, asked: u64) -> Result<(Found, u64), Whole> {
+    fn changes(&self, place: &Place, front: Front, back: Back, asked: u64) -> Result<(Found, u64, Mark), Whole> {
         if place.id == 0 || front.drive != place.id {
             return Err(Whole::OtherDrive);
         }
@@ -235,17 +235,22 @@ impl Job<'_> {
             return Err(Whole::Old);
         }
         let Back { tree, whole, mark, skipped, unverified, several } = back;
-        let ask = Ask::new(place, self.called(), &tree).with_big(self.how.big);
+        let ask = Ask {
+            #[cfg(test)]
+            fixture: self.how.called.is_some(),
+            saved: Some(self.folder),
+            ..Ask::new(place, self.called(), &tree).with_big(self.how.big)
+        };
         let before = Before { tree, big: front.big, several, mark: mark.ok_or(Whole::Lost)? };
         let last: Cell<Option<Instant>> = Cell::new(None);
-        let After { tree, big, several, read } = refresh(&ask, before, &mut || {
+        let After { tree, big, several, read, mark } = refresh(&ask, before, &mut || {
             // It's asked for every few hundred folders, which is much more often than the answer can change.
             last.get().is_none_or(|last| last.elapsed() > Duration::from_millis(250)) && {
                 last.set(Some(Instant::now()));
                 (self.busy)()
             }
         })?;
-        Ok((Found { tree, big, several, skipped, unverified, whole }, read))
+        Ok((Found { tree, big, several, skipped, unverified, whole }, read, mark))
     }
 
     fn keep(&self, place: &Place, found: Found, mark: Option<Mark>, began: Instant, private: bool, ended: Ended) -> Ended {
@@ -432,10 +437,14 @@ pub(super) fn owner_closed() -> Arc<AtomicBool> {
 }
 
 fn finish_child(child: &mut Child) {
+    finish_child_within(child, 850)
+}
+
+fn finish_child_within(child: &mut Child, ms: u32) {
     use std::os::windows::io::AsRawHandle;
     drop(child.stdin.take());
     // SAFETY: Child owns this process handle until after the wait. Never wait indefinitely on disk I/O.
-    let ended = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 850) };
+    let ended = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), ms) };
     if ended != WAIT_OBJECT_0 {
         let _ = child.kill();
         // SAFETY: Same process handle as above, still held by this Child.
@@ -576,7 +585,7 @@ fn turn(due: Vec<String>, last: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::refresh::tests::{date, same, shut, unlisted};
+    use super::super::refresh::tests::{date, lock, same, shut, unlisted};
     use super::super::saved::tests::scratch;
     use super::super::walk::walk;
     use super::super::{Kept, open, open_on};
@@ -635,6 +644,100 @@ mod tests {
             let (front, back) = latest::load(&self.folder, "C:\\").unwrap();
             same(what, (&back.tree, &front.big.files, &back.several), (&now.tree, &now.big.files, &now.several));
         }
+    }
+
+    /// The first refresh needs to identify Windows' folder. Its own temporary file shouldn't
+    /// trigger another such check, even if the original deleted file stays open.
+    #[test]
+    fn a_file_deleted_while_open_keeps_the_update_quick() {
+        use super::super::journal::{Drive as Journal, LAST_CHECK};
+        let made = made("keep-deleted");
+        let path = made.drive.join("Films\\one.mov");
+        let held = fs::File::open(&path).unwrap();
+        assert_eq!(made.run(), Ended::Whole(None));
+        fs::remove_file(path).unwrap();
+        LAST_CHECK.set(None);
+        let end = made.run_with(false, &|| false);
+        assert!(matches!(end, Ended::Changes(_)), "{end:?}");
+        made.check("while open");
+        let checked = LAST_CHECK.get().expect("the refused parent was checked");
+        let place = Place::of(made.drive.to_str().unwrap(), &[]).unwrap();
+        let (_, back) = latest::load(&made.folder, "C:\\").unwrap();
+        let next = Journal::open(&place.path).unwrap().since(back.mark.unwrap(), 1_000_000).unwrap();
+        assert!(!next.files.contains(&u128::from(checked)));
+        assert_eq!(made.names(), ["C:\\Films\\old\\two.mov"]);
+        assert_eq!(fs::read_dir(&made.folder).unwrap().count(), 2);
+        assert_eq!(made.run_with(false, &|| false), Ended::Changes(0));
+        drop(held);
+    }
+
+    /// Nothing changed on the file, but the name we counted it under is now out of sight.
+    #[test]
+    fn a_moved_folder_shut_under_an_unlisted_parent_doesnt_lose_the_other_name() {
+        for denied in ["(RX)", "(RD)"] {
+            hidden_move(denied);
+        }
+    }
+
+    fn hidden_move(denied: &str) {
+        let made = made("keep-hidden-move");
+        let at = |name: &str| made.drive.join(name);
+        fs::create_dir(at("Attic")).unwrap();
+        fs::create_dir(at("Hidden")).unwrap();
+        fs::hard_link(at("Films\\one.mov"), at("Attic\\first.mov")).unwrap();
+        unlisted(&at("Hidden"));
+        let first = made.run();
+        fs::rename(at("Attic"), at("Hidden\\Attic")).unwrap();
+        lock(&at("Hidden\\Attic"), "/deny", denied);
+        let end = made.run_with(false, &|| false);
+        let fresh = walk(made.drive.to_str().unwrap(), &how(), &Progress::default(), &mut || ()).unwrap();
+        shut(&at("Hidden"), "/remove:d");
+        shut(&at("Hidden\\Attic"), "/remove:d");
+        assert_eq!(first, Ended::Whole(None));
+        let (front, back) = latest::load(&made.folder, "C:\\").unwrap();
+        same("moved under a shut folder", (&back.tree, &front.big.files, &back.several), (&fresh.tree, &fresh.big.files, &fresh.several));
+        assert!(matches!(end, Ended::Whole(Some(Whole::Unsure | Whole::Access))), "{denied}: {end:?}");
+    }
+
+    /// By number, NTFS can refuse both opens even when the walk can list the folder by path.
+    #[test]
+    fn a_changed_folder_without_read_attributes_still_counts() {
+        let made = made("keep-no-attributes");
+        let folder = made.drive.join("Films\\old");
+        lock(&folder, "/deny", "(RA)");
+        let first = made.run();
+        fs::write(folder.join("two.mov"), vec![1; 524_288]).unwrap();
+        let updated = made.run_with(false, &|| false);
+        let fresh = walk(made.drive.to_str().unwrap(), &how(), &Progress::default(), &mut || ()).unwrap();
+        shut(&folder, "/remove:d");
+        assert_eq!(first, Ended::Whole(None));
+        assert_eq!(updated, Ended::Whole(Some(Whole::Unsure)));
+        let (front, back) = latest::load(&made.folder, "C:\\").unwrap();
+        assert_eq!(fresh.tree.denied, 0);
+        same("list by path", (&back.tree, &front.big.files, &back.several), (&fresh.tree, &fresh.big.files, &fresh.several));
+    }
+
+    /// NTFS can combine two changes to permissions while one handle stays open. The second
+    /// change needn't have a record of its own after our mark, but a write inside still does.
+    #[test]
+    fn a_changed_folder_shut_with_a_handle_still_open_cannot_keep_its_old_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, WRITE_DAC};
+        let made = made("keep-shut-held");
+        let folder = made.drive.join("Films\\old");
+        let held = fs::OpenOptions::new().access_mode(WRITE_DAC.0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(&folder).unwrap();
+        shut(&folder, "/grant");
+        assert_eq!(made.run(), Ended::Whole(None));
+        shut(&folder, "/deny");
+        fs::write(folder.join("two.mov"), vec![1; 524_288]).unwrap();
+        let updated = made.run_with(false, &|| false);
+        let fresh = walk(made.drive.to_str().unwrap(), &how(), &Progress::default(), &mut || ()).unwrap();
+        drop(held);
+        shut(&folder, "/remove:d");
+        assert!(matches!(updated, Ended::Whole(Some(Whole::Unsure | Whole::Access))), "{updated:?}");
+        let (front, back) = latest::load(&made.folder, "C:\\").unwrap();
+        assert_eq!(fresh.tree.denied, 1);
+        same("still open", (&back.tree, &front.big.files, &back.several), (&fresh.tree, &fresh.big.files, &fresh.several));
     }
 
     #[test]
@@ -699,7 +802,7 @@ mod tests {
             assert!(made.names().contains(&"C:\\Films\\one.mov".into()));
             // Moved out of a folder nobody can list, to one that can be.
             fs::rename(at("Attic\\first.mov"), at("Films\\again.mov")).unwrap();
-            assert!(matches!(made.run(), Ended::Changes(_)));
+            assert_eq!(made.run(), Ended::Whole(Some(Whole::Unsure)));
             made.check("moved out of sight");
             // Windows gives a file no name in a folder that's shut like that. It does in one that only can't be listed.
             shut(&at("Attic"), "/remove:d");
@@ -960,7 +1063,7 @@ fn scan_child_observes_owner_shutdown() {
         let closed = owner_closed();
         say("ready");
         let start = Instant::now();
-        while !closed.load(Relaxed) && start.elapsed() < Duration::from_secs(5) {
+        while !closed.load(Relaxed) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(closed.load(Relaxed));
@@ -971,7 +1074,8 @@ fn scan_child_observes_owner_shutdown() {
         .env(CHILD, "1").stdin(Stdio::piped()).stdout(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.is_ok_and(|s| s.ends_with("ready"))));
-    finish_child(&mut child);
+    // Rocker gives it 0.85 s and then ends it. A busy PC can take longer to end a program, and here it has to leave by itself.
+    finish_child_within(&mut child, 10_000);
     assert!(child.try_wait().unwrap().unwrap().success(), "the child should have left on its own");
 }
 

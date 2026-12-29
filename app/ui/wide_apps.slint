@@ -1,0 +1,414 @@
+// Installed apps in the wide layout: the list, and the chosen one on the right. Background priority is the last of its tabs. Every
+// reading and callback is Apps, the same as the ordinary page.
+
+import { T, I, Icon, Wide, Taps, Input } from "parts.slint";
+import { Apps, InstalledRow, PriorityRow } from "../../tools/ui/apps.slint";
+import { ToolIcons } from "../../tools/ui/shared.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, BigSwitch, BigSeg } from "touch.slint";
+
+component AppPicture inherits Rectangle {
+    in property <InstalledRow> one;
+    in property <color> colour: T.ink;
+    width: 48px;
+    height: self.width;
+    if root.one.has-picture: Image { width: 100%; height: 100%; source: root.one.picture; }
+    if !root.one.has-picture: Icon { size: root.width * 0.72; shape: I.app; colour: root.colour; }
+}
+
+// Where each column ends, for the heads and the rows alike.
+component AppColumns inherits Rectangle {
+    out property <length> starts-end: root.width - 22px;
+    out property <length> when-end: root.starts-end - 108px;
+    out property <length> size-end: root.when-end - 188px;
+}
+
+component AppSort inherits Tap {
+    in property <string> text;
+    in property <int> which;
+    in property <bool> left;
+    property <bool> sorted: Apps.sort == root.which;
+    fill: transparent;
+    lit: T.ctl;
+    corner: 12px;
+    height: 58px;
+    width: words.preferred-width + 24px + (root.sorted ? 26px : 0px);
+    label: "Sort by " + root.text;
+    clicked => { Apps.sort-picked(root.which); }
+    words := W {
+        x: root.left ? 12px : parent.width - self.width - 12px;
+        width: self.preferred-width;
+        font-size: 22px;
+        text: root.text;
+        color: root.sorted ? T.ink : T.soft;
+        font-weight: root.sorted ? 600 : 400;
+    }
+    // The arrow is before the words, so they stay over their column.
+    if root.sorted: Icon { x: root.left ? words.x + words.width + 6px : words.x - 26px; size: 20px; shape: Apps.up ? I.up : I.down; }
+}
+
+component AppLine inherits AppColumns {
+    in property <InstalledRow> one;
+    in property <bool> line;
+    property <bool> on: Apps.chosen == root.one.id;
+    property <color> fore: root.on ? T.on-ink : T.ink;
+    property <color> less: root.on ? T.on-ink : T.soft;
+    Tap {
+        width: 100%;
+        height: 100%;
+        corner: 18px;
+        fill: transparent;
+        lit: T.ctl;
+        on: root.on;
+        about: root.one.id;
+        accessible-role: list-item;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.on;
+        label: root.one.name + ", " + root.one.size + ", " + root.one.when + (root.one.starts ? ", starts itself" : "");
+        clicked => { Apps.choose(root.one.id); }
+    }
+    if root.line: Rectangle { y: 0px; height: 1px; background: T.rule; }
+    AppPicture { x: 22px; one: root.one; colour: root.fore; }
+    WBold { x: 88px; width: root.size-end - 150px - self.x; font-size: 26px; text: root.one.name; color: root.fore; }
+    W { x: root.size-end - self.width; width: 140px; horizontal-alignment: right; font-size: 23px; text: root.one.size; color: root.one.size-known ? root.fore : root.less; }
+    W { x: root.when-end - self.width; width: 176px; horizontal-alignment: right; font-size: 23px; text: root.one.when == "Windows can't say" ? "Can't say" : root.one.when; color: root.less; }
+    W { x: root.starts-end - self.width; width: 96px; horizontal-alignment: right; font-size: 23px; text: root.one.starts ? "Yes" : "No"; color: root.less; }
+}
+
+component AppList inherits AppColumns {
+    property <int> all: Apps.rows.length;
+    property <length> top: 120px;
+    // Six of them, whatever the window's height.
+    property <length> each: clamp((root.height - root.top) / 6, 84px, 92px);
+    // The arrow keys move what's chosen, and it stays in sight.
+    property <int> first: Apps.first;
+    changed first => { list.content-y = -clamp(root.first * root.each, 0px, max(0px, list.content-height - list.height)); }
+    function refit() { Apps.fit = max(1, floor(list.height / root.each)); }
+    init => { root.refit(); }
+    changed height => { root.refit(); }
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Apps";
+    if root.all > 0: AppSort { x: 10px; y: 63px; left: true; text: "App"; which: 0; }
+    about := HorizontalLayout {
+        x: 130px;
+        y: 63px;
+        width: root.size-end - 130px - self.x;
+        height: 58px;
+        spacing: 14px;
+        alignment: start;
+        if Apps.checking: check := Rectangle {
+            property <bool> slow;
+            width: check.slow ? message.preferred-width : 0px;
+            Timer { interval: 330ms; running: !check.slow; triggered => { check.slow = true; } }
+            message := WSoft {
+                x: 0px;
+                visible: check.slow;
+                font-size: 22px;
+                text: "Still checking installed apps.";
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+        }
+        if !Apps.checking || root.all > 0: W { font-size: 22px; text: Apps.count; }
+        // Held, it says what that leaves out.
+        if !Apps.checking && Apps.beside != "": Tap {
+            width: beside.preferred-width + 24px;
+            fill: transparent;
+            lit: T.ctl;
+            opacity: 1;
+            enabled: Apps.beside-tip != "";
+            label: Apps.beside;
+            tip: Apps.beside-tip;
+            beside := WSoft { x: 12px; width: self.preferred-width; font-size: 22px; text: Apps.beside; }
+        }
+        if !Apps.said-bad && Apps.said != "": W {
+            font-size: 22px;
+            text: Apps.said;
+            color: T.good;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+    }
+    if root.all > 0: AppSort { x: root.size-end - self.width + 12px; y: 63px; text: "Size"; which: 1; }
+    if root.all > 0: AppSort { x: root.when-end - self.width + 12px; y: 63px; text: "Last opened"; which: 2; }
+    if root.all > 0: WSoft { x: root.starts-end - self.width; y: 63px; width: self.preferred-width; height: 58px; font-size: 22px; text: "Startup"; }
+    list := Flickable {
+        y: root.top;
+        width: 100%;
+        height: parent.height - self.y;
+        content-height: max(self.height, root.all * root.each + 24px);
+        for one[i] in Apps.rows: AppLine {
+            y: i * root.each;
+            width: root.width;
+            height: root.each;
+            one: one;
+            line: i > 0 && Apps.chosen != one.id && Apps.chosen != Apps.rows[i - 1].id;
+        }
+    }
+    if root.all == 0: W { x: 22px; y: root.top; width: parent.width - 44px; height: 92px; text: Apps.checking ? "" : Apps.none; }
+}
+
+component AppFactLine inherits VerticalLayout {
+    in property <string> name;
+    in property <string> value;
+    in property <string> note;
+    spacing: 4px;
+    WSoft { font-size: 21px; text: root.name; }
+    WBold { font-size: 27px; wrap: word-wrap; overflow: clip; text: root.value; accessible-role: AccessibleRole.text; accessible-label: root.name + ": " + root.value; }
+    if root.note != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: root.note; }
+}
+
+component AppChosen inherits Rectangle {
+    callback windows-startup();
+    property <length> low: root.height - 90px;
+    AppPicture { x: 0px; y: 28px; width: 54px; one: Apps.one; }
+    W { x: 73px; y: 22px; width: parent.width - self.x; height: 66px; font-size: 32px; font-weight: 600; wrap: word-wrap; text: Apps.one.name; accessible-role: AccessibleRole.text; }
+    Flickable {
+        y: 112px;
+        width: 100%;
+        height: max(0px, root.low - self.y - 20px);
+        content-width: self.width;
+        content-height: max(self.height, facts.preferred-height);
+        facts := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 26px;
+            for f in Apps.facts: AppFactLine { name: f.label; value: f.value; note: f.note; }
+            HorizontalLayout {
+                height: 66px;
+                AppFactLine { horizontal-stretch: 1; name: "Starts with Windows"; value: Apps.one.starts ? "Yes" : "No"; }
+                if Apps.can-start: BigSwitch { about: Apps.one.id; label: "Starts with Windows"; on: Apps.one.starts; clicked => { Apps.starts-picked(!Apps.one.starts); } }
+            }
+            // Windows has a switch for it too, for when there's none here or this one didn't work.
+            if Apps.tab == 3 && (!Apps.can-start || Apps.said-bad): HorizontalLayout {
+                alignment: start;
+                BigBtn { text: "Windows' own startup page"; tip: "Opens Windows Settings"; clicked => { root.windows-startup(); } }
+            }
+            // What went wrong is beside the app it's about, where there's room for all of it.
+            if Apps.said-bad: W {
+                text: Apps.said;
+                color: T.bad;
+                wrap: word-wrap;
+                overflow: clip;
+                accessible-role: AccessibleRole.text;
+                accessible-label: Apps.said;
+                accessible-live-region: polite;
+            }
+        }
+    }
+    if !Apps.uninstalling && Apps.sure: W { y: root.low - 50px; width: 100%; height: 44px; text: "This one may not ask first. Uninstall it?"; }
+    if !Apps.uninstalling: HorizontalLayout {
+        y: root.low;
+        width: 100%;
+        height: 64px;
+        spacing: 12px;
+        alignment: start;
+        // Keep it comes first, so a second tap in the same place uninstalls nothing.
+        if Apps.sure: BigBtn { text: "Keep it"; clicked => { Apps.keep(); } }
+        if Apps.sure: BigBtn { about: Apps.one.id; go: true; text: "Uninstall"; clicked => { Taps.decided(); Apps.go-ahead(); } }
+        if !Apps.sure && Apps.can-uninstall: BigBtn { about: Apps.one.id; icon: I.bin; text: "Uninstall"; tip: Apps.uninstall-tip; clicked => { Taps.decided(); Apps.uninstall(); } }
+        if !Apps.sure && Apps.can-open: BigBtn { icon: ToolIcons.folder; text: "Open folder"; clicked => { Apps.open-folder(); } }
+    }
+    if Apps.uninstalling: W {
+        y: root.low - 10px;
+        width: 100%;
+        height: 74px;
+        wrap: word-wrap;
+        font-size: 22px;
+        text: "Its own uninstaller is open. This page updates when it finishes.";
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+        accessible-live-region: polite;
+    }
+}
+
+component PriorityList inherits Rectangle {
+    // Where each column starts.
+    property <length> rule-at: root.width - 130px;
+    property <length> memory-at: root.rule-at - 150px;
+    property <length> disk-at: root.memory-at - 120px;
+    property <length> processor-at: root.disk-at - 200px;
+    W { x: 22px; y: 63px; width: root.processor-at - self.x - 12px; height: 58px; font-size: 22px; text: Apps.priority-unavailable ? "Rules unavailable" : Apps.priority-rows.length + (Apps.priority-rows.length == 1 ? " program" : " programs"); }
+    for head[i] in ["Processor", "Disk", "Memory", "Rule"]: WSoft {
+        x: [root.processor-at, root.disk-at, root.memory-at, root.rule-at][i];
+        y: 63px;
+        height: 58px;
+        width: self.preferred-width;
+        font-size: 22px;
+        text: head;
+    }
+    Flickable {
+        y: 120px;
+        width: 100%;
+        height: parent.height - self.y;
+        content-height: max(self.height, Apps.priority-rows.length * 92px + 24px);
+        for one[i] in Apps.priority-rows: line := Tap {
+            property <color> less: line.on ? T.on-ink : T.soft;
+            y: i * 92px;
+            width: root.width;
+            height: 92px;
+            corner: 18px;
+            fill: transparent;
+            lit: T.ctl;
+            on: Apps.priority-chosen == i;
+            about: one.path;
+            label: one.name + (one.enabled ? ", enabled" : ", off");
+            clicked => { Apps.priority-select(i); }
+            if i > 0 && !line.on && Apps.priority-chosen != i - 1: Rectangle { y: 0px; height: 1px; background: T.rule; }
+            WBold { x: 22px; width: root.processor-at - self.x - 12px; font-size: 26px; text: one.name; color: line.on ? T.on-ink : T.ink; }
+            W { x: root.processor-at; font-size: 23px; text: "Below normal"; color: line.less; }
+            W { x: root.disk-at; font-size: 23px; text: "Low"; color: line.less; }
+            W { x: root.memory-at; font-size: 23px; text: "Low"; color: line.less; }
+            W { x: root.rule-at; font-size: 23px; text: one.enabled ? "Enabled" : "Off"; color: one.enabled && !line.on ? T.good : line.less; }
+        }
+    }
+    if Apps.priority-rows.length == 0 && !Apps.priority-unavailable: WSoft { x: 22px; y: 120px; width: parent.width - 44px; height: 92px; text: "Nothing added yet"; }
+}
+
+component PriorityChosen inherits Rectangle {
+    property <bool> has: Apps.priority-edit == 0 && Apps.priority-one.path != "";
+    property <bool> buttons: Apps.priority-edit != 0 || root.has;
+    property <length> low: root.height - 90px;
+    W { y: 22px; width: 100%; height: 66px; font-size: 32px; font-weight: 600; text: Apps.priority-edit == 1 ? "Add program" : Apps.priority-edit == 2 ? "Change file" : root.has ? Apps.priority-one.name : "Background priority"; }
+    Flickable {
+        y: 104px;
+        width: 100%;
+        height: (root.buttons ? root.low - 16px : root.height) - self.y;
+        content-width: self.width;
+        content-height: max(self.height, lines.preferred-height + 12px);
+        lines := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 14px;
+            if root.has: HorizontalLayout {
+                height: 64px;
+                W { horizontal-stretch: 1; text: "Lower priority on start"; accessible-role: none; }
+                BigSwitch { about: Apps.priority-one.path; label: "Lower priority on start"; on: Apps.priority-one.enabled; clicked => { Apps.priority-toggle(); } }
+            }
+            if Apps.priority-edit != 0 || root.has: WSoft { font-size: 21px; text: "Program file"; }
+            if Apps.priority-edit != 0: Input {
+                height: 64px;
+                border-radius: 14px;
+                pad: 20px;
+                letters: 23px;
+                label: "Full path to the program file";
+                hint: "Full path to the .exe";
+                text <=> Apps.priority-path;
+                init => { self.start(); }
+                accepted(path) => { Apps.priority-save(path); }
+            }
+            if root.has: W {
+                font-size: 22px;
+                text: Apps.priority-one.path;
+                wrap: word-wrap;
+                overflow: clip;
+                accessible-label: self.text;
+                accessible-role: text;
+            }
+            if Apps.priority-edit == 1 && Apps.priority-example != "": HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                BigBtn { text: "Use Robocopy"; clicked => { Apps.priority-path = Apps.priority-backup; } }
+                BigBtn { text: "Use Sort"; clicked => { Apps.priority-path = Apps.priority-example; } }
+            }
+            if Apps.priority-note != "": W {
+                font-size: 22px;
+                text: Apps.priority-note;
+                color: Apps.priority-bad ? T.bad : T.good;
+                wrap: word-wrap;
+                overflow: clip;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+            WSoft {
+                font-size: 21px;
+                text: "For big file jobs that run on a schedule, such as a nightly backup. Rocker lets everything else go first, so the PC stays quick while they run. If you don't have any, there's nothing to do here.\n\nIt works with four of Windows' own programs: Robocopy, which copies and backs up folders, and Sort, Find, and Findstr, which work through text files. Rocker looks for them once a minute, so it can miss a very short one.";
+                wrap: word-wrap;
+                overflow: clip;
+            }
+        }
+    }
+    if Apps.priority-edit != 0: HorizontalLayout {
+        y: root.low;
+        height: 64px;
+        width: self.preferred-width;
+        x: 0px;
+        spacing: 12px;
+        BigBtn { text: "Save"; go: true; enabled: Apps.priority-path != ""; clicked => { Apps.priority-save(Apps.priority-path); } }
+        BigBtn { text: "Cancel"; clicked => { Apps.priority-edit-picked(0); } }
+    }
+    if root.has: HorizontalLayout {
+        y: root.low;
+        height: 64px;
+        width: self.preferred-width;
+        x: 0px;
+        spacing: 12px;
+        BigBtn { text: "Change file"; clicked => { Apps.priority-edit-picked(2); } }
+        BigBtn { about: Apps.priority-one.path; icon: I.bin; text: "Remove rule"; clicked => { Apps.priority-remove(); } }
+    }
+}
+
+export component WideApps inherits Rectangle {
+    callback windows-startup();
+    property <length> side: 712px;
+    property <length> left: root.width - root.side;
+    property <bool> priority: Apps.tab == 4;
+    pure function tab(name: string, i: int) -> string { return name + ((Apps.checking && Apps.rows.length == 0) || Apps.counts[i] == "" ? "" : " " + Apps.counts[i]); }
+    background: T.panel;
+    tabs := BigSeg {
+        x: 34px;
+        y: 26px;
+        options: Apps.has-priority ? [root.tab("All", 0), root.tab("Not opened in 60 days", 1), root.tab("Windows can't say", 2), root.tab("At startup", 3), "Background priority"]
+            : [root.tab("All", 0), root.tab("Not opened in 60 days", 1), root.tab("Windows can't say", 2), root.tab("At startup", 3)];
+        chosen: Apps.tab;
+        picked(n) => { Apps.tab-picked(n); }
+    }
+    if !root.priority: Rectangle {
+        x: root.left - 34px - self.width;
+        y: 26px;
+        width: min(330px, root.left - 34px - tabs.x - tabs.width - 20px);
+        height: 64px;
+        looking := Input {
+            width: 100%;
+            height: 100%;
+            border-radius: 14px;
+            pad: 62px;
+            letters: 23px;
+            label: "Find an app";
+            hint: "Find an app";
+            text <=> Apps.find;
+            property <string> typed: self.text;
+            changed typed => { Apps.find-changed(self.typed); }
+            property <int> asked: Apps.asked;
+            changed asked => { self.start(); }
+        }
+        Icon { x: 24px; size: 26px; shape: I.search; colour: T.soft; }
+        if looking.text != "": Tap {
+            x: parent.width - self.width - 3px;
+            width: 58px;
+            height: 58px;
+            fill: transparent;
+            label: "Clear";
+            clicked => { looking.text = ""; }
+            Icon { size: 24px; shape: I.close; colour: T.soft; }
+        }
+    }
+    if root.priority: BigBtn {
+        x: root.left - 34px - self.width;
+        y: 26px;
+        go: true;
+        icon: Apps.priority-unavailable ? I.refresh : I.plus;
+        text: Apps.priority-unavailable ? "Retry" : "Add program";
+        clicked => {
+            if (Apps.priority-unavailable) { Apps.priority-open(); }
+            else { Apps.priority-edit-picked(1); }
+        }
+    }
+    if !root.priority: AppList { x: 34px; y: 26px; width: root.left - 68px; height: root.height - self.y; }
+    if root.priority: PriorityList { x: 34px; y: 26px; width: root.left - 68px; height: root.height - self.y; }
+    Rectangle { x: root.left; width: 1px; height: 100%; background: T.line; }
+    if !root.priority && Apps.one.id != "": AppChosen { x: root.left + 34px; width: root.side - 68px; height: 100%; windows-startup => { root.windows-startup(); } }
+    if root.priority: PriorityChosen { x: root.left + 34px; width: root.side - 68px; height: 100%; }
+}

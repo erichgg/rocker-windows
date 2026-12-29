@@ -188,6 +188,26 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_ascii_lowercase() == *b)
 }
 
+/// Whether he typed all of a folder's name, in any order. A mark in it can be left out, or typed as part of a word: Studio 3.1 is
+/// studio and 3.1, or studio, 3, and 1.
+pub fn all_typed(name: &[u8], wide: bool, words: &[Word]) -> bool {
+    let lower = wide.then(|| folded(&String::from_utf8_lossy(name)));
+    let name = lower.as_ref().map_or(name, |l| l.as_bytes());
+    // Every place in it that his words can get to, from the start.
+    let mut reached = vec![false; name.len() + 1];
+    reached[0] = true;
+    for at in 0..name.len() {
+        if !reached[at] { continue; }
+        if !is_word(name[at]) { reached[at + 1] = true; }
+        for w in words {
+            let end = at + w.text.len();
+            let ends = |end: usize| end == name.len() || !is_word(name[end]) || !is_word(name[end - 1]);
+            if end <= name.len() && same(&name[at..end], w.text.as_bytes()) && ends(end) { reached[end] = true; }
+        }
+    }
+    reached[name.len()]
+}
+
 /// How well one word fits a name. `name` may have capitals; the word never does.
 pub fn word(name: &[u8], wide: bool, w: &Word, care: Care) -> f32 {
     if name.is_empty() {

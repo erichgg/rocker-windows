@@ -295,9 +295,13 @@ pub fn start_past(line: &str) -> Result<()> {
 // ---- finding our own window, for the starter and for a second start ----
 
 /// A name for something there's only one of. A test never finds the real one's, and tests that run side by side each have
-/// their own, from DESK_CONTROL_TEST.
+/// their own, from DESK_CONTROL_TEST. One that sets no name has its folder's number instead.
 pub fn name(what: &str) -> Vec<u16> {
-    let whose = if fake::on() { format!("test{}", std::env::var("DESK_CONTROL_TEST").unwrap_or_default()) } else { "main".into() };
+    let whose = match (fake::folder(), std::env::var("DESK_CONTROL_TEST")) {
+        (None, _) => "main".into(),
+        (Some(_), Ok(test)) => format!("test{test}"),
+        (Some(folder), Err(_)) => format!("test-{:x}", crate::session::of_folder(&folder)),
+    };
     wide(&format!("desk-control-{whose}-{what}"))
 }
 

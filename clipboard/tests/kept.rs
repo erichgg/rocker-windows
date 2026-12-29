@@ -335,7 +335,7 @@ fn firefox_plain_text() {
     for text in ["one two", "one two three.", "one two three four five six seven eight nine ten eleven",
         "https://example.com", "person@example.com", "src/file.rs", "one\ntwo", "cargo build --release"] { assert!(!skip(text)); }
     assert!(matches!(take(&Fake { html: true, ..firefox("one two three") }, 0), Taken::Keep(_)));
-    let words: Vec<_> = include!("ordinary_copies.rs").into_iter().filter(|s| s.split_whitespace().count() == 1).collect();
+    let words: Vec<_> = include!("made/ordinary_copies.rs").into_iter().filter(|s| s.split_whitespace().count() == 1).collect();
     let lost = words.iter().filter(|s| skip(s)).count();
     let extra = words.iter().filter(|s| matches!(take(&firefox(s), 0), Taken::Skip(Why::Firefox))).count();
     let plain = words.iter().filter(|s| s.chars().all(char::is_alphabetic)).collect::<Vec<_>>();
@@ -388,7 +388,7 @@ fn privacy_signals_protect_even_ordinary_looking_text() {
 #[test]
 fn the_fixed_sets_and_what_each_loses() {
     let secret = desk_clipboard::shape::is_secret;
-    let ordinary: &[&str] = &include!("ordinary_copies.rs");
+    let ordinary: &[&str] = &include!("made/ordinary_copies.rs");
     let lost = ordinary.iter().filter(|t| secret(t)).count();
     println!("{lost} of {} ordinary copies lost", ordinary.len());
     assert_eq!(ordinary.len(), 200);

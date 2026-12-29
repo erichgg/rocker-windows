@@ -69,6 +69,9 @@ struct Picture {
     scene: Option<Scene>,
     showing: Showing,
     mouse: Option<(usize, Image)>,
+    /// The two screens on the flat desk, and how wide each was made.
+    #[cfg(feature = "jobs")]
+    glass: [Option<(usize, Image)>; 2],
 }
 
 /// What each control was last at for one light, so trying another effect doesn't lose his colours.
@@ -157,6 +160,8 @@ pub struct Editor {
     dials: RefCell<[Dials; 4]>,
     /// The lights Windows is painting itself.
     held: RefCell<Vec<LightId>>,
+    /// The memory's colour in the settings file, as far as this window knows. Only another one there is news from the tray.
+    filed: RefCell<Option<Light>>,
     /// How many changes to the settings have been sent off, so an older file never overwrites a newer one here.
     edits: Cell<u64>,
     pub mouse: RefCell<MouseTab>,
@@ -224,6 +229,7 @@ impl Editor {
             live,
             jobs,
             theme: RefCell::new(settings.theme.clone()),
+            filed: RefCell::new(settings.last.get(LightId::Ram).cloned()),
             settings: RefCell::new(settings),
             lights: RefCell::new(LightId::ALL.map(|id| LightView { id, state: None, pending: false }).into()),
             dials: RefCell::new(dials),
@@ -320,15 +326,48 @@ impl Editor {
     /// What's on now, not what the controls happen to show.
     fn look_now(&self) -> Look {
         let mut look = Look::default();
-        self.lights.borrow().iter().for_each(|v| look.set(v.id, v.light().cloned()));
+        self.lights.borrow().iter().for_each(|v| look.set(v.id, self.shown_or_asked(v)));
         look
     }
 
-    /// The lights his next change is for: one, or every one that's plugged in.
+    /// The lights his next change is for: one, or every one that's plugged in. Memory that failed last time is one of them.
     fn chosen(&self, desk: &Desk) -> Vec<LightId> {
         match desk.get_selected() {
-            0 => self.lights.borrow().iter().filter(|v| !v.gone() && (v.id != LightId::Ram || matches!(v.state, Some(Ok(_))))).map(|v| v.id).collect(),
+            0 => self.lights.borrow().iter().filter(|v| !v.gone() && (v.id != LightId::Ram || v.state.is_some())).map(|v| v.id).collect(),
             n => on_tab(n).into_iter().collect(),
+        }
+    }
+
+    /// The last thing the memory was sent didn't work, or it waits for a game. So nobody knows what it shows.
+    fn unknown(&self, id: LightId) -> bool {
+        id == LightId::Ram && matches!(self.lights.borrow()[slot(id)].state, Some(Err(_)))
+    }
+
+    /// The memory answers, and nobody has seen its colour, as with a helper from before it could be looked at. So it may be lit.
+    fn unseen(&self, id: LightId) -> bool {
+        id == LightId::Ram && matches!(self.lights.borrow()[slot(id)].state, Some(Ok(Shown { light: None, .. })))
+    }
+
+    /// What a light shows, or for a memory nobody can look at, what he last asked for. Its own words still say it wasn't seen. Without
+    /// this it counts as off: Undo and a saved look leave it out, and the brightness slider makes a colour up for it.
+    fn shown_or_asked(&self, v: &LightView) -> Option<Light> {
+        match &v.state {
+            Some(Ok(Shown { light: None, .. })) if v.id == LightId::Ram => self.settings.borrow().last.ram.clone(),
+            _ => v.light().cloned(),
+        }
+    }
+
+    /// What the memory's own page says while nobody knows what the sticks show. Empty when it's known. What he last asked for isn't
+    /// what they show: the helper may have refused it, and then the page would call a refused colour set.
+    fn unsure(&self, desk: &Desk) -> &'static str {
+        if on_tab(desk.get_selected()) != Some(LightId::Ram) {
+            return "";
+        }
+        match &self.lights.borrow()[slot(LightId::Ram)].state {
+            Some(Ok(Shown { light: None, note: Some(why), .. })) if why == desk_control::live::LAST_FAILED => "The last change may not have reached the sticks.",
+            Some(Ok(Shown { light: None, note: Some(_), .. })) => "The sticks show mixed or unknown lighting.",
+            Some(Ok(Shown { light: None, .. })) => "This page doesn’t know the sticks’ colour yet.",
+            _ => "",
         }
     }
 
@@ -336,7 +375,8 @@ impl Editor {
         let back = self.settings.borrow().lights_on();
         let lights = self.lights.borrow();
         let one = |id: LightId| {
-            let now = lights[slot(id)].light();
+            let now = self.shown_or_asked(&lights[slot(id)]);
+            let now = now.as_ref();
             let on = now.is_some_and(|l| l.effect != Effect::Off);
             let was = back.get(id).cloned().expect("switching on has an answer for every light");
             let mut light = if on { now.cloned().expect("it's on") } else { was };
@@ -406,16 +446,18 @@ impl Editor {
     }
 
     pub fn power(&self, ui: &DeskWindow) {
-        let doing = self.doing(&ui.global::<Desk>());
-        let on = !doing.iter().any(|d| d.on);
+        let desk = ui.global::<Desk>();
+        let doing = self.doing(&desk);
+        // The switch says what the lights that were seen are doing, so a press goes by those too.
+        let on = !doing.iter().any(|d| d.on && !self.unseen(d.id));
         self.commit(ui, if on { "lights on" } else { "lights off" }, || {
             let lights: Vec<_> = match on {
                 true => doing.into_iter().map(|d| (d.id, d.light)).collect(),
-                false => doing.into_iter().filter(|d| d.on).map(|d| (d.id, Light { effect: Effect::Off, brightness: None })).collect(),
+                false => doing.into_iter().filter(|d| d.on || self.unknown(d.id) || self.unseen(d.id)).map(|d| (d.id, Light { effect: Effect::Off, brightness: None })).collect(),
             };
             // What to go back to goes in the file first, because the newest colour may not be there yet.
             let last = self.settings.borrow().last.clone();
-            self.edit(None, move |s| s.last = last.clone());
+            self.edit(None, move |s| s.last = Look { ram: s.last.ram.clone(), ..last.clone() });
             self.give(ui, &lights);
         });
     }
@@ -558,7 +600,12 @@ impl Editor {
 
     pub fn brightness_moved(&self, ui: &DeskWindow, place: f32) {
         let percent = (place * 100.0).round().clamp(0.0, 100.0) as u8;
-        let (on, off): (Vec<_>, Vec<_>) = self.doing(&ui.global::<Desk>()).into_iter().filter(|d| d.id.dims(&d.light.effect)).partition(|d| d.on);
+        let doing = self.doing(&ui.global::<Desk>());
+        // One he switched off stays off while another is lit. With all of them off, it switches them on.
+        let lit = doing.iter().any(|d| d.on && !self.unseen(d.id));
+        let (on, off): (Vec<_>, Vec<_>) = doing.into_iter().filter(|d| d.id.dims(&d.light.effect) && (d.on || !lit))
+            .filter(|d| !self.unseen(d.id) || self.settings.borrow().last.ram.is_some()) // nothing to dim: he never picked it a colour here
+            .partition(|d| d.on && !self.unseen(d.id)); // one that wasn't seen gets its whole colour again
         for d in on {
             self.live.set_brightness(d.id, percent);
             let view = &mut self.lights.borrow_mut()[slot(d.id)];
@@ -609,6 +656,10 @@ impl Editor {
     pub fn rename_look(&self, ui: &DeskWindow, old: &str, new: &str) {
         let desk = ui.global::<Desk>();
         desk.set_naming(-1);
+        // Enter renames it, and then the box is left with the old name still in its hand.
+        if self.settings.borrow().looks.get(old).is_none() {
+            return self.show(ui);
+        }
         let (old, new) = (old.to_string(), new.trim().to_string());
         let taken = self.settings.borrow().looks.get(&new).is_some();
         if old != new && !new.is_empty() && !taken {
@@ -744,6 +795,9 @@ impl Editor {
             self.send(Job::WindowsLightingOff);
         } else {
             self.live.look_now();
+            if on_tab(ui.global::<Desk>().get_selected()) == Some(LightId::Ram) {
+                self.live.lights_page(true);
+            }
             self.send(Job::LookAtMouse);
         }
         self.show(ui);
@@ -856,7 +910,10 @@ impl Editor {
         let choices: Vec<_> = choices.collect();
         refresh(&desk.get_effects(), &choices).unwrap_or_else(|| desk.set_effects(model(choices)));
 
-        let doing = self.doing(desk);
+        let mut doing = self.doing(desk);
+        if desk.get_selected() == 0 {
+            doing.retain(|d| !self.unknown(d.id) && !self.unseen(d.id)); // his next change is for it too, but the controls only show what's known
+        }
         let lit = doing.iter().any(|d| d.on);
         let effect = self.effect_shown(desk, &doing);
         let same = |e: &str| doing.iter().filter(|d| d.light.effect.name() == e && !d.id.only_one_colour()).map(|d| &d.light.effect).collect::<Vec<_>>();
@@ -875,7 +932,10 @@ impl Editor {
         let brush = painting.then(|| self.dials.borrow()[slot(LightId::Keyboard)].colours[0]);
         // A light with only one colour has no say about the second.
         let at = |i: usize| shared(doing.iter().filter(|d| i == 0 || colours(&d.light.effect).len() > i).map(|d| colours(&d.light.effect).get(i).copied())).flatten();
-        let (now, other) = (brush.or(at(place)), at(1 - place));
+        let unsure = self.unsure(desk);
+        desk.set_memory_unsure(unsure.into());
+        desk.set_memory_sending(on_tab(desk.get_selected()) == Some(LightId::Ram) && self.lights.borrow()[slot(LightId::Ram)].pending);
+        let (now, other) = if unsure.is_empty() { (brush.or(at(place)), at(1 - place)) } else { (None, None) };
         let spot = |c: Option<Colour>| match (c, self.aim.get()) {
             (None, _) => (0.0, 0.0),
             (Some(c), Some((aimed, hue, sat))) if aimed == c => (hue, sat),
@@ -985,6 +1045,22 @@ impl Editor {
         self.draw(&KEYS, wide, w, h)
     }
 
+    /// The wide layout's desk, from above.
+    #[cfg(feature = "jobs")]
+    pub fn paint_flat(&self, w: usize, h: usize, wide: f32) -> Image {
+        self.draw(&crate::scene::FLAT, wide, w, h)
+    }
+
+    /// The picture on one of the two screens on it.
+    #[cfg(feature = "jobs")]
+    pub fn paint_glass(&self, edge: bool, w: usize) -> Image {
+        let kept = &mut self.picture.borrow_mut().glass[usize::from(edge)];
+        if !kept.as_ref().is_some_and(|(at, _)| *at == w) {
+            *kept = Some((w, crate::scene::glass(edge, w)));
+        }
+        kept.as_ref().expect("just made").1.clone()
+    }
+
     fn draw(&self, view: &'static View, wide: f32, w: usize, h: usize) -> Image {
         let picture = &mut *self.picture.borrow_mut();
         let across = (view.wide / wide * w as f32).round() as usize;
@@ -1013,8 +1089,9 @@ impl Editor {
                 {
                     let view = &mut self.lights.borrow_mut()[slot(id)];
                     if !view.pending {
-                        // Plugged back in, it has forgotten its colour.
-                        if view.gone() && state.is_ok() {
+                        // Plugged back in, it has forgotten its colour. The memory isn't plugged in: its helper went away and came back,
+                        // and a colour that never went out is sent by the tray.
+                        if id != LightId::Ram && view.gone() && state.is_ok() {
                             back = self.settings.borrow().last.get(id).cloned();
                         }
                         view.state = Some(state);
@@ -1028,11 +1105,12 @@ impl Editor {
                 self.edits.set(self.edits.get() + 1); // the file is about to change to match
                 let view = &mut self.lights.borrow_mut()[slot(id)];
                 view.pending = false;
+                if id == LightId::Ram {
+                    *self.filed.borrow_mut() = Some(light.clone());
+                }
                 match (&result, &mut view.state) {
-                    (Ok(_), Some(Ok(shown))) => shown.light = Some(light),
+                    (Ok(_), Some(Ok(shown))) => (shown.light, shown.note) = (Some(light), None),
                     (Ok(_), state) => *state = Some(Ok(Shown { light: Some(light), note: None, headers: 0 })),
-                    // It's what he wants, and it goes out when the game has closed.
-                    (Err(Error::Waiting(_)), Some(Ok(shown))) => shown.light = Some(light),
                     (Err(e), state) => *state = Some(Err(e.clone())),
                 }
                 if let Err(e) = result {
@@ -1045,6 +1123,7 @@ impl Editor {
                     }
                 }
             }
+            Event::Unread { .. } => {}
             Event::Skipped { id, why } => message(ui, &format!("{}: {why}", rows::kind(id)), false),
         }
         self.show(ui);
@@ -1052,11 +1131,17 @@ impl Editor {
 
     /// The settings file was read. `edits` is how many of this window's changes are in it.
     pub fn settings_read(&self, ui: &DeskWindow, settings: Result<Settings>, edits: u64) {
+        // A question asked about the old settings can't authorize an erase after another window changes them.
+        let desk = ui.global::<Desk>();
+        desk.set_settings_edition(desk.get_settings_edition().wrapping_add(1));
         match settings {
             // The window is ahead of the file, or he's in the middle of a change.
             Ok(_) if edits < self.edits.get() || self.hold.borrow().is_some() => {}
             Ok(s) => {
-                for v in self.lights.borrow().iter().filter(|v| !v.pending) {
+                // After a failure the file still has the colour before it. That isn't news, and it isn't what the sticks show.
+                let filed = self.filed.replace(s.last.get(LightId::Ram).cloned());
+                let same = filed.as_ref() == s.last.get(LightId::Ram);
+                for v in self.lights.borrow().iter().filter(|v| !v.pending && (v.id != LightId::Ram || !same)) {
                     if let Some(light) = s.last.get(v.id).filter(|l| self.settings.borrow().last.get(v.id) != Some(l)) {
                         self.live.told(v.id, light.clone());
                     }
@@ -1066,5 +1151,154 @@ impl Editor {
             }
             Err(e) => message(ui, &capital(&e.to_string()), true),
         }
+    }
+}
+
+#[cfg(all(test, feature = "try", feature = "jobs"))]
+mod tests {
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const WHILE: Duration = Duration::from_millis(500);
+
+    /// Whether the memory's own thread was told of this colour as one the tray had given it.
+    fn was_told(rx: &Receiver<Event>, light: &Light) -> bool {
+        let until = Instant::now() + WHILE;
+        while let Ok(event) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if matches!(&event, Event::State { id: LightId::Ram, state: Ok(s) } if s.light.as_ref() == Some(light)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn dimming_leaves_what_he_switched_off_alone_until_all_of_it_is_off() {
+        crate::stand_ins();
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let (red, off) = (Light::solid(Colour(200, 0, 0)), Light { effect: Effect::Off, brightness: None });
+        let mut file = Settings::default();
+        file.now_showing(LightId::Keyboard, red.clone());
+        file.now_showing(LightId::Mousemat, red.clone());
+        let (tx, _rx) = channel();
+        let live = Live::start(LightId::ALL.map(|id| (None, file.setup(id))), move |e| drop(tx.send(e)));
+        let (jobs, _inbox) = crate::changes::channel();
+        let editor = Editor::new(ui.as_weak(), live, jobs, file);
+        let says = |id, state| editor.heard(&ui, Event::State { id, state });
+        let shows = |id: LightId| editor.lights.borrow()[slot(id)].light().cloned();
+        // Only the two are there. Nothing goes to the memory, because another test counts what it's sent.
+        says(LightId::Board, Err(Error::NotFound("no board".into())));
+        says(LightId::Ram, Err(Error::NotFound("no helper".into())));
+        says(LightId::Keyboard, Ok(Shown { light: Some(red.clone()), note: None, headers: 0 }));
+        says(LightId::Mousemat, Ok(Shown { light: Some(off.clone()), note: None, headers: 0 }));
+        editor.brightness_moved(&ui, 0.4);
+        assert_eq!(shows(LightId::Keyboard), Some(Light { brightness: Some(40), ..red.clone() }));
+        assert_eq!(shows(LightId::Mousemat), Some(off.clone()), "dimming the keyboard switched the mousemat on");
+
+        // Both off: the slider switches both on, as it always has.
+        editor.power(&ui);
+        assert!([LightId::Keyboard, LightId::Mousemat].into_iter().all(|id| shows(id).is_some_and(|l| l.effect == Effect::Off)));
+        editor.brightness_moved(&ui, 0.6);
+        for id in [LightId::Keyboard, LightId::Mousemat] {
+            assert_eq!(shows(id), Some(Light { brightness: Some(60), ..red.clone() }));
+        }
+        editor.live.finish();
+    }
+
+    #[test]
+    fn the_memory_gets_every_colour_he_asks_for_and_nothing_else() {
+        let folder = crate::stand_ins();
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let sent = || std::fs::read_to_string(folder.join("sent.log")).unwrap_or_default().matches(" ram ").count();
+        let before = sent();
+        let ok = |light: &Light| Ok(Shown { light: Some(light.clone()), note: None, headers: 0 });
+        let failed = || Error::Refused("the helper lost its reply".into());
+        let (mine, next, trays) = (Light::solid(Colour(1, 2, 3)), Light::solid(Colour(4, 5, 6)), Light::solid(Colour(7, 8, 9)));
+
+        let mut file = Settings::default();
+        file.now_showing(LightId::Ram, mine.clone());
+        let (tx, rx) = channel();
+        let live = Live::start(LightId::ALL.map(|id| (None, file.setup(id))), move |e| drop(tx.send(e)));
+        let (jobs, _inbox) = crate::changes::channel();
+        let editor = Editor::new(ui.as_weak(), live, jobs, file.clone());
+        let ram = |state| editor.heard(&ui, Event::State { id: LightId::Ram, state });
+        // What a light says counts again once the last change to it has ended. Here nobody tells the window that it has.
+        let ended = || editor.lights.borrow_mut().iter_mut().for_each(|v| v.pending = false);
+
+        // Its helper went away and came back.
+        ram(Err(Error::NotFound("no helper".into())));
+        ram(ok(&mine));
+        std::thread::sleep(WHILE);
+        assert_eq!(sent(), before, "his last colour was sent again by itself");
+
+        // A colour failed. The file still has the one before it, and that's no news about the sticks.
+        editor.heard(&ui, Event::Settled { id: LightId::Ram, light: next, result: Err(failed()) });
+        editor.settings_read(&ui, Ok(file.clone()), u64::MAX);
+        assert!(!was_told(&rx, &mine), "a colour from before the failure was taken for shown");
+        assert!(editor.unknown(LightId::Ram));
+
+        // His next press for the whole desk is for the memory too.
+        editor.heard(&ui, Event::State { id: LightId::Keyboard, state: ok(&mine) });
+        editor.power(&ui);
+        std::thread::sleep(WHILE);
+        assert_eq!(sent(), before + 1, "lights off left the memory out");
+
+        // The tray gave it another one. That is news, and it's only noted.
+        let engine = desk_control::engine::Engine::new(None);
+        engine.set_lights(&Look { ram: Some(trays), ..Look::default() });
+        let file = engine.settings().unwrap();
+        let trays = file.last.ram.clone().unwrap();
+        editor.settings_read(&ui, Ok(file), u64::MAX);
+        assert!(was_told(&rx, &trays));
+        assert_eq!(sent(), before + 2, "only the tray's own");
+
+        // It answers, and can't say what it shows. Lights off is for it all the same, and only once.
+        ended();
+        ram(Ok(Shown { light: None, note: None, headers: 0 }));
+        editor.heard(&ui, Event::State { id: LightId::Keyboard, state: ok(&mine) });
+        std::thread::sleep(WHILE);
+        assert_eq!(sent(), before + 2, "not knowing its colour sent it one");
+        assert!(editor.unseen(LightId::Ram));
+        editor.power(&ui);
+        assert!(editor.lights.borrow().iter().all(|v| v.light().is_none_or(|l| l.effect == Effect::Off)));
+        std::thread::sleep(WHILE);
+        assert_eq!(sent(), before + 3, "lights off left the memory lit, because its colour wasn't known");
+
+        // The slider dims the colour he picked last, and never one of another light. A look he saves and Undo have that colour too.
+        ended();
+        editor.settings.borrow_mut().last.ram = Some(mine.clone());
+        ram(Ok(Shown { light: None, note: Some("the last colour may not have reached the sticks".into()), headers: 0 }));
+        assert_eq!(editor.look_now().ram.map(|l| l.effect), Some(mine.effect.clone()));
+        editor.brightness_moved(&ui, 0.4);
+        assert_eq!(editor.lights.borrow()[slot(LightId::Ram)].light(), Some(&Light { brightness: Some(40), ..mine.clone() }));
+
+        // With every other light off, the button says on, and one press is enough.
+        let off = Light { effect: Effect::Off, brightness: None };
+        ended();
+        editor.heard(&ui, Event::State { id: LightId::Keyboard, state: ok(&off) });
+        ram(Ok(Shown { light: None, note: None, headers: 0 }));
+        assert!(editor.unseen(LightId::Ram));
+        editor.power(&ui);
+        assert_eq!(editor.lights.borrow()[slot(LightId::Ram)].light().map(|l| l.effect.clone()), Some(mine.effect.clone()));
+
+        // A refused colour, and then a new look that can't see the sticks. His last pick is the refused one, so the page can't show it as set.
+        let desk = ui.global::<Desk>();
+        desk.set_selected(5);
+        for (note, said) in [(Some("the last colour may not have reached the sticks".to_string()), "may not have reached"), (None, "doesn’t know")] {
+            ended();
+            ram(Ok(Shown { light: None, note, headers: 0 }));
+            assert!(desk.get_memory_unsure().contains(said), "the page doesn't say that it isn't known: {}", desk.get_memory_unsure());
+            assert!(desk.get_mixed() && desk.get_hex().is_empty() && !desk.get_can_keep(), "a colour nobody has seen was shown as set");
+            // The switch says off, so one press turns them on.
+            editor.power(&ui);
+            assert_eq!(editor.lights.borrow()[slot(LightId::Ram)].light().map(|l| l.effect.clone()), Some(mine.effect.clone()));
+            assert!(desk.get_memory_unsure().is_empty() && !desk.get_mixed());
+        }
+        desk.set_selected(0);
+        editor.live.finish();
     }
 }

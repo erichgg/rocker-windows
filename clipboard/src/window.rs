@@ -4,6 +4,7 @@
 //! It's made when the shortcut is pressed and dropped when it closes, and so is everything read from the disk for it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -30,6 +31,8 @@ const BOUNCE: Duration = Duration::from_millis(300);
 pub const WIDE: f32 = 62.0;
 pub const TALL: f32 = 29.0;
 const FOOT: f32 = 2.7;
+/// How many cards a page of them has. Each can have a picture, and together they have to fit in one answer to the window.
+const CARDS: usize = 12;
 
 /// The last times, in microseconds, for measuring: from the shortcut to the window being drawn, and from a key to
 /// its results being drawn.
@@ -47,10 +50,12 @@ desk_search::picker_view! {
     count: i32, set_count;
     found: SharedString, set_found;
     note: SharedString, set_note;
+    loading_picture: i32, set_loading_picture;
     trouble: SharedString, set_trouble;
     foot: SharedString, set_foot;
     copied: i32, set_copied, get_copied;
     offer: bool, set_offer;
+    offers: bool, set_offers, get_offers;
     on: bool, set_on;
     retry_off: bool, set_retry_off;
     manage: bool, set_manage;
@@ -65,6 +70,8 @@ desk_search::picker_view! {
     keep: i32, set_keep;
     all: i32, set_all;
     loose: i32, set_loose;
+    edition: i32, set_edition;
+    offer_number: i32, set_offer_number;
 }
 
 pub struct Ui<W = ClipWindow> {
@@ -73,12 +80,18 @@ pub struct Ui<W = ClipWindow> {
     shape: Shape,
     // With no search, only the page in sight has been unlocked.
     index: Vec<(u64, State)>,
+    /// Everything that's kept, with what's pinned, and the number of this set. A row that can't be read counts too.
+    set: Vec<(u64, bool)>,
+    edition: i32,
     offset: usize,
     items: Vec<Item>,
     /// Which of the items are in the list, in order.
     found: Vec<usize>,
     rows: Rc<VecModel<Row>>,
     chosen: usize,
+    /// The page has a card for each copy, with these pictures on them.
+    cards: bool,
+    thumbs: HashMap<u64, Image>,
     /// What's beside the list, and a number that goes up with each picture asked for.
     shown: Option<u64>,
     asked: u64,
@@ -89,7 +102,8 @@ pub struct Ui<W = ClipWindow> {
     pub back_to: isize,
     /// When the shortcut that opened it was pressed.
     pressed: Option<Instant>,
-    turned_on: Option<Instant>,
+    /// The popup's last drawing said that Enter turns history on, with nothing over it.
+    offered: bool,
     /// The first copy in sight at his last click. It stays, so a double-click lands on one copy.
     held: Option<usize>,
     busy: bool,
@@ -102,6 +116,18 @@ thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static PRESSED: Cell<Option<Instant>> = const { Cell::new(None) };
     static CLOCK: Cell<Option<(Instant, &'static AtomicU64)>> = const { Cell::new(None) };
+}
+
+/// A number no set of copies has had. A question about one set can't be taken for a question about another.
+fn next_edition() -> i32 {
+    static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    LAST.fetch_add(1, Relaxed).wrapping_add(1)
+}
+
+fn set_of(index: &[(u64, State)]) -> Vec<(u64, bool)> {
+    let mut set: Vec<_> = index.iter().map(|(id, state)| (*id, state.pinned)).collect();
+    set.sort_unstable();
+    set
 }
 
 /// Make this the open one.
@@ -164,7 +190,7 @@ fn open(core: Arc<Core>, pressed: Instant, back_to: isize) {
             close();
         }
     };
-    stage::listen(ui.win.window(), lost, drawn);
+    stage::listen_with_pointer(ui.win.window(), lost, drawn, || with(|ui| ui.win.set_waiting(false)));
     CLOCK.set(Some((pressed, &OPENED)));
     let shown = ui.win.show();
     let weak = ui.win.as_weak();
@@ -180,11 +206,28 @@ fn open(core: Arc<Core>, pressed: Instant, back_to: isize) {
     }
 }
 
-/// It's about to be drawn, so stop the clock just after.
-fn drawn() {
+/// It's about to be drawn, so note what he'll see, and stop the clock just after.
+///
+/// Decision (29 December 2026): only this lets Enter turn history on. A timer after Settings closed was both too long, so it
+/// swallowed an Enter meant for a copy, and too short, when the drawing came late. The page in the main window does the same in
+/// app/src/pickers/visit.rs.
+pub fn drawn() {
+    with(|ui| {
+        let win = &ui.win;
+        ui.offered = win.get_offers() && !win.get_settings();
+        let (on, offer) = buttons_said(win.get_keep(), win.get_on(), win.get_retry_off(), win.get_offer(), win.get_offer_number());
+        win.set_drawn_on(on);
+        win.set_drawn_offer(offer);
+    });
     if let Some((since, clock)) = CLOCK.take() {
         Timer::single_shot(Duration::ZERO, move || clock.store(since.elapsed().as_micros() as u64, Relaxed));
     }
+}
+
+/// What the buttons under the list say, as clipboard.slint keeps it. Before the first answer they aren't there.
+pub fn buttons_said(keep: i32, on: bool, retry_off: bool, offer: bool, number: i32) -> (i32, i32) {
+    if keep == 0 { return (-1, -2); }
+    (if retry_off { 2 } else { on as i32 }, if offer { number } else { -1 })
 }
 
 // Don't start a window thread just to deliver this. If the selected row
@@ -248,13 +291,15 @@ impl Ui {
             "paste" => with(Ui::paste),
             "plain" => with(|ui| ui.paste_as(true)),
             "pin" => with(Ui::pin),
-            "forget" => with(Ui::forget),
+            "forget" => { stage::decided(false); with(Ui::forget) }
             _ => {}
         });
         win.on_keep_firefox(|| with(Ui::keep_firefox));
-        win.on_turn(|on| with(|ui| ui.turn(on)));
+        win.on_key_ready(stage::key_wait());
+        win.on_turn(|on| { stage::decided(false); with(|ui| ui.turn(on)) });
         win.on_keep_for(|days| with(|ui| ui.keep_for(days as u32)));
-        win.on_clear(|all| with(|ui| ui.clear(all)));
+        win.on_clear(|all| { stage::decided(false); with(|ui| ui.clear(all)) });
+        win.on_asked_first(|| stage::decided(false));
         win.on_escape(|| {
             let mut empty = false;
             with(|ui| empty = !ui.back_out());
@@ -269,13 +314,13 @@ impl Ui {
 
 impl<W: View> Ui<W> {
     fn build(win: W, core: Arc<Core>, shape: Shape) -> Self {
-        let (index, mut trouble) = match core.keeper.index() {
+        let (_expiry, index, said) = core.keeper.index();
+        let (index, mut trouble) = match index {
             Ok(all) => (all, String::new()),
             Err(e) => (Vec::new(), format!("Rocker can't open what it kept: {e}")),
         };
-        let said = core.keeper.said();
         if trouble.is_empty() {
-            trouble = core.keeper.news();
+            trouble = core.keeper.news_for(&said.health);
         }
         let rows = Rc::new(VecModel::default());
         win.set_rows(ModelRc::from(rows.clone()));
@@ -284,25 +329,31 @@ impl<W: View> Ui<W> {
             win,
             core,
             shape,
+            set: set_of(&index),
+            edition: next_edition(),
             index,
             offset: 0,
             items: Vec::new(),
             found: Vec::new(),
             rows,
             chosen: 0,
+            cards: false,
+            thumbs: HashMap::new(),
             shown: None,
             asked: 0,
             trouble,
             said,
             back_to: 0,
             pressed: None,
-            turned_on: None,
+            offered: false,
             held: None,
             busy: false,
             fetch: None,
             finished: false,
         };
         ui.search();
+        // The first selection is at the top. update() reuses these rows.
+        if ui.typed().trim().is_empty() { ui.page(0, ui.fits()); }
         ui
     }
 
@@ -347,6 +398,8 @@ impl<W: View> Ui<W> {
                     Ok(all) => {
                         self.index = all.iter().map(|(id, state, _)| (*id, *state)).collect();
                         self.items = all.into_iter().map(Item::new).collect();
+                        // There can be copies it hadn't heard of. From the store, because reading leaves out a damaged one.
+                        if let (_expiry, Ok(kept), _) = self.core.keeper.index() { self.kept(&kept); }
                     }
                     Err(e) => {
                         self.items.clear();
@@ -357,6 +410,12 @@ impl<W: View> Ui<W> {
             self.found = find::find(&self.items, &typed);
         }
         self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
+    }
+
+    /// What Clear asks about: everything that's kept, with the ones that can't be read just now.
+    fn kept(&mut self, index: &[(u64, State)]) {
+        let set = set_of(index);
+        if set != self.set { (self.set, self.edition) = (set, next_edition()); }
     }
 
     pub fn current(&self) -> Option<&Item> {
@@ -397,6 +456,7 @@ impl<W: View> Ui<W> {
 
     /// How many lines there's room for.
     fn fits(&self) -> usize {
+        if self.cards { return CARDS; }
         let taken = self.trouble_tall();
         let height = if W::EMBEDDED { self.shape.room } else { tall(&self.shape, taken) };
         let body = (height - taken) / self.shape.rem - HEADER - FOOT - 1.4;
@@ -465,10 +525,15 @@ impl<W: View> Ui<W> {
                 self.page(from, fits);
             }
         }
+        if self.cards { self.read_thumbs(from, fits); }
         let win = &self.win;
         let showing: Vec<&Item> = self.found.iter().skip(from).take(fits).map(|i| &self.items[*i - self.offset]).collect();
         for (i, item) in showing.iter().enumerate() {
-            let row = row(item, now);
+            let mut row = row(item, now);
+            if self.cards {
+                row.words = card_words(item);
+                if let Some(picture) = self.thumbs.get(&item.id) { (row.picture, row.has_picture) = (picture.clone(), picture.size().width > 0); }
+            }
             if i < self.rows.row_count() { self.rows.set_row_data(i, row) } else { self.rows.push(row) }
         }
         while self.rows.row_count() > showing.len() {
@@ -477,7 +542,8 @@ impl<W: View> Ui<W> {
         win.set_from(from as i32);
         win.set_chosen(self.chosen as i32);
         win.set_count(self.found.len() as i32);
-        let (typed, all) = (typed.trim(), self.index.len());
+        // The list can lack one that couldn't be read. Clear would take it all the same, so it's counted.
+        let (typed, all) = (typed.trim(), self.set.len());
         win.set_found(match self.found.len() {
             0 => String::new(),
             n if !typed.is_empty() => format!("{} found", commas(n)),
@@ -493,12 +559,34 @@ impl<W: View> Ui<W> {
         win.set_manage(manage(&self.said, all));
         win.set_keep(self.said.keep as i32);
         win.set_all(all as i32);
-        win.set_loose(self.index.iter().filter(|(_, s)| !s.pinned).count() as i32);
+        win.set_loose(self.set.iter().filter(|(_, pinned)| !pinned).count() as i32);
+        win.set_edition(self.edition);
+        win.set_offer_number(self.firefox as i32);
+        win.set_offers(self.offers_on());
         self.describe(now);
     }
 
+    /// The pictures on the cards in sight. Each is read once, and forgotten when its card goes.
+    fn read_thumbs(&mut self, from: usize, fits: usize) {
+        let shown = self.found.iter().skip(from).take(fits).map(|i| &self.items[*i - self.offset]);
+        let wanted: Vec<u64> = shown.filter(|i| i.look() == Look::Picture).map(|i| i.id).collect();
+        self.thumbs.retain(|id, _| wanted.contains(id));
+        for id in wanted {
+            if self.thumbs.contains_key(&id) { continue; }
+            let small = self.core.keeper.with(|s| Ok(s.part_later(id, Part::Small))).ok().and_then(|read| read());
+            let picture = small.and_then(|b| picture::from_png(&b)).map(|p| drawn_as(&picture::card(&p)));
+            self.thumbs.insert(id, picture.unwrap_or_default());
+        }
+    }
+
+    /// Nothing is kept, and Enter would turn history on.
+    fn offers_on(&self) -> bool {
+        // A space on its own isn't a search, and the page says so too.
+        self.current().is_none() && !self.said.on && !self.said.unsaved && self.typed().trim().is_empty()
+    }
+
     fn note(&self, typed: &str) -> String {
-        if !self.found.is_empty() {
+        if !self.found.is_empty() || !self.trouble.is_empty() {
             return String::new();
         }
         if !typed.is_empty() {
@@ -522,6 +610,8 @@ impl<W: View> Ui<W> {
         let win = &self.win;
         let Some(item) = self.found.get(self.chosen).and_then(|i| self.items.get(i.checked_sub(self.offset)?)) else {
             self.shown = None;
+            self.asked = 0;
+            win.set_loading_picture(0);
             win.set_picture(Image::default());
             win.set_text(SharedString::new());
             win.set_about(SharedString::new());
@@ -539,7 +629,9 @@ impl<W: View> Ui<W> {
             return;
         }
         self.shown = Some(item.id);
-        self.asked += 1;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.asked = NEXT.fetch_add(1, Relaxed);
+        win.set_loading_picture(0);
         win.set_picture(Image::default());
         win.set_is_colour(false);
         win.set_text(SharedString::new());
@@ -548,12 +640,17 @@ impl<W: View> Ui<W> {
                 win.set_is_colour(true);
                 win.set_colour(paint(c));
             }
+            // It's on its card already.
+            Look::Picture if self.cards => {}
             Look::Picture => {
                 let id = item.id;
                 win.set_picture_wide(item.head.size[0] as f32 / self.shape.scale());
                 let Ok(read) = self.core.keeper.with(|s| Ok(s.part_later(id, Part::Small))) else { return };
                 if let Some(fetch) = &self.fetch {
-                    let _ = fetch.send((self.asked, Box::new(read)));
+                    let doer = self.core.doer.clone();
+                    if fetch.send((self.asked, Box::new(move || doer.before_preview().then(read).flatten()))).is_ok() {
+                        win.set_loading_picture(self.asked as i32);
+                    }
                 } else {
                     let picture = read().and_then(|b| picture::from_png(&b));
                     self.show_picture(self.asked, picture);
@@ -568,8 +665,9 @@ impl<W: View> Ui<W> {
         if number != self.asked {
             return; // he has moved on
         }
+        self.win.set_loading_picture(0);
         match picture {
-            Some(p) => self.win.set_picture(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.dots, p.wide, p.tall))),
+            Some(p) => self.win.set_picture(drawn_as(&p)),
             None => self.win.set_text("This picture was damaged on the disk, so it can't be shown.".into()),
         }
     }
@@ -577,15 +675,17 @@ impl<W: View> Ui<W> {
     /// Everything after a change to what's kept, staying on the same thing when it's still there.
     fn look_again(&mut self, id: Option<u64>) {
         self.items.clear();
-        self.index = self.core.keeper.index().unwrap_or_else(|e| {
+        let (_expiry, index, said) = self.core.keeper.index();
+        self.index = index.unwrap_or_else(|e| {
             self.trouble = format!("Rocker can't open what it kept: {e}");
             Vec::new()
         });
+        self.kept(&self.index.clone());
         self.search();
         if let Some(at) = id.and_then(|id| self.found.iter().position(|i| self.index[*i].0 == id)) {
             self.chosen = at;
         }
-        self.said = self.core.keeper.said();
+        self.said = said;
         self.update();
     }
 
@@ -629,16 +729,17 @@ impl<W: View> Ui<W> {
     }
 
     fn clear(&mut self, all: bool) {
-        self.clear_shown(all, None);
+        let shown = self.set.clone();
+        self.clear_shown(all, &shown);
     }
 
-    fn clear_shown(&mut self, all: bool, shown: Option<&[(u64, bool)]>) {
+    /// Only when what's kept is still what he was shown.
+    fn clear_shown(&mut self, all: bool, shown: &[(u64, bool)]) {
         self.firefox = 0;
-        let went = if let Some(shown) = shown { self.core.keeper.clear_shown(all, shown) }
-            else if all { self.core.keeper.wipe() } else { self.core.keeper.clear_unpinned() };
-        match went {
+        match self.core.keeper.clear_shown(all, shown) {
             Ok(()) => {
                 self.chosen = 0;
+                self.trouble.clear();
                 self.look_again(None);
             }
             Err(e) => {
@@ -674,7 +775,6 @@ impl<W: View> Ui<W> {
         self.firefox = 0;
         self.core.turn(on);
         self.look_again(None);
-        self.turned_on = on.then(Instant::now);
     }
 
     fn keep_for(&mut self, days: u32) {
@@ -691,12 +791,9 @@ impl<W: View> Ui<W> {
     }
 
     fn paste_as(&mut self, plain: bool) {
-        // A double Enter on Turn on mustn't paste the first old copy.
-        if self.turned_on.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS) { return; }
         let Some(item) = self.current() else {
-            if !plain && !self.said.on && !self.said.unsaved && self.typed().is_empty() {
-                self.turn(true);
-            }
+            // A fast Enter can come before he's seen that it turns history on.
+            if !plain && self.offers_on() && self.offered { self.turn(true); }
             return;
         };
         if self.busy || (plain && item.head.kind != Kind::Text) {
@@ -739,12 +836,21 @@ pub struct Targets {
     selected: Option<(u64, bool)>,
     /// What Delete and Ctrl+P act on. It follows the arrows before they're drawn.
     key: Option<(u64, bool)>,
+    /// What Enter copies: the one he saw, or the one his own typing or arrows reached since. A refresh never changes it.
+    enter: Option<u64>,
+    /// The list its arrows count in: the one he saw, or the one his typing made since.
+    list: Vec<u64>,
     order: Vec<(u64, bool)>,
     firefox: u32,
-    all: Vec<(u64, bool)>,
+    set: Vec<(u64, bool)>,
 }
 
 impl Ui<Page> {
+    /// Before the first drawing there's only Enter, for the newest copy.
+    pub fn opened(&self) -> Targets {
+        Targets { enter: self.current().map(|i| i.id), list: self.order().map(|o| o.0).collect(), ..Default::default() }
+    }
+
     pub fn targets(&self) -> Targets {
         let from = self.win.get_from() as usize;
         let all: Vec<_> = self.index.iter().map(|(id, state)| (*id, state.pinned)).collect();
@@ -754,9 +860,11 @@ impl Ui<Page> {
             rows: self.found.iter().skip(from).take(self.rows.row_count()).map(|i| all[*i]).collect(),
             selected,
             key: selected,
+            enter: selected.map(|s| s.0),
+            list: self.order().map(|o| o.0).collect(),
             order: self.order().collect(),
             firefox: self.firefox,
-            all,
+            set: self.set.clone(),
         }
     }
 
@@ -768,13 +876,30 @@ impl Ui<Page> {
     pub fn page_step(&mut self, seen: &mut Targets, by: i32, pages: bool) {
         self.step(by, pages);
         seen.key = self.current().map(|i| (i.id, i.state.pinned)).filter(|_| self.order().eq(seen.order.iter().copied()));
+        self.reached(seen);
+    }
+
+    /// Enter goes for the one his own key reached, unless the list has changed unseen.
+    fn reached(&self, seen: &mut Targets) {
+        seen.enter = self.current().map(|i| i.id).filter(|_| self.order().map(|o| o.0).eq(seen.list.iter().copied()));
     }
 
     pub fn page_input(&mut self, seen: &mut Targets, action: &str, arg: &str, n: usize) {
         let gone = "The list changed. Choose the item again.";
         match (action, arg) {
             ("do", "enter" | "enter-plain") => {
+                // A refresh can take the chosen copy away, and then another one is in its place.
+                if seen.enter != self.current().map(|i| i.id) { return self.say(gone.into()); }
+                // The last copy can go the same way. The page is empty then, and he may not have seen that Enter turns history
+                // on. Only the window knows what it drew, so it says so with the key.
+                if self.offers_on() && n == 0 { return; }
+                // It isn't so any more. It's only drawn afterwards, because the room it leaves can bring in a row that has
+                // gone, and then another copy is the chosen one before this one has been copied.
+                let was = self.trouble == gone;
+                if was { self.trouble.clear(); }
                 self.input("do", if arg == "enter" { "copy" } else { "plain" }, 0);
+                // Enter can end without a drawing: a picture has no plain text to copy.
+                if was && self.trouble.is_empty() { self.update(); }
                 return;
             }
             ("do", "key-pin" | "key-forget") => {
@@ -787,7 +912,7 @@ impl Ui<Page> {
                 return self.say("That copy is gone.".into());
             }
             ("clear", _) => {
-                self.clear_shown(n != 0, Some(&seen.all));
+                self.clear_shown(n != 0, &seen.set);
                 self.win.set_copied(0);
                 return;
             }
@@ -795,6 +920,7 @@ impl Ui<Page> {
                 if action == "pick" {
                     seen.selected = n.checked_sub(seen.from).and_then(|i| seen.rows.get(i)).copied();
                     seen.key = seen.selected;
+                    seen.enter = seen.selected.map(|s| s.0);
                 }
                 let Some((id, pinned)) = seen.selected else { return self.say(gone.into()) };
                 let Some(at) = self.found.iter().position(|&i| self.index[i].0 == id) else { return self.say(gone.into()) };
@@ -807,7 +933,15 @@ impl Ui<Page> {
             }
             _ => {}
         }
+        // Escape makes another list only when it clears what he typed. Otherwise it's still the one he saw, or one he didn't.
+        let another = action == "edit" || action == "escape" && !self.typed().is_empty();
         self.input(action, arg, n);
+        if another {
+            seen.list = self.order().map(|o| o.0).collect();
+        }
+        if another || action == "escape" {
+            self.reached(seen);
+        }
     }
 
     pub fn embedded(core: Arc<Core>, shape: Shape) -> Self {
@@ -816,9 +950,11 @@ impl Ui<Page> {
         ui
     }
 
-    pub fn layout(&mut self, shape: Shape) {
-        if shape != self.shape {
+    pub fn lay_out(&mut self, shape: Shape, cards: bool) {
+        if shape != self.shape || cards != self.cards {
             self.shape = shape;
+            self.cards = cards;
+            self.thumbs.clear();
             self.shown = None;
             self.update();
         }
@@ -827,22 +963,20 @@ impl Ui<Page> {
     /// The page never has a paste target. Put the selected copy back, leaving
     /// the page open. Preserve the normal and plain text formats of the picker.
     fn copy(&mut self, plain: bool) {
-        if self.turned_on.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS) { return; }
         let Some(item) = self.current() else {
-            if !plain && !self.said.on && !self.said.unsaved && self.typed().is_empty() {
-                self.turn(true);
-            }
+            if !plain && self.offers_on() { self.turn(true); }
             return;
         };
         if plain && item.head.kind != Kind::Text { return; }
-        match self.core.keeper.restore(item.id, &item.head, plain).and_then(|back| self.core.doer.put(back)) {
+        let id = item.id;
+        match self.core.keeper.restore(id, &item.head, plain).and_then(|back| self.core.doer.put(back)) {
             Ok(()) => {
                 self.trouble.clear();
                 self.update();
                 self.win.set_copied(self.win.get_copied().wrapping_add(1).max(1));
             }
             Err(e) => {
-                self.look_again(None);
+                self.look_again(Some(id));
                 self.say(format!("Couldn’t copy. {e}"));
             }
         }
@@ -904,7 +1038,19 @@ fn row(item: &Item, now: u64) -> Row {
         Look::Picture => ("picture", [0; 4]),
     };
     let from = item.head.from.as_str().into();
-    Row { name: find::dashes(&item.name()).into(), from, when: find::ago(item.state.when, now).into(), kind: kind.into(), colour: paint(colour), pinned: item.state.pinned, id: item.id as i32 }
+    Row { name: find::dashes(&item.name()).into(), from, when: find::ago(item.state.when, now).into(), kind: kind.into(), colour: paint(colour), pinned: item.state.pinned, id: item.id as i32, ..Default::default() }
+}
+
+/// What a card says: as much of the text as could fit on one, with its lines.
+fn card_words(item: &Item) -> SharedString {
+    match item.look() {
+        Look::Text | Look::Link => find::dashes(&find::shown(&item.head.text, 600)).into(),
+        _ => SharedString::new(),
+    }
+}
+
+fn drawn_as(p: &Picture) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.dots, p.wide, p.tall))
 }
 
 fn paint([r, g, b, a]: [u8; 4]) -> Color {
@@ -955,6 +1101,9 @@ fn foot(s: &Said) -> String {
 pub fn has_picture(ui: &Ui) -> bool {
     ui.current().is_some_and(|i| i.head.kind == Kind::Picture)
 }
+
+#[cfg(test)]
+mod page_tests;
 
 #[cfg(test)]
 mod tests {

@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 use crate::apps::{Com, Picture};
-use crate::core::{Core, How};
+use crate::core::{Core, How, short};
 use crate::find::{Does, Found, Icon, Kind, Results};
 use crate::preview::{self, Preview};
 use crate::stage::{self, HEADER, LINE, Screen, Shape};
@@ -30,6 +30,10 @@ mod made {
 }
 pub use made::{Kid, PeekWindow, RecentFile, SearchRow as Row, SearchWindow, T, Use};
 
+/// How long a row has to have been on the screen before a key can be meant for it.
+const SEEN: Duration = Duration::from_millis(150);
+/// If Windows never says a row was drawn, the keys work again after this.
+const UNDRAWN: Duration = Duration::from_secs(3);
 /// Two presses closer together than this are one press that bounced, not open and close.
 const BOUNCE: Duration = Duration::from_millis(300);
 
@@ -53,7 +57,7 @@ enum Fetch {
 enum Detail {
     Icon(String, u32),
     Preview(u64, Preview),
-    Recent(u64, Vec<PathBuf>),
+    Recent(u64, Result<Vec<PathBuf>, ()>),
 }
 
 // A page lives on a pipe worker. Only that worker may touch its Slint
@@ -96,12 +100,12 @@ fn page_fetchers(core: &Arc<Core>, notify: fn()) -> ([Sender<Fetch>; 2], PageWor
                         Detail::Icon(app, px)
                     }
                     Fetch::Preview(n, path, [w, h]) if selected(n) => {
-                        let p = preview::of(&path, w.min(1280), h.min(1280));
+                        let p = preview_for(&path, w.min(1280), h.min(1280));
                         if !selected(n) { continue; }
                         Detail::Preview(n, p)
                     }
                     Fetch::Recent(n, app) if selected(n) => {
-                        let files = core.doer.recent_files(&app);
+                        let files = recent_for(&core, &app);
                         if !selected(n) { continue; }
                         Detail::Recent(n, files)
                     }
@@ -120,10 +124,14 @@ crate::picker_view! {
     SearchWindow,
     typed: SharedString, set_typed, get_typed;
     reading: bool, set_reading;
+    looking: SharedString, set_looking;
+    detail_wait: SharedString, set_detail_wait;
+    selection: i32, set_selection;
     rows: ModelRc<Row>, set_rows;
     pinned: ModelRc<Row>, set_pinned;
     home: bool, set_home, get_home;
     all_apps: bool, set_all_apps;
+    asking_clear: bool, set_asking_clear, get_asking_clear;
     power_open: bool, set_power_open;
     confirm_power: SharedString, set_confirm_power;
     power_choice: i32, set_power_choice;
@@ -143,6 +151,7 @@ crate::picker_view! {
     left: i32, set_left;
     note: SharedString, set_note;
     trouble: SharedString, set_trouble;
+    working: bool, set_working;
     two: bool, set_two;
     name: SharedString, set_name;
     verb: SharedString, set_verb;
@@ -155,6 +164,43 @@ crate::picker_view! {
     kids: ModelRc<Kid>, set_kids;
     more_kids: i32, set_more_kids;
     uses: ModelRc<Use>, set_uses;
+}
+
+/// Longer than this and he'd wonder if the press did anything.
+pub const SLOW: Duration = Duration::from_millis(330);
+
+type Words = Arc<OnceLock<String>>;
+
+struct Busy {
+    since: Instant,
+    /// Said once by itself, in grey, when it's slow. Empty until it's known what's really being done.
+    doing: Words,
+    /// Said on each press until it ends.
+    again: String,
+    /// Said already, or he's gone on to something else.
+    said: bool,
+}
+
+/// A refresh, not he, put another row where the chosen one was.
+struct Replaced {
+    /// The last one that was drawn as chosen, for these words.
+    was: Option<Found>,
+    at: Instant,
+    /// When the new row was on the screen.
+    drawn: Option<Instant>,
+    /// The old row had just been asked for something, so another press is the second half of a double one.
+    tried: bool,
+}
+
+impl Replaced {
+    /// The new row has been on the screen long enough for a key to be meant for it. A window can be stuck for a while,
+    /// so the time only counts once it's drawn.
+    fn seen(&self) -> bool {
+        match self.drawn {
+            Some(since) => since.elapsed() >= if self.tried { stage::SECOND_PRESS } else { SEEN },
+            None => self.at.elapsed() >= UNDRAWN,
+        }
+    }
 }
 
 type PageJob = Box<dyn FnOnce(&Core) -> Result<(), String> + Send>;
@@ -173,10 +219,16 @@ pub struct Ui<W = SearchWindow> {
     pinned_rows: Rc<VecModel<Row>>,
     all_apps: bool,
     power: Option<usize>,
-    confirm: Option<(Power, Instant)>,
-    power_moved: Option<Instant>,
+    input: stage::Input,
+    confirm: Option<(Power, stage::Change)>,
+    power_moved: Option<stage::Change>,
     /// When a refresh last put something else under the buttons.
-    swapped: Option<Instant>,
+    swapped: Option<stage::Change>,
+    /// The row that was last asked for something, until he moves or types.
+    tried: Option<String>,
+    /// The chosen row as it was last drawn, until he moves or types.
+    painted: Option<Found>,
+    replaced: Option<Replaced>,
     /// The first row in sight at his last click. It stays, so a double-click lands on one row.
     held: Option<usize>,
     recent_files: Vec<PathBuf>,
@@ -184,9 +236,11 @@ pub struct Ui<W = SearchWindow> {
     /// Which row the preview is for, by what it does, and a number that goes up with each one asked for.
     shown: Option<String>,
     asked: u64,
+    // Snapshot before asking. Finishing between find() and paint must not turn a partial miss into a final answer.
+    looking: &'static str,
     trouble: String,
-    /// Something is being opened, so another Enter does nothing.
-    busy: bool,
+    /// What's being done now.
+    busy: Option<Busy>,
     /// What was asked for worked, so there's nothing more to do here.
     pub finished: bool,
     fetch: Option<[Sender<Fetch>; 2]>,
@@ -266,7 +320,8 @@ fn open(core: Arc<Core>, pressed: Instant) {
         }
     };
     ui.pressed = pressed;
-    ui.fetch = Some([fetcher(core.clone()), fetcher(core.clone())]);
+    ui.input = stage::Input::Window;
+    ui.work_apart();
     ui.update();
     // Only this one: the last thing a closed window hears is that it lost the keyboard, and the next may be open by then.
     let lost = move || {
@@ -299,14 +354,27 @@ fn open(core: Arc<Core>, pressed: Instant) {
             });
         }
     }
-    // What's open and what's installed may have changed since the last time.
+    // Start this after the first drawing request. It may outlast the file index.
     core.refresh(|| {
-        let _ = stage::run(|| with(Ui::look_again));
+        let _ = stage::run(|| with(|ui| { ui.look_again(); ui.watch_reading(); }));
+    });
+    with(|ui| {
+        if ui.core.catalogue_pending() {
+            ui.looking = ui.pending(true);
+            ui.win.set_reading(true);
+            ui.win.set_looking(ui.looking.into());
+            ui.win.set_note(Default::default());
+        }
     });
 }
 
 /// It's about to be drawn, so stop the clock just after.
 fn drawn() {
+    with(|ui| {
+        stage::clear_frame(ui.win.get_asking_clear());
+        for change in ui.changes() { change.drawing(); }
+        ui.drawn(Some(Instant::now()));
+    });
     if let Some((since, clock)) = CLOCK.take() {
         ASKED.store(since.elapsed().as_micros() as u64, Relaxed);
         Timer::single_shot(Duration::ZERO, move || clock.store(since.elapsed().as_micros() as u64, Relaxed));
@@ -344,6 +412,14 @@ fn latest(first: Fetch, inbox: &Receiver<Fetch>) -> Fetch {
     if matches!(first, Fetch::Preview(..) | Fetch::Recent(..)) { inbox.try_iter().last().unwrap_or(first) } else { first }
 }
 
+fn recent_for(core: &Core, app: &str) -> Result<Vec<PathBuf>, ()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.doer.recent_files(app))).unwrap_or(Err(()))
+}
+
+fn preview_for(path: &std::path::Path, w: u32, h: u32) -> Preview {
+    std::panic::catch_unwind(|| preview::of(path, w, h)).unwrap_or_else(|_| Preview { shut: true, ..Preview::default() })
+}
+
 fn answer(core: &Core, ask: Fetch) {
     match ask {
         Fetch::Icon(app, px) => {
@@ -352,11 +428,11 @@ fn answer(core: &Core, ask: Fetch) {
             }
         }
         Fetch::Preview(number, path, [w, h]) => {
-            let p = preview::of(&path, w, h);
+            let p = preview_for(&path, w, h);
             let _ = slint::invoke_from_event_loop(move || with(|ui| ui.show_preview(number, p)));
         }
         Fetch::Recent(number, app) => {
-            let recent = core.doer.recent_files(&app);
+            let recent = recent_for(core, &app);
             let _ = slint::invoke_from_event_loop(move || with(|ui| ui.show_recent(number, recent)));
         }
     }
@@ -367,6 +443,8 @@ impl Ui {
     pub fn new(core: Arc<Core>, shape: Shape, results: Results, before: impl FnOnce()) -> Result<Ui, slint::PlatformError> {
         before();
         let win = SearchWindow::new()?;
+        stage::clear_frame(false);
+        win.on_clear_press(stage::clear_press);
         rocker_theme::wear!(win, T);
         crate::stage::follow_theme(&win);
         win.global::<T>().set_rem(shape.rem);
@@ -374,7 +452,7 @@ impl Ui {
             CLOCK.set(Some((Instant::now(), &TYPED)));
             with(Ui::edited);
         });
-        win.on_move(|by, pages| with(|ui| ui.move_from_field(by, pages)));
+        win.on_move(|by, pages| with(|ui| ui.move_rows(by, pages)));
         win.on_pick(|i| with(|ui| ui.pick(i as usize)));
         win.on_escape(|| {
             let mut empty = false;
@@ -390,7 +468,7 @@ impl Ui {
         }));
         win.on_app_action(|action| with(|ui| ui.app_action(action.as_str())));
         win.on_recent_action(|i| with(|ui| ui.open_recent(i as usize)));
-        win.on_do(|what| with(|ui| ui.act(match what.as_str() {
+        win.on_do(|what| with(|ui| ui.row_action(match what.as_str() {
             "show" => How::ShowInFolder,
             "path" => How::CopyPath,
             _ => How::Enter,
@@ -422,27 +500,38 @@ impl<W: View> Ui<W> {
             all_apps: false,
             power: None,
             confirm: None,
+            input: stage::Input::Offscreen,
             power_moved: None,
             swapped: None,
+            tried: None,
+            painted: None,
+            replaced: None,
             held: None,
             recent_files: Vec::new(),
             chosen: 0,
             shown: None,
             asked: 0,
+            looking: "",
             trouble: String::new(),
-            busy: false,
+            busy: None,
             finished: false,
             fetch: None,
             waiting: Vec::new(),
             again: Timer::default(),
             pressed: Instant::now(),
         };
+        ui.looking = ui.pending(true);
         ui.add_pins();
         ui
     }
 
     pub fn typed(&self) -> String {
         self.win.get_typed().into()
+    }
+
+    /// Do the slow parts on threads of their own. Without this there's no window to keep quick, only a test.
+    pub fn work_apart(&mut self) {
+        self.fetch = Some([fetcher(self.core.clone()), fetcher(self.core.clone())]);
     }
 
     /// Type this, as if he had. For tests.
@@ -455,6 +544,8 @@ impl<W: View> Ui<W> {
         self.held = None;
         self.dismiss_power();
         self.power_moved = None;
+        self.untried();
+        self.moved_on();
         self.trouble.clear();
         self.win.set_key_target(0);
         self.chosen = 0;
@@ -464,6 +555,10 @@ impl<W: View> Ui<W> {
 
     /// Escape leaves a nested surface first, or closes the search.
     fn back(&mut self) -> bool {
+        if self.win.get_asking_clear() {
+            self.win.set_asking_clear(false);
+            return true;
+        }
         if self.power.is_some() {
             self.dismiss_power();
             return true;
@@ -475,8 +570,16 @@ impl<W: View> Ui<W> {
         false
     }
 
+    fn pending(&self, home: bool) -> &'static str {
+        if !self.all_apps && self.core.watch.shared.reading() { "Still reading file names." }
+        else if self.core.catalogue_pending() { "Still looking for apps." }
+        else if home && self.core.history_unread() && self.core.retrying_history() { "Still reading recent items." }
+        else { "" }
+    }
+
     fn search(&mut self) {
         let typed = self.typed();
+        self.looking = self.pending(typed.trim().is_empty());
         if typed.trim().is_empty() && self.all_apps {
             self.pin_count = 0;
             self.results = self.core.all_apps();
@@ -510,6 +613,7 @@ impl<W: View> Ui<W> {
     }
 
     fn toggle_power(&mut self) {
+        self.moved_on();
         self.power = self.power.is_none().then_some(0);
         self.confirm = None;
         self.win.set_key_target(2);
@@ -525,35 +629,45 @@ impl<W: View> Ui<W> {
 
     fn show_power(&self) {
         self.win.set_power_open(self.power.is_some());
-        self.win.set_confirm_power(self.confirm.map_or("", |(action, _)| action.name()).into());
+        self.win.set_confirm_power(self.confirm.as_ref().map_or("", |(action, _)| action.name()).into());
         self.win.set_power_choice(self.power.map_or(-1, |choice| choice as i32));
+    }
+
+    fn changes(&mut self) -> impl Iterator<Item = &mut stage::Change> {
+        self.confirm.iter_mut().map(|(_, c)| c).chain(&mut self.power_moved).chain(&mut self.swapped)
     }
 
     fn choose_power(&mut self, i: usize) {
         let Some(action) = Power::ALL.get(i).copied() else { return };
-        if self.busy { return; }
+        if self.still_working() { return; }
         let from_search = self.power.is_none();
-        if let Some((armed, since)) = self.confirm {
-            if action != armed || since.elapsed() < stage::SECOND_PRESS { return; }
+        if let Some((armed, since)) = &self.confirm {
+            if action != *armed || self.input.too_soon(since) { return; }
         } else if matches!(action, Power::Restart | Power::ShutDown) || (from_search && action == Power::Sleep) {
-            self.confirm = Some((action, Instant::now()));
+            self.confirm = Some((action, self.input.changed()));
             self.power = Some(i);
             self.show_power();
             return;
         }
         self.dismiss_power();
-        self.run_action(move |core| core.doer.power(action));
+        let doing = match action {
+            Power::Lock => "Still locking the PC.",
+            Power::Sleep => "Still putting the PC to sleep.",
+            Power::Restart => "Still restarting the PC.",
+            Power::ShutDown => "Still shutting down the PC.",
+        };
+        self.run_action(doing.into(), move |core| core.doer.power(action));
     }
 
     fn app_action(&mut self, action: &str) {
-        if self.swapped.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS) { return; }
+        if self.swapped.as_ref().is_some_and(|t| self.input.too_soon(t)) { return; }
         let Some(found) = self.current().filter(|r| r.kind == Kind::App).cloned() else { return };
         self.dismiss_power();
         if action == "admin" && self.win.get_can_admin() {
             self.act(How::Admin);
         } else if action == "location" {
             let Some(path) = self.core.app_path(&found.key) else { return };
-            self.run_action(move |core| core.doer.run(&crate::act::Deed::ShowInFolder(path)));
+            self.run_action(doing(&found, How::ShowInFolder), move |core| core.doer.run(&crate::act::Deed::ShowInFolder(path)));
         } else if action == "pin" {
             let apps = self.core.all_apps();
             if let Err(e) = self.pins.flip(&self.core.config.folder, &apps.rows, &found.key) {
@@ -563,18 +677,30 @@ impl<W: View> Ui<W> {
             self.shown = None;
             self.look_again();
         } else if action == "new" {
+            let doing = format!("Still opening a new window of {}.", short(&found.name));
             let deed = match found.does {
                 Does::Switch(_, id) => crate::act::Deed::App(id),
                 Does::Deed(deed) => deed,
                 _ => return,
             };
-            self.run_action(move |core| core.doer.run(&deed));
+            self.run_action(doing, move |core| core.doer.run(&deed));
         }
     }
 
     fn command(&mut self, command: &str) {
+        // Only an explicit answer from the question can clear. A second activation of the result never does.
+        if matches!(command, "clear-history" | "cancel-clear") {
+            if self.win.get_asking_clear() {
+                self.win.set_asking_clear(false);
+                if command == "clear-history" && let Some(row) = self.current().filter(|r| r.does == Does::Forget) {
+                    self.run_row(row.clone(), How::Enter);
+                }
+            }
+            return;
+        }
         match command {
             "tab" | "backtab" => {
+                self.moved_on();
                 let by = if command == "tab" { 1 } else { -1 };
                 if self.power.is_some() {
                     self.step(by, false);
@@ -614,20 +740,30 @@ impl<W: View> Ui<W> {
     fn open_recent(&mut self, i: usize) {
         self.dismiss_power();
         if let Some(path) = self.recent_files.get(i).cloned() {
-            self.run_action(move |core| core.open_recent(path));
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.run_action(format!("Still opening {}.", short(&name)), move |core| core.open_recent(path));
         }
     }
 
-    fn move_from_field(&mut self, by: i32, pages: bool) {
+    pub fn move_rows(&mut self, by: i32, pages: bool) {
         self.held = None;
-        if self.power.is_none() && self.chosen < self.pin_count && !pages {
-            let target = self.chosen.saturating_add_signed((by * 4) as isize);
-            self.choose(if target >= self.pin_count && self.results.rows.len() > self.pin_count { self.pin_count } else { target.min(self.pin_count - 1) });
-        } else if by < 0 && self.power.is_none() && self.chosen == self.pin_count && self.pin_count > 0 && !pages {
-            self.choose(self.pin_count.saturating_sub(4));
-        } else {
-            self.step(by, pages);
+        if self.pin_count == 0 || pages || self.power.is_some() {
+            return self.step(by, pages);
         }
+        // Cross the grid in four-column jumps, then move one row at a time.
+        let mut at = self.chosen;
+        for _ in 0..by.unsigned_abs() {
+            let next = if at < self.pin_count {
+                at.saturating_add_signed(4 * by.signum() as isize).min(self.pin_count)
+            } else if at == self.pin_count && by < 0 {
+                at.saturating_sub(4)
+            } else {
+                at.saturating_add_signed(by.signum() as isize)
+            };
+            if at == next { break; }
+            at = next;
+        }
+        self.choose(at);
     }
 
     /// Where a click on a power result would land, counting from the first visible row.
@@ -657,11 +793,23 @@ impl<W: View> Ui<W> {
                 };
             }
         }
-        if self.current().map(what) != had { self.swapped = Some(Instant::now()); }
+        if self.current().map(what) != had {
+            self.win.set_asking_clear(false);
+            let now = Instant::now();
+            self.swapped = Some(self.input.changed());
+            let tried = had.is_some() && had == self.tried;
+            // One change can come on top of another that was never drawn. What he saw is still the row from before both.
+            let before = self.replaced.take().filter(|r| !r.seen());
+            // Before anything was drawn for these words, Enter is for the best match, whichever that is.
+            if before.is_some() || tried || self.painted.is_some() {
+                let (was, tried) = before.map_or((self.painted.clone(), tried), |r| (r.was, tried || r.tried));
+                self.replaced = Some(Replaced { was, at: now, drawn: None, tried });
+            }
+        }
         self.update();
         // The mouse may already be on its way to what used to be here.
         if self.power_slot().is_some_and(|now| Some(now) != slot) {
-            self.power_moved = Some(Instant::now());
+            self.power_moved = Some(self.input.changed());
         }
     }
 
@@ -677,8 +825,11 @@ impl<W: View> Ui<W> {
         };
         let shared = &self.core.watch.shared;
         *shared.changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(tell));
-        if shared.reading() {
-            self.again.start(TimerMode::Repeated, Duration::from_millis(500), || with(Ui::look_again));
+        if shared.reading() || !self.looking.is_empty() {
+            self.again.start(TimerMode::SingleShot, Duration::from_millis(500), || with(|ui| {
+                ui.look_again();
+                ui.watch_reading();
+            }));
         } else {
             self.again.stop();
         }
@@ -697,17 +848,62 @@ impl<W: View> Ui<W> {
             return;
         }
         self.held = None;
-        let by = if pages { by * self.shape.fits(self.trouble_tall()) as i32 } else { by };
+        let by = if pages { by * self.rows.row_count().max(1) as i32 } else { by };
         self.choose((self.chosen as i32 + by).max(0) as usize);
     }
 
     fn pick(&mut self, i: usize) {
+        // A third click on the original result may cross the pipe before the
+        // question reaches the page. It hasn't selected a different item.
+        if self.win.get_asking_clear() && i == self.chosen { return; }
         self.held = Some(self.win.get_from() as usize);
         self.choose(i);
     }
 
+    /// What's chosen now is what he chose, so the next key is meant for it.
+    fn untried(&mut self) {
+        self.tried = None;
+        self.replaced = None;
+        self.painted = None;
+    }
+
+    /// The chosen row is on the screen since then.
+    pub fn drawn(&mut self, since: Option<Instant>) {
+        // Until he's had time to see it, a key is still for the row before it.
+        if let Some(r) = &mut self.replaced { r.drawn.get_or_insert(since.unwrap_or(r.at)); }
+        self.painted = self.current().cloned();
+    }
+
+    /// Every key that does something with the chosen row asks this first. If he can't have seen that row yet, the key is
+    /// for the one he saw, and that's chosen again. Yes when it has gone from the list, or Enter would now do something
+    /// else with it.
+    fn not_seen(&mut self) -> bool {
+        let Some(r) = self.replaced.as_ref().filter(|r| {
+            !r.seen() || self.swapped.as_ref().is_some_and(|change| {
+                self.input.before(change, if r.tried { stage::SECOND_PRESS } else { SEEN })
+            })
+        }) else { return false };
+        // The same app, path, or window, never one with the same name.
+        let same = |row: &Found, was: &Found| what(row) == what(was) && row.does == was.does;
+        if !r.tried
+            && let Some(was) = &r.was
+            && let Some(at) = self.results.rows.iter().position(|row| same(row, was))
+        {
+            self.choose(at);
+            return false;
+        }
+        // After a double press, what's said about the row that's gone stays.
+        if !r.tried {
+            self.trouble = "The list changed. Choose the item again.".into();
+            self.update();
+        }
+        true
+    }
+
     fn choose(&mut self, i: usize) {
         self.dismiss_power();
+        self.untried();
+        self.moved_on();
         self.chosen = i.min(self.results.rows.len().saturating_sub(1));
         self.win.set_key_target(0);
         self.update();
@@ -723,8 +919,49 @@ impl<W: View> Ui<W> {
     /// Say what went wrong. For tests too.
     pub fn say(&mut self, trouble: String) {
         self.trouble = trouble;
-        self.busy = false;
         self.look_again();
+    }
+
+    /// Say something's slow. For pictures.
+    pub fn say_slow(&mut self, doing: String) {
+        self.busy = Some(Busy { since: Instant::now() - SLOW, doing: Arc::new(doing.into()), again: String::new(), said: false });
+        self.say_if_slow();
+    }
+
+    fn still_working(&mut self) -> bool {
+        let Some(busy) = &mut self.busy else { return false };
+        busy.said = true;
+        self.trouble = busy.again.clone();
+        self.update();
+        true
+    }
+
+    /// One press is enough, so a slow action says so without another. Nothing's wrong yet, so it isn't in red.
+    fn say_if_slow(&mut self) {
+        let Some(busy) = self.busy.as_mut().filter(|b| !b.said && b.since.elapsed() >= SLOW) else { return };
+        let Some(doing) = busy.doing.get() else {
+            // It's decided in a moment. The page is asked to look again then, and the small window asks itself.
+            if self.page.is_none() { Timer::single_shot(Duration::from_millis(20), || with(Ui::say_if_slow)); }
+            return;
+        };
+        busy.said = true;
+        self.trouble = doing.clone();
+        self.update();
+    }
+
+    fn says_working(&self) -> bool {
+        self.busy.as_ref().is_some_and(|b| b.doing.get() == Some(&self.trouble))
+    }
+
+    /// He's typing, or choosing something else, so nothing more is said about the last thing unless he presses again.
+    fn moved_on(&mut self) {
+        self.win.set_asking_clear(false);
+        let says = self.says_working();
+        if let Some(busy) = &mut self.busy { busy.said = true; }
+        if says {
+            self.trouble.clear();
+            self.update();
+        }
     }
 
     /// Put everything on the window. The height comes from the results, not from which row is chosen, so nothing
@@ -732,7 +969,9 @@ impl<W: View> Ui<W> {
     pub fn update(&mut self) {
         let (win, rem) = (&self.win, self.shape.rem);
         win.set_trouble(self.trouble.as_str().into());
-        win.set_reading(self.core.watch.shared.reading());
+        win.set_working(self.says_working());
+        win.set_reading(!self.looking.is_empty());
+        win.set_looking(self.looking.into());
         let taken = self.trouble_tall();
         let rows = &self.results.rows;
         let typed = self.typed();
@@ -741,15 +980,16 @@ impl<W: View> Ui<W> {
         win.set_all_apps(self.all_apps);
         let pin_height = if home { if self.pin_count > 4 { 9.5 } else { 6.1 } } else { 0.0 };
         let header_extra = if home { 1.4 } else { 0.0 };
-        let fits = self.shape.fits(taken + rem * (pin_height + header_extra + 3.2));
+        let fits = self.shape.fits(rem * (pin_height + header_extra + 3.2), taken);
         let from = self.held.filter(|h| (*h..*h + fits).contains(&self.chosen)).unwrap_or((self.chosen + 1).saturating_sub(fits));
         let from = self.pin_count.max(from.min(rows.len().saturating_sub(fits)));
         let showing = &rows[from..rows.len().min(from + fits)];
         let left = self.results.count.saturating_sub(showing.len() + self.pin_count);
         let web = rows.first().is_some_and(|r| r.kind == Kind::Web);
-        let note = if web {
-            let reading = if self.core.watch.shared.reading() { " It's still reading file names, so there may be more in a moment." } else { "" };
-            format!("No app, setting, or file has that name. It looks in {}, and it doesn't look inside files.{reading}", self.core.looked_in())
+        let note = if !self.looking.is_empty() {
+            String::new()
+        } else if web {
+            format!("No app, setting, or file has that name. It looks in {}, and it doesn't look inside files.", self.core.looked_in())
         } else if home && rows.len() == self.pin_count {
             "Nothing recent yet".into()
         } else {
@@ -852,7 +1092,11 @@ impl<W: View> Ui<W> {
             return;
         }
         self.shown = key;
-        self.asked += 1;
+        // A worker from a closed popup can finish after a new one has opened.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.asked = NEXT.fetch_add(1, Relaxed);
+        win.set_selection(self.asked as i32);
+        win.set_detail_wait(Default::default());
         if let Some(page) = &self.page { page.selection.store(self.asked, Relaxed); }
         self.recent_files.clear();
         win.set_app_files(ModelRc::default());
@@ -877,7 +1121,9 @@ impl<W: View> Ui<W> {
             win.set_app_icon(picture);
             if let Some(id) = c.key.strip_prefix("app:").filter(|id| *id != "recycle-bin") {
                 if let Some([_, previews]) = &self.fetch {
-                    let _ = previews.send(Fetch::Recent(self.asked, id.into()));
+                    if previews.send(Fetch::Recent(self.asked, id.into())).is_ok() {
+                        win.set_detail_wait("Still looking for recent files.".into());
+                    }
                 } else {
                     self.show_recent(self.asked, self.core.doer.recent_files(id));
                 }
@@ -898,7 +1144,9 @@ impl<W: View> Ui<W> {
         let Some(path) = c.path().map(PathBuf::from) else { return };
         let size = [self.shape.wide / 2.4, tall - HEADER * self.shape.rem].map(|v| (v * self.shape.scale()) as u32);
         if let Some([_, previews]) = &self.fetch {
-            let _ = previews.send(Fetch::Preview(self.asked, path, size));
+            if previews.send(Fetch::Preview(self.asked, path, size)).is_ok() {
+                win.set_detail_wait("Still loading the preview.".into());
+            }
         } else {
             let [w, h] = size;
             self.show_preview(self.asked, preview::of(&path, w, h));
@@ -917,8 +1165,10 @@ impl<W: View> Ui<W> {
         self.win.set_app_state(state.into());
     }
 
-    fn show_recent(&mut self, number: u64, files: Vec<PathBuf>) {
+    fn show_recent(&mut self, number: u64, files: Result<Vec<PathBuf>, ()>) {
         if number != self.asked { return; }
+        self.win.set_detail_wait(Default::default());
+        let files = files.unwrap_or_default();
         let rows: Vec<_> = files.iter().map(|path| RecentFile {
             name: said(&path.file_name().unwrap_or_default().to_string_lossy()),
             when: day(self.core.last_used(path).min(u32::MAX as u64) as u32).into(),
@@ -932,6 +1182,7 @@ impl<W: View> Ui<W> {
             return; // he has moved on
         }
         let win = &self.win;
+        win.set_detail_wait(Default::default());
         if p.gone {
             return win.set_changed("It isn't there any more".into());
         }
@@ -945,16 +1196,21 @@ impl<W: View> Ui<W> {
         win.set_kids(ModelRc::new(VecModel::from(kids)));
     }
 
-    /// Do it away from the window's thread, because starting an app can take a while. It closes when that worked.
+    /// A pick can be followed by a queued double-click on a replacement row.
+    fn row_action(&mut self, how: How) {
+        if self.swapped.as_ref().is_some_and(|change| self.input.too_soon(change)) { return; }
+        self.act(how);
+    }
+
     pub fn act(&mut self, how: How) {
         // Only the confirmation button or a fresh Enter can confirm, never a second click on the result.
-        if self.power.is_some() { return; }
+        if self.power.is_some() || self.not_seen() { return; }
         let Some(row) = self.current().cloned() else { return };
-        if self.busy || (matches!(how, How::ShowInFolder | How::CopyPath) && row.path().is_none()) {
+        if matches!(how, How::ShowInFolder | How::CopyPath) && row.path().is_none() {
             return;
         }
         if (row.kind == Kind::Web || matches!(row.does, Does::Power(_)))
-            && self.power_moved.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS)
+            && self.power_moved.as_ref().is_some_and(|t| self.input.too_soon(t))
         {
             return;
         }
@@ -964,16 +1220,43 @@ impl<W: View> Ui<W> {
             }
             return;
         }
-        let typed = self.typed();
-        self.run_action(move |core| core.pick(&typed, &row, how));
+        if row.does == Does::Forget {
+            if how == How::Enter && !self.still_working() {
+                if !self.win.get_asking_clear() { stage::clear_frame(false); }
+                self.win.set_asking_clear(true);
+            }
+            return;
+        }
+        self.run_row(row, how);
     }
 
-    fn run_action(&mut self, job: impl FnOnce(&Core) -> Result<(), String> + Send + 'static) {
-        if self.busy { return; }
+    fn run_row(&mut self, row: Found, how: How) {
+        let typed = self.typed();
+        // An app may have opened or closed since its row was drawn, so what's said comes from what's really done with it.
+        let app = how == How::Enter && matches!(row.does, Does::Switch(..) | Does::Deed(crate::act::Deed::App(_)));
+        let words = if app { Words::default() } else { Arc::new(doing(&row, how).into()) };
+        let said = words.clone();
+        self.run_saying(words, move |core| core.pick_and_tell(&typed, &row, how, &|switches| {
+            let name = short(&row.name);
+            let _ = said.set(if switches { format!("Still switching to {name}.") } else { format!("Still opening {name}.") });
+        }));
+    }
+
+    fn run_action(&mut self, doing: String, job: impl FnOnce(&Core) -> Result<(), String> + Send + 'static) {
+        self.run_saying(Arc::new(doing.into()), job);
+    }
+
+    fn run_saying(&mut self, doing: Words, job: impl FnOnce(&Core) -> Result<(), String> + Send + 'static) {
+        if self.still_working() { return; }
+        self.tried = self.current().map(what);
+        let again = match self.current().filter(|row| row.kind == Kind::App) {
+            Some(row) => format!("Still working on {}. Try again in a moment.", row.name),
+            None => "Still working on the previous action. Try again in a moment.".into(),
+        };
         // A shell action can wait on a Windows question for as long as it
         // takes to answer it. Let the page draw before asking Windows.
         if self.page.is_some() {
-            self.busy = true;
+            self.busy = Some(Busy { since: Instant::now(), doing, again, said: false });
             self.after_reply = Some(Box::new(job));
             return;
         }
@@ -985,7 +1268,9 @@ impl<W: View> Ui<W> {
             }
             return;
         }
-        self.busy = true;
+        self.busy = Some(Busy { since: Instant::now(), doing, again, said: false });
+        // The window may have closed, or be busy with something else by then.
+        Timer::single_shot(SLOW + Duration::from_millis(5), || with(Ui::say_if_slow));
         let core = self.core.clone();
         let pressed = self.pressed;
         let work = move || {
@@ -995,6 +1280,7 @@ impl<W: View> Ui<W> {
                 let mut worked = false;
                 with(|ui| {
                     if ui.pressed == pressed {
+                        ui.busy = None;
                         match result {
                             Ok(()) => worked = true,
                             Err(e) => ui.say(e),
@@ -1007,7 +1293,52 @@ impl<W: View> Ui<W> {
             });
         };
         if let Err(e) = std::thread::Builder::new().name("search-do".into()).spawn(work) {
+            self.busy = None;
             self.say(format!("That didn't work: {e}."));
+        }
+    }
+}
+
+/// What's said while this takes long. It's what the row said it would do. For Enter on an app, `act` waits for what's decided.
+fn doing(row: &Found, how: How) -> String {
+    let name = short(&row.name);
+    match how {
+        How::Admin => format!("Still opening {name} as administrator."),
+        How::ShowInFolder => format!("Still showing {name} in its folder."),
+        How::CopyPath => format!("Still copying the path of {name}."),
+        How::Enter => match row.kind {
+            Kind::Web => "Still opening the web search.".into(),
+            Kind::Sum => format!("Still copying {name}."),
+            _ if row.does == Does::Forget => "Still clearing search history.".into(),
+            // One of its windows, not the app.
+            _ if row.verb.starts_with("Switch") => format!("Still switching to {name}."),
+            _ if row.verb.starts_with("Open") => format!("Still opening {name}."),
+            // Such as "Put on" or "Turn off".
+            _ => format!("Still working on {name}."),
+        },
+    }
+}
+
+/// Several projects can open the same program, and a project's newest chat
+/// can change while the pointer is down. Neither tells us which project it is.
+#[derive(Clone)]
+pub(crate) enum Target {
+    Project(String),
+    Command(Does),
+}
+
+impl From<&Found> for Target {
+    fn from(row: &Found) -> Self {
+        if row.kind == Kind::T3 { Self::Project(row.key.clone()) } else { Self::Command(row.does.clone()) }
+    }
+}
+
+impl Target {
+    pub(crate) fn position(&self, rows: &[Found]) -> Option<usize> {
+        match self {
+            Self::Project(key) => rows.iter().position(|r| r.kind == Kind::T3 && r.key == *key),
+            Self::Command(command) => rows.iter().position(|r| r.kind != Kind::T3 && r.does == *command)
+                .or_else(|| rows.iter().position(|r| same_app(r, command))),
         }
     }
 }
@@ -1015,8 +1346,8 @@ impl<W: View> Ui<W> {
 /// The commands behind the visible rows, including pins above the scrolled list.
 #[derive(Default)]
 pub struct Targets {
-    rows: HashMap<usize, Does>,
-    selected: Option<Does>,
+    rows: HashMap<usize, Target>,
+    selected: Option<Target>,
     recent: Vec<PathBuf>,
     pin: SharedString,
 }
@@ -1024,33 +1355,19 @@ pub struct Targets {
 /// A page owns its selection and the exact results that were drawn. Work
 /// happens on its own thread. There is no popup to close after a command.
 impl Ui<Page> {
-    pub fn move_rows(&mut self, by: i32, pages: bool) {
-        if self.pin_count == 0 || pages || self.power.is_some() {
-            return self.move_from_field(by, pages);
-        }
-        // Cross the grid in four-column jumps, then move one row per key.
-        let mut at = self.chosen;
-        for _ in 0..by.unsigned_abs() {
-            let next = if at < self.pin_count {
-                at.saturating_add_signed(4 * by.signum() as isize).min(self.pin_count)
-            } else if at == self.pin_count && by < 0 {
-                at.saturating_sub(4)
-            } else {
-                at.saturating_add_signed(by.signum() as isize)
-            };
-            if at == next { break; }
-            at = next;
-        }
-        self.held = None;
-        self.choose(at);
+    pub fn page_press(&mut self, serial: u64, sent: Option<i32>, frame: Option<(u64, i32)>) {
+        self.input = stage::Input::Page { serial, sent };
+        for change in self.changes() { change.painted(frame); }
     }
 
-    pub fn targets(&self) -> Targets {
+    /// Only for a list that reached the main window. The paint time for guarded actions comes with page_press.
+    pub fn targets(&mut self) -> Targets {
+        self.drawn(None);
         let from = self.win.get_from() as usize;
         let slots = (0..self.pin_count).chain(from..from + self.rows.row_count());
         Targets {
-            rows: slots.map(|i| (i, self.results.rows[i].does.clone())).collect(),
-            selected: self.current().map(|f| f.does.clone()),
+            rows: slots.map(|i| (i, Target::from(&self.results.rows[i]))).collect(),
+            selected: self.current().map(Target::from),
             recent: self.recent_files.clone(),
             pin: self.win.app_pin.borrow().clone(),
         }
@@ -1066,8 +1383,7 @@ impl Ui<Page> {
             }
             let gone = "The list changed. Choose the item again.";
             let Some(target) = &seen.selected else { return self.say(gone.into()) };
-            let Some(at) = self.results.rows.iter().position(|r| r.does == *target)
-                .or_else(|| self.results.rows.iter().position(|r| same_app(r, target))) else { return self.say(gone.into()) };
+            let Some(at) = target.position(&self.results.rows) else { return self.say(gone.into()) };
             if action == "pick" { n = at; }
             else if self.chosen != at { self.pick(at); }
             if action == "recent-action" {
@@ -1120,15 +1436,26 @@ impl Ui<Page> {
         let (tx, rx) = channel();
         self.result = Some(rx);
         let core = self.core.clone();
+        let (working, done) = channel::<()>();
+        let doing = self.busy.as_ref().map(|b| b.doing.clone());
+        let _ = std::thread::Builder::new().name("page wait".into()).spawn(move || {
+            let mut wait = SLOW;
+            while done.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                if doing.as_ref().is_none_or(|words| words.get().is_some()) { return refresh(); }
+                wait = Duration::from_millis(20);
+            }
+        });
         let launch = move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _com = Com::new();
                 job(&core)
             })).unwrap_or_else(|_| Err("That action couldn't finish. Try again.".into()));
+            drop(working);
             if tx.send(result).is_ok() { refresh(); }
         };
         if let Err(e) = std::thread::Builder::new().name("page action".into()).spawn(launch) {
             self.result = None;
+            self.busy = None;
             self.say(format!("That didn't work: {e}."));
             refresh();
         }
@@ -1145,9 +1472,10 @@ impl Ui<Page> {
         }
         if let Some(rx) = &self.result && let Ok(result) = rx.try_recv() {
             self.result = None;
-            self.busy = false;
+            self.busy = None;
             self.trouble = result.err().unwrap_or_default();
         }
+        self.say_if_slow();
         self.finished = false;
         match action {
             "edit" => self.type_in(arg),
@@ -1158,7 +1486,7 @@ impl Ui<Page> {
                 }
                 self.look_again();
             }
-            "up" | "down" => self.move_from_field(if action == "up" { -1 } else { 1 }, n != 0),
+            "up" | "down" => self.move_rows(if action == "up" { -1 } else { 1 }, n != 0),
             "pick" if n < self.results.rows.len() => self.pick(n),
             "escape" => { if !self.back() { self.type_in(""); } }
             "apps" => self.toggle_apps(),
@@ -1170,7 +1498,7 @@ impl Ui<Page> {
             "do" => match arg {
                 "show" => self.act(How::ShowInFolder),
                 "path" => self.act(How::CopyPath),
-                "run" => self.act(How::Enter),
+                "run" => self.row_action(How::Enter),
                 _ => {}
             },
             _ => {}
@@ -1302,4 +1630,33 @@ pub fn day(when: u32) -> String {
     let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(here.wMonth.clamp(1, 12) - 1) as usize];
     let year = if here.wYear == now.wYear { String::new() } else { format!(" {}", here.wYear) };
     format!("{} {month}{year}, {:02}:{:02}", here.wDay, here.wHour, here.wMinute)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_slow_is_said_in_the_rows_own_words() {
+        let row = |kind, name: &str, verb: &str| Found {
+            kind, name: name.into(), near: String::new(), verb: verb.into(), icon: Icon::Basic(Basic::File),
+            does: Does::Thing(String::new()), key: String::new(), place: String::new(), when: 0, memory: false,
+        };
+        let app = row(Kind::App, "Notebook", "Open");
+        // Enter on an app isn't here, because the row can't say what that comes to. That's in tests/walk.rs.
+        for (row, how, words) in [
+            (&row(Kind::Window, "Notebook, plans", "Switch to"), How::Enter, "Still switching to Notebook, plans."),
+            (&row(Kind::File, "packing list.txt", "Open"), How::Enter, "Still opening packing list.txt."),
+            (&row(Kind::T3, "harbor-map", "Open in T3"), How::Enter, "Still opening harbor-map."),
+            (&row(Kind::Own, "Evening look", "Put on"), How::Enter, "Still working on Evening look."),
+            (&row(Kind::Sum, "105", "Copy"), How::Enter, "Still copying 105."),
+            (&row(Kind::Web, "Search the web for \"tides\"", "Search"), How::Enter, "Still opening the web search."),
+            (&Found { does: Does::Forget, ..row(Kind::Own, "Clear search history", "Clear") }, How::Enter, "Still clearing search history."),
+            (&app, How::Admin, "Still opening Notebook as administrator."),
+            (&app, How::ShowInFolder, "Still showing Notebook in its folder."),
+            (&row(Kind::File, "packing list.txt", "Open"), How::CopyPath, "Still copying the path of packing list.txt."),
+        ] {
+            assert_eq!(doing(row, how), words);
+        }
+    }
 }

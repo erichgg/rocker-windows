@@ -44,9 +44,16 @@ impl Settings {
     }
 
     fn load(file: &Path) -> Settings {
-        let Ok(text) = fs::read_to_string(file) else {
-            // When it's there but can't be read, nothing goes sooner than he may have asked for.
-            return Settings { on: false, keep: if file.exists() { 30 } else { 7 }, skipped: (0, 0), ignore: Vec::new() };
+        // When it's there but can't be read, nothing goes sooner than he may have asked for.
+        Self::read(file).unwrap_or_else(|_| Settings { on: false, keep: 30, skipped: (0, 0), ignore: Vec::new() })
+    }
+
+    fn read(file: &Path) -> io::Result<Settings> {
+        let text = match fs::read_to_string(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Settings { on: false, keep: 7, skipped: (0, 0), ignore: Vec::new() });
+            }
+            other => other?,
         };
         let value = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('=')?.parse::<u64>().ok());
         let keep = value("keep").map(|k| k as u32).filter(|k| DAYS.contains(k)).unwrap_or(30);
@@ -55,7 +62,19 @@ impl Settings {
         let mut switches = text.lines().filter(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "on"));
         let on = switches.next() == Some("on=1") && switches.next().is_none()
             && matches!(file.with_extension("off").try_exists(), Ok(false));
-        Settings { on, keep, skipped: (value("day").unwrap_or(0), value("skipped").unwrap_or(0) as u32), ignore }
+        Ok(Settings { on, keep, skipped: (value("day").unwrap_or(0), value("skipped").unwrap_or(0) as u32), ignore })
+    }
+
+    // The installer and the tray share both settings.txt and its staging files.
+    // Windows releases the exclusive handle even if its owner exits mid-save.
+    fn lock_file(file: &Path) -> io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+        let path = file.with_extension("lock");
+        crate::store::retry_for(std::time::Duration::from_millis(500), || {
+            fs::File::options().write(true).create(true).truncate(false).share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0).open(&path)
+        })
     }
 
     fn save(&self, file: &Path) -> io::Result<()> {
@@ -90,6 +109,7 @@ struct Policy {
     firefox: u32,
     settings: Settings,
     unsaved: bool,
+    pending_off: bool,
     cleared_at: Option<u64>,
     session: u64,
     // Removing an exclusion cannot revive an older copy. Only remember changes since opt-in.
@@ -125,6 +145,9 @@ pub struct Keeper {
     clock: fn() -> u64,
     host: Arc<dyn Host>,
     policy: Mutex<Policy>,
+    /// `policy.settings.on` again. That lock is held while a copy is written, and the tray asks this every second on the thread
+    /// that answers his keys and clicks, so it must never wait for the disk.
+    on: AtomicBool,
     /// Nothing when the files couldn't be opened. It's tried again each time something is copied.
     store: Mutex<Option<Store>>,
     /// Copies there wasn't room for on the disk, still in memory.
@@ -157,11 +180,14 @@ impl Keeper {
     pub fn start(folder: &Path, clock: fn() -> u64, host: Arc<dyn Host>) -> Arc<Keeper> {
         let (asks, inbox) = channel();
         let file = folder.join("settings.txt");
+        let settings = Settings::load(&file);
         let keeper = Arc::new(Keeper {
+            on: AtomicBool::new(settings.on),
             policy: Mutex::new(Policy {
                 firefox: 0,
-                settings: Settings::load(&file),
+                settings,
                 unsaved: file.with_extension("off").exists(),
+                pending_off: false,
                 cleared_at: None,
                 session: 0,
                 removed: Vec::new(),
@@ -364,14 +390,32 @@ impl Keeper {
         self.alarm.set(due.into_iter().chain(stuck).min().map(|d| d.max(now + 60)));
     }
 
-    /// Change a setting and save it.
-    pub fn change(&self, how: impl FnOnce(&mut Settings)) {
+    /// Change a setting for this session. Return whether it was saved for the next one too.
+    pub fn change(&self, how: impl FnOnce(&mut Settings)) -> bool {
         let mut p = lock(&self.policy);
         let before = p.settings.clone();
+        let update = fs::create_dir_all(&self.folder)
+            .and_then(|_| Settings::lock_file(&self.file))
+            .map(|guard| (guard, match Settings::read(&self.file) {
+                // What's in it isn't text, so it holds no choices to lose. Left alone it would block every later save.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    let vetoed = !matches!(self.file.with_extension("off").try_exists(), Ok(false));
+                    Ok(Settings { on: before.on && !vetoed, ..before.clone() })
+                }
+                other => other,
+            }));
+        if let Ok((_, Ok(fresh))) = &update {
+            p.settings = fresh.clone();
+            // A skipped-copy count mustn't turn history back on after a failed switch-off.
+            if p.pending_off { p.settings.on = false; }
+        }
+        let was_off = !p.settings.on;
         how(&mut p.settings);
-        let changed = before.on != p.settings.on || before.ignore != p.settings.ignore;
+        self.on.store(p.settings.on, Relaxed);
+        let ended = before.on && (was_off || !p.settings.on);
+        let changed = ended || before.on != p.settings.on || before.ignore != p.settings.ignore;
         if changed { p.firefox = 0; }
-        if before.on && !p.settings.on {
+        if ended {
             p.session += 1;
             p.removed.clear();
         } else if changed && before.on {
@@ -381,16 +425,30 @@ impl Keeper {
                 }
             }
         }
-        let _ = fs::create_dir_all(&self.folder);
-        let result = p.settings.save(&self.file);
+        let result = update.and_then(|(_guard, latest)| {
+            if let Err(error) = latest {
+                // Don't replace choices we couldn't read. An explicit off must still veto an old opt-in.
+                if !p.settings.on { fs::write(self.file.with_extension("off"), "on=0\n")?; }
+                return Err(error);
+            }
+            p.settings.save(&self.file)
+        });
         p.unsaved = result.is_err();
+        p.pending_off = p.unsaved && !p.settings.on && !self.file.with_extension("off").exists();
         drop(p);
         if changed {
             self.look();
         }
         if let Err(e) = result {
             self.host.log(&format!("clipboard: FAILED to save its settings: {e}"));
+            return false;
         }
+        true
+    }
+
+    /// Whether he has it on. It never waits.
+    pub fn is_on(&self) -> bool {
+        self.on.load(Relaxed)
     }
 
     pub fn settings(&self) -> Settings {
@@ -407,6 +465,7 @@ impl Keeper {
     // locks in the same order as keep(), and don't block settings during I/O.
     fn clear(&self, shown: Option<&[(u64, bool)]>, erase: impl FnOnce(&mut Store) -> io::Result<()>) -> io::Result<()> {
         let mut waiting = lock(&self.waiting);
+        let retained = self.retained();
         let mut cancel = || {
             let mut policy = lock(&self.policy);
             policy.firefox = 0;
@@ -416,15 +475,23 @@ impl Keeper {
             waiting.clear();
         };
         let result = if let Some(rows) = shown {
-            self.with(|s| {
+            let mut opened = false;
+            let result = self.with(|s| {
+                opened = true;
                 // Check and erase under one lock. A confirmation belongs to
-                // this set of copies, not just its count.
-                if s.len() != rows.len() || !rows.iter().all(|&(id, pin)| s.state(id).is_some_and(|state| state.pinned == pin)) {
+                // this set of copies, not just its count. One that's due is
+                // only waiting to go, and he isn't shown it.
+                let shown: std::collections::HashMap<_, _> = rows.iter().copied().collect();
+                if !rows.iter().all(|&(id, pin)| s.state(id).is_some_and(|state| state.pinned == pin))
+                    || s.index().iter().any(|(id, state)| retained(state) && !shown.contains_key(id)) {
                     return Err(io::Error::other("The list changed. Check it before clearing."));
                 }
                 cancel();
                 erase(s)
-            })
+            });
+            // He did ask for these to go. Only a question that isn't true any more leaves what's waiting alone.
+            if !opened { cancel(); }
+            result
         } else {
             cancel(); // Even a failed store open must revoke pending copies.
             self.with(erase)
@@ -452,13 +519,23 @@ impl Keeper {
         move |s| s.pinned || s.since.saturating_add(keep) > now
     }
 
-    /// Pin and time are enough to put the rows in order before unlocking any.
-    pub(crate) fn index(&self) -> io::Result<Vec<(u64, State)>> {
+    /// Keep the guard through the first page read. Otherwise checking expiry
+    /// can take the store lock between listing the copies and reading them.
+    pub(crate) fn index(&self) -> (impl Drop + use<>, io::Result<Vec<(u64, State)>>, Said) {
+        struct Check(Sender<Ask>);
+        impl Drop for Check {
+            fn drop(&mut self) {
+                let _ = self.0.send(Ask::Look);
+            }
+        }
+        let check = Check(lock(&self.asks).clone());
         let retained = self.retained();
-        let mut all = self.with(|store| Ok(store.index()))?;
-        all.retain(|(_, s)| retained(s));
-        self.look();
-        Ok(all)
+        let (mut all, status) = match self.with(|s| Ok((s.index(), (s.full(), s.health.clone())))) {
+            Ok((rows, status)) => (Ok(rows), Some(status)),
+            Err(e) => (Err(e), None),
+        };
+        if let Ok(rows) = &mut all { rows.retain(|(_, s)| retained(s)); }
+        (check, all, self.status(status))
     }
 
     /// Everything that isn't due to go. Forgetting is the other thread's work, so this never waits for it.
@@ -471,19 +548,24 @@ impl Keeper {
     }
 
     pub fn said(&self) -> Said {
+        self.status(self.with(|s| Ok((s.full(), s.health.clone()))).ok())
+    }
+
+    fn status(&self, status: Option<(bool, Health)>) -> Said {
         let (s, unsaved) = {
             let p = lock(&self.policy);
             (p.settings.clone(), p.unsaved)
         };
         let today = win::today((self.clock)());
-        let (full, health) = self.with(|s| Ok((s.full(), s.health.clone()))).unwrap_or_default();
+        let broken = status.is_none();
+        let (full, health) = status.unwrap_or_default();
         Said {
             on: s.on,
             keep: s.keep,
             skipped: if s.skipped.0 == today { s.skipped.1 } else { 0 },
             waiting: lock(&self.waiting).len(),
             full,
-            broken: lock(&self.store).is_none(),
+            broken,
             unsaved,
             health,
         }
@@ -491,7 +573,10 @@ impl Keeper {
 
     /// What went wrong with the files since last time, said once. Nothing when all is well.
     pub fn news(&self) -> String {
-        let health = self.said().health;
+        self.news_for(&self.said().health)
+    }
+
+    pub(crate) fn news_for(&self, health: &Health) -> String {
         let news = match health.lost {
             _ if health.locked_out => "Windows couldn't unlock what was kept before, so this is a new list.".into(),
             0 => return String::new(),

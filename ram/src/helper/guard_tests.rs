@@ -32,7 +32,7 @@ fn rule_1_only_three_addresses_exist() {
 fn rule_2_nothing_is_touched_when_write_protection_is_off() {
     let fake = Fake::at([0x71, 0x73]);
     fake.0.borrow_mut().protected = false;
-    let why = Guard::new(fake.clone(), &[]).err().unwrap();
+    let why = Guard::new(fake.clone(), &[], For::Colour).err().unwrap();
     assert!(why.contains("SPD Write Disable is off"), "{why}");
     assert!(fake.0.borrow().sent.is_empty());
 }
@@ -41,7 +41,7 @@ fn rule_2_nothing_is_touched_when_write_protection_is_off() {
 fn nothing_is_touched_on_another_controller() {
     let fake = Fake::at([0x71, 0x73]);
     fake.0.borrow_mut().controller = 0x7A24_8086;
-    assert!(Guard::new(fake.clone(), &[]).is_err());
+    assert!(Guard::new(fake.clone(), &[], For::Colour).is_err());
     assert!(fake.0.borrow().sent.is_empty());
 }
 
@@ -75,7 +75,7 @@ fn rule_5_only_the_one_chip_by_name() {
 #[test]
 fn a_name_does_not_stand_in_for_counting() {
     let fake = Fake::at([0x71, 0x73]);
-    let mut g = Guard::new(fake.clone(), &[Place::First]).unwrap();
+    let mut g = Guard::new(fake.clone(), &[Place::First], For::Colour).unwrap();
     assert!(g.write(Place::First, DIRECT, &[1]).is_err(), "it was named in an earlier command, but hasn't counted in this one");
     assert!(g.is_light_chip(Place::First).unwrap());
     g.write(Place::First, DIRECT, &[1]).unwrap();
@@ -157,4 +157,18 @@ fn a_lost_reply_cancels_the_old_proof_and_never_repeats_a_completed_move() {
         assert_eq!(next.named(), &Place::STICKS);
         assert_eq!(fake.written(), [(0x77, 0x80F8, vec![1]), (0x77, 0x80F9, vec![0xE2]), (0x77, 0x80F8, vec![3]), (0x77, 0x80F9, vec![0xE6])]);
     }
+}
+
+#[test]
+fn a_look_can_write_nothing_even_to_a_chip_it_knows() {
+    let fake = Fake::at([0x71, 0x73]);
+    let mut g = Guard::new(fake.clone(), &[], For::Look).unwrap();
+    g.prove_sticks().unwrap();
+    assert_eq!(g.read(Place::First, EFFECT), Ok(5));
+    for at in crate::fake::PLACES {
+        for (register, bytes) in [(DIRECT, &[1][..]), (APPLY, &[1]), (EFFECT, &[5]), (SLOT, &[1]), (MOVE_TO, &[0xE2]), (COLOURS, &[1, 2, 3])] {
+            assert_eq!(g.write(at, register, bytes), Err("a look may not write anything".into()));
+        }
+    }
+    assert!(fake.written().is_empty());
 }

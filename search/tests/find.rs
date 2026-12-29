@@ -72,6 +72,42 @@ fn the_right_thing_is_on_top() {
 }
 
 #[test]
+fn settings_opens_the_two_homes_before_individual_pages() {
+    let w = world();
+    let s = w.search();
+    let core = s.core();
+    for typed in ["set", "settings"] {
+        let rows = core.find(typed).rows;
+        assert_eq!(rows[0].does, Does::Thing("settings".into()), "{typed}");
+        assert_eq!(rows[1].does, Does::Deed(Deed::Link("ms-settings:".into())), "{typed}");
+        assert!(rows.iter().skip(2).any(|r| r.name == "Proxy"));
+    }
+    assert_eq!(first(&s, "proxy").name, "Proxy");
+    assert_eq!(first(&s, "wifi").name, "Wi-Fi");
+    assert_eq!(first(&s, "proxy settings").name, "Proxy");
+    let rows = core.find("settings").rows;
+    for row in &rows[..2] { core.act(row, How::Enter).unwrap(); }
+    assert_eq!(*w.host.ran.lock().unwrap(), ["settings"]);
+    assert_eq!(w.doer.last(), Some(Deed::Link("ms-settings:".into())));
+
+    // Pressing Enter on the old first result could have taught it the wrong preference.
+    core.pick("settings", &first(&s, "proxy"), How::Enter).unwrap();
+    assert!(core.find("Settings").rows.iter().take(2).all(|r| r.name == "Settings"));
+}
+
+#[test]
+fn settings_in_the_start_menu_keeps_its_own_action_without_a_duplicate() {
+    let w = world();
+    let id = "windows.immersivecontrolpanel_test".to_string();
+    w.doer.apps.lock().unwrap().push(desk_search::apps::App { name: "Settings".into(), id: id.clone(), exe: String::new() });
+    let s = w.search();
+    let rows = s.core().find("settings").rows;
+    assert!(rows[..2].iter().any(|r| r.does == Does::Deed(Deed::App(id.clone()))));
+    assert!(rows[..2].iter().any(|r| r.does == Does::Thing("settings".into())));
+    assert!(!rows.iter().any(|r| r.does == Does::Deed(Deed::Link("ms-settings:".into()))));
+}
+
+#[test]
 fn power_commands_beat_settings_but_an_exact_app_beats_a_prefix() {
     use desk_search::apps::App;
     use desk_search::start::Power::*;
@@ -318,6 +354,60 @@ fn what_goes_wrong_is_said_and_logged() {
     fails(&first(&s, "lights off"), How::Enter, "the keyboard isn't plugged in");
 }
 
+/// Some programs save a file by deleting it and writing it again.
+#[test]
+fn a_file_that_comes_straight_back_keeps_its_row_and_its_history() {
+    let w = world();
+    let s = w.search();
+    let row = first(&s, "boiler");
+    let path = row.path().unwrap().to_owned();
+    s.core().act(&row, How::Enter).unwrap();
+    let (mut missed, used) = (0, s.core().last_used(&path));
+    assert!(used > 0);
+    // On a busy PC the key can come when the file is back already, or the file can stay away longer than Search waits for it.
+    // Neither says anything about a quick save, so it goes round until enough of them were one.
+    for (n, wait) in [2, 5, 8, 11, 14, 25, 40, 60].into_iter().cycle().take(80).enumerate() {
+        if n >= 8 && missed >= 4 {
+            break;
+        }
+        let gone = std::time::Instant::now();
+        fs::remove_file(&path).unwrap();
+        let (said, away) = std::thread::scope(|t| {
+            let said = t.spawn(|| s.core().act(&row, How::Enter));
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            fs::write(&path, "saved again").unwrap();
+            let away = gone.elapsed();
+            (said.join().unwrap(), away)
+        });
+        let quick = away < std::time::Duration::from_millis(100);
+        match &said {
+            Err(e) if quick => {
+                missed += 1;
+                assert_eq!(e, "boiler manual.pdf wasn't there just then. Try again.", "back after {wait} ms");
+            }
+            // The list heard it go, and takes a moment to hear that it's back.
+            _ => {
+                let began = std::time::Instant::now();
+                while first(&s, "boiler").path() != Some(path.as_path()) && began.elapsed().as_secs() < 10 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        assert_eq!(first(&s, "boiler").path(), Some(path.as_path()), "back after {wait} ms, away for {away:?}, {said:?}");
+        if !quick {
+            s.core().act(&row, How::Enter).unwrap(); // it may have been taken off the list, with its history
+        }
+        assert!(s.core().last_used(&path) >= used, "back after {wait} ms: its history is gone");
+    }
+    assert!(missed >= 4, "only {missed} of them were missing when the key came");
+    // The list never hears of this one, so it doesn't say it's off the list.
+    s.core().watch.end();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(s.core().act(&row, How::Enter).unwrap_err(), "boiler manual.pdf isn't there any more.");
+    assert_eq!(first(&s, "boiler").path(), Some(path.as_path()));
+    assert!(s.core().last_used(&path) >= used);
+}
+
 #[test]
 fn a_t3_chat_with_a_zero_byte_in_its_id_is_left_out() {
     let s = world().search();
@@ -344,4 +434,125 @@ fn it_looks_everywhere_it_says() {
     assert_eq!(first(&s, "money invoice").name, "invoice 0412.pdf");
     let r = s.core().find("e");
     assert!(r.count >= r.rows.len() && r.rows.len() <= 300);
+}
+
+/// What was opened, read back by a Search of its own.
+fn opened(w: &World) -> Vec<String> {
+    let s = w.search();
+    let names = s.core().recent().rows.into_iter().map(|r| r.name).collect();
+    s.core().watch.end();
+    names
+}
+
+fn open_one(s: &Search, typed: &str) {
+    let row = first(s, typed);
+    s.core().act(&row, How::Enter).unwrap();
+}
+
+fn until(test: impl Fn() -> bool) -> bool {
+    (0..500).any(|_| test() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
+}
+
+#[test]
+fn a_history_that_is_held_while_it_starts_is_read_later_and_never_written_over() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = world();
+    let s = w.search();
+    open_one(&s, "boiler manual");
+    open_one(&s, "packing list");
+    s.core().watch.end();
+    drop(s);
+    let file = w.home.join(r"data\search-opened.bin");
+    let before = fs::read(&file).unwrap();
+    let hold = || fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+
+    // Held at the start and while he opens something, then let go.
+    let held = hold();
+    let started = std::time::Instant::now();
+    let s = Search::start_with(w.config(), w.host.clone(), w.doer.clone());
+    let took = started.elapsed();
+    s.core().watch.settled();
+    s.core().refresh_now();
+    open_one(&s, "resume");
+    assert_eq!(first(&s, "").name, "resume.docx", "what he opens meanwhile still counts");
+    drop(held);
+    assert_eq!(fs::read(&file).unwrap(), before, "it was written over");
+    assert!(took < std::time::Duration::from_millis(500), "the start waited {took:?}");
+    assert!(w.host.logged("FAILED to read what was opened before"));
+    let has = |s: &Search, name: &str| s.core().recent().rows.iter().any(|r| r.name == name);
+    // Nothing else has to be opened for it to come back.
+    assert!(until(|| has(&s, "boiler manual.pdf")), "the old history didn't come back by itself");
+    assert!(has(&s, "packing list.txt") && has(&s, "resume.docx"));
+    assert!(until(|| w.host.logged("can be read again")));
+    s.core().watch.end();
+    drop(s);
+    let names = opened(&w);
+    for name in ["boiler manual.pdf", "packing list.txt", "resume.docx"] {
+        assert!(names.iter().any(|n| n == name), "{name} isn't in {names:?}");
+    }
+
+    // Held for longer than it's tried for. The next thing he opens is the next try.
+    let held = hold();
+    let s = w.search();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    drop(held);
+    // Opening Search tries again, on its worker.
+    assert!(!has(&s, "resume.docx"));
+    s.core().refresh(|| {});
+    assert!(until(|| has(&s, "resume.docx")), "opening Search didn't bring it back");
+    open_one(&s, "budget");
+    for name in ["boiler manual.pdf", "resume.docx", "budget 2027.xlsx"] { assert!(has(&s, name), "{name}"); }
+    s.core().watch.end();
+}
+
+#[test]
+fn what_is_forgotten_while_the_history_is_held_stays_forgotten() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = world();
+    let s = w.search();
+    let row = first(&s, "packing list");
+    s.core().act(&row, How::Enter).unwrap();
+    s.core().watch.end();
+    drop(s);
+    let file = w.home.join(r"data\search-opened.bin");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let s = w.search();
+    // He tries to open it, and it's gone, so it's forgotten. It was the only one.
+    fs::remove_file(row.path().unwrap()).unwrap();
+    s.core().act(&row, How::Enter).unwrap_err();
+    drop(held);
+    assert!(until(|| w.host.logged("can be read again")));
+    s.core().watch.end();
+    drop(s);
+    w.put(r"Household\Travel\packing list.txt", "socks");
+    assert!(!opened(&w).contains(&"packing list.txt".to_owned()), "it came back after a restart");
+}
+
+#[test]
+fn a_damaged_history_is_kept_under_another_name_until_he_clears_it() {
+    let w = world();
+    let s = w.search();
+    open_one(&s, "boiler manual");
+    s.core().watch.end();
+    drop(s);
+    let file = w.home.join(r"data\search-opened.bin");
+    let whole = fs::read(&file).unwrap();
+    let aside = |n: u32| w.home.join(format!(r"data\search-opened-damaged-{n}.bin"));
+    for (n, bytes) in [(1, &whole[..whole.len() - 20]), (2, &[][..])] {
+        fs::write(&file, bytes).unwrap();
+        let s = w.search();
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        open_one(&s, "resume");
+        assert_eq!(fs::read(aside(n)).unwrap(), bytes, "the damaged one wasn't kept");
+        assert!(w.host.logged(&format!("search-opened-damaged-{n}.bin")));
+        assert_eq!(first(&s, "").name, "resume.docx");
+        s.core().watch.end();
+        drop(s);
+        assert!(opened(&w).contains(&"resume.docx".to_owned()), "the new one is saved");
+    }
+    let s = w.search();
+    let row = s.core().find("forget what").rows.remove(0);
+    s.core().act(&row, How::Enter).unwrap();
+    assert!(!file.exists() && !aside(1).exists() && !aside(2).exists(), "clearing left something behind");
+    s.core().watch.end();
 }

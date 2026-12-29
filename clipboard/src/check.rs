@@ -109,13 +109,17 @@ enum Heard {
     Log(String),
 }
 
-struct Ear(Mutex<std::sync::mpsc::Sender<Heard>>);
+/// What it hears goes to the first, and whether Windows is telling it about copies goes to the second.
+struct Ear(Mutex<std::sync::mpsc::Sender<Heard>>, Mutex<std::sync::mpsc::Sender<bool>>);
 impl Ear {
     fn say(&self, h: Heard) {
         let _ = lock(&self.0).send(h);
     }
 }
 impl Hears for Ear {
+    fn listening(&self, ready: bool) {
+        let _ = lock(&self.1).send(ready);
+    }
     fn copied(&self, c: Copied) {
         self.say(Heard::Copied(c));
     }
@@ -129,12 +133,16 @@ impl Hears for Ear {
 
 /// Copies as other programs would, and listens as Desk Control does.
 fn copying(s: Station) -> Vec<Line> {
-    let (say, hear) = channel();
-    let listener = match Listener::start(Arc::new(Ear(Mutex::new(say))), Some(s)) {
+    let ((say, hear), (tell, ready)) = (channel(), channel());
+    let listener = match Listener::start(Arc::new(Ear(Mutex::new(say), Mutex::new(tell))), Some(s)) {
         Ok(l) => l,
         Err(e) => return vec![("Listening", Err(e))],
     };
     listener.turn(true);
+    // A copy made before Windows has it on the list is never heard, so this waits until it is, not for a set time.
+    if ready.recv_timeout(Duration::from_secs(10)) != Ok(true) {
+        return vec![("Listening", Err("Windows didn't start telling it about copies".into()))];
+    }
     let lines = vec![
         ("Listening", listening(s, &hear)),
         ("Private copies and keys", private(s, &hear)),
@@ -161,8 +169,6 @@ fn next(hear: &Receiver<Heard>) -> Result<Heard, String> {
 }
 
 fn listening(s: Station, hear: &Receiver<Heard>) -> Result<String, String> {
-    // Its thread may not be listening yet when the first one is copied.
-    std::thread::sleep(Duration::from_millis(50));
     let kept = |copied: Heard, wanted: &dyn Fn(&What) -> bool, what: &str| match copied {
         Heard::Copied(c) if wanted(&c.what) => Ok(()),
         _ => Err(format!("a copy of {what} came out wrong")),

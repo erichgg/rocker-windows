@@ -7,14 +7,15 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 use slint::winit_030::winit::window::{Icon, Theme};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, PlatformError, SharedPixelBuffer};
-use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, MonitorFromRect};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::remember::{Kept, Last};
 use crate::tools::steady;
-use crate::{Desk, DeskWindow, Volume};
+use crate::{Desk, DeskWindow, Volume, frame, single};
 use desk_mic::screens::Handle as PanelAnchor;
 
 /// The space kept between the panel and the taskbar or the edge of the screen.
@@ -71,7 +72,7 @@ pub fn follow_theme(ui: &DeskWindow, small: bool) {
         let Some(ui) = window.upgrade() else { return false };
         let was = text.replace(look.text);
         if !small && was != look.text {
-            grow(&ui, look.text / was);
+            grow(&ui, was, look.text);
         }
         // Twice the size, so it's still sharp when Windows is scaled up. The title bar shows it at 16.
         let scale = ui.window().scale_factor();
@@ -94,31 +95,23 @@ pub fn follow_theme(ui: &DeskWindow, small: bool) {
     }));
 }
 
-/// Bigger words need a bigger window to be bigger in, so it grows by as much as they did, as far as its screen has room. A
-/// window he's made fill the screen stays as it is.
-fn grow(ui: &DeskWindow, by: f32) {
-    if ui.window().is_maximized() || ui.window().is_fullscreen() {
-        return;
-    }
-    if !cfg!(feature = "try") {
-        keep_to_screen(ui);
-    }
-    let (size, at) = (ui.window().size(), ui.window().position());
-    // Never smaller than the window may be, which is what window.slint gives as its least.
-    let least = [ui.get_least_wide(), ui.get_least_tall()].map(|v| (v * ui.window().scale_factor()).round() as i32);
-    let [mut w, mut h] = [size.width, size.height].map(|v| (v as f32 * by).round() as i32);
-    (w, h) = (w.max(least[0]), h.max(least[1]));
+/// Bigger words need a bigger window to be bigger in, so it grows by as much as they did, as far as its screen has room, and
+/// gets its own size back with the words. One that fills the screen stays as it is until it doesn't.
+fn grow(ui: &DeskWindow, was: f32, now: f32) {
     // try_it.rs draws in memory, where there's no screen to stay on.
-    if !cfg!(feature = "try") {
-        let (work @ [left, top, right, bottom], scale) = screen((at.x + size.width as i32 / 2, at.y + size.height as i32 / 2));
-        let (room, edge) = (room_on(work, scale), (EDGE * scale) as i32);
-        (w, h) = (w.min((room.0 * scale) as i32), h.min((room.1 * scale) as i32));
-        let to = PhysicalPosition::new(at.x.min(right - w - edge).max(left - edge), at.y.min(bottom - h - edge).max(top));
-        if to != at {
-            ui.window().set_position(to);
-        }
+    let Some(window) = single::ours().filter(|_| !cfg!(feature = "try")) else {
+        let least = [ui.get_least_wide(), ui.get_least_tall()].map(|v| (v * ui.window().scale_factor()).round());
+        let size = ui.window().size();
+        let [w, h] = [(size.width, least[0]), (size.height, least[1])].map(|(v, least)| (v as f32 * now / was).round().max(least) as u32);
+        return ui.window().set_size(PhysicalSize::new(w, h));
+    };
+    if !ui.global::<crate::Wide>().get_on() {
+        ui.set_liked(0.0);
+    } else if ui.get_liked() == 0.0 {
+        ui.set_liked(was);
     }
-    ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
+    wish(ui, window, was);
+    soon(ui, 0); // after the toolkit has taken in the new words, because winit makes the window taller then
 }
 
 /// The work area of the icon's own screen, and that screen's scaling.
@@ -182,26 +175,16 @@ pub fn allow(ui: &DeskWindow, wide: f32, tall: f32) {
 /// Windows draws nothing in the edge it keeps for resizing, at the sides and below.
 const EDGE: f32 = 8.0;
 
-/// What a screen has room for, at its own scaling.
+/// What a screen has room for, at its own scaling. The thin line Windows draws at each side needs its room too, or the least
+/// width would be a little more than fits.
 fn room_on([left, top, right, bottom]: [i32; 4], scale: f32) -> (f32, f32) {
-    ((right - left) as f32 / scale, (bottom - top) as f32 / scale - EDGE)
+    ((right - left - 2 * line(scale)) as f32 / scale, (bottom - top) as f32 / scale - EDGE)
 }
 
-/// The window's least size goes with the screen it's on, so one that's moved to a smaller screen can be made to fit there.
-pub fn keep_to_screen(ui: &DeskWindow) {
-    let (size, at) = (ui.window().size(), ui.window().position());
-    // Where Windows puts a window that's minimised.
-    if at.x <= -32000 {
-        return;
-    }
-    let (work, scale) = screen((at.x + size.width as i32 / 2, at.y + size.height as i32 / 2));
-    let (wide, tall) = room_on(work, scale);
-    allow(ui, wide, tall);
-}
-
-/// How far the edge he can see goes past the picture. It's one pixel, or two when Windows is scaled up.
+/// How far the edge he can see goes past the picture. Windows says one pixel at 125%, the only
+/// scaling it was measured at.
 fn line(scale: f32) -> i32 {
-    scale.ceil() as i32
+    scale.round() as i32
 }
 
 /// Where a window goes that's this big and wants to be here: all of it on the screen, and no bigger than there's room for.
@@ -212,6 +195,452 @@ fn whole(at: (i32, i32), [w, h]: [i32; 2], work @ [left, top, right, bottom]: [i
     [x, y, x + size[0], y + size[1]]
 }
 
+/// The size and place he gave the window, which its screen may not have had room for. The size is for normal words and no
+/// scaling, so it can be given back when he goes back to those. `got` is what came of it: while the window is still there, he
+/// hasn't moved or resized it himself.
+#[derive(Clone, Copy)]
+struct Wish {
+    size: [f32; 2],
+    at: (i32, i32),
+    got: [i32; 4],
+    /// Which edges of the screen he put it past, and the scaling and words together then.
+    past: [bool; 4],
+    k: f32,
+}
+
+fn past([x, y, x2, y2]: [i32; 4], [left, top, right, bottom]: [i32; 4]) -> [bool; 4] {
+    [x < left, y < top, x2 > right, y2 > bottom]
+}
+
+#[derive(Default)]
+struct Fitting {
+    wish: std::cell::Cell<Option<Wish>>,
+    /// The words, the scaling, the least size, or its room changed, and the window hasn't been given its new size yet.
+    due: std::cell::Cell<bool>,
+    away: std::cell::Cell<bool>,
+    /// Its screen and the room there, the last time the window wasn't away.
+    room: std::cell::Cell<(isize, [i32; 4])>,
+    /// It changed while he was dragging it, to a screen with other scaling for one.
+    held: std::cell::Cell<bool>,
+    /// And then he gave it another size himself.
+    sized: std::cell::Cell<bool>,
+    /// Where it was snapped before the scaling, the words, or the least size changed.
+    snapped: std::cell::Cell<Option<[i32; 4]>>,
+    /// Where it was when Windows last said it's full size.
+    zoomed: std::cell::Cell<Option<[i32; 4]>>,
+    /// It was full size the last time, and this is where it goes when it isn't.
+    under: std::cell::Cell<Option<[i32; 4]>>,
+    soon: std::cell::Cell<bool>,
+    /// When it came back from full size, minimised, or snapped, and had to be given its size again because of that.
+    back: std::cell::Cell<Option<std::time::Instant>>,
+    /// Where the window was when it was given its size again just after it came back, and when it came back.
+    before: std::cell::Cell<Option<([i32; 4], std::time::Instant)>>,
+    /// It fell back to this, so it's about to get its size a second time, if it's still there then. There's no third.
+    again: std::cell::Cell<Option<[i32; 4]>>,
+}
+
+thread_local!(static FITTING: Fitting = Fitting::default());
+
+/// Minimised, full size, or snapped. Windows looks after its place, and gives the old one back later. On the way out of full
+/// size, Windows says that it isn't any more a moment before it's back in its place, so one that hasn't moved since counts.
+fn away(window: HWND) -> bool {
+    let all = Some(edges(window).0);
+    // SAFETY: each only asks about a window.
+    let (small, zoomed, snapped) = unsafe { (IsIconic(window) != 0, IsZoomed(window) != 0, IsWindowArranged(window) != 0) };
+    small || snapped || FITTING.with(|f| {
+        // Once it's anywhere else, a normal window he puts in that same place is just a normal window.
+        if zoomed || f.zoomed.get() != all {
+            f.zoomed.set(all.filter(|_| zoomed));
+        }
+        f.zoomed.get() == all
+    })
+}
+
+/// The room on the screen that the middle of this is on.
+fn work_of([left, top, right, bottom]: [i32; 4]) -> [i32; 4] {
+    screen(((left + right) / 2, (top + bottom) / 2)).0
+}
+
+/// The same, and which screen that is.
+fn room_of(all @ [left, top, right, bottom]: [i32; 4]) -> (isize, [i32; 4]) {
+    // SAFETY: it takes any place.
+    let on = unsafe { MonitorFromPoint(POINT { x: (left + right) / 2, y: (top + bottom) / 2 }, MONITOR_DEFAULTTONEAREST) };
+    (on as isize, work_of(all))
+}
+
+fn being_dragged(window: HWND) -> bool {
+    let mut now = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: a record of our own, with its size in it.
+    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(window, std::ptr::null_mut()), &mut now) != 0 && now.flags & GUI_INMOVESIZE != 0 }
+}
+
+/// The whole window with its invisible edge, and the picture inside it, both on the screen.
+pub fn edges(window: HWND) -> ([i32; 4], [i32; 4]) {
+    let (mut all, mut inner, mut at) = (RECT::default(), RECT::default(), POINT::default());
+    // SAFETY: records of our own.
+    unsafe {
+        GetWindowRect(window, &mut all);
+        GetClientRect(window, &mut inner);
+        ClientToScreen(window, &mut at);
+    }
+    ([all.left, all.top, all.right, all.bottom], [at.x, at.y, at.x + inner.right, at.y + inner.bottom])
+}
+
+/// The same for one that's away: what it goes back to.
+fn normal(window: HWND, scale: f32) -> ([i32; 4], [i32; 4]) {
+    let (r, edge) = (placement(window).rcNormalPosition, resize_edge(scale));
+    let (x, y) = bar_before([r.left, r.top, r.right, r.bottom]);
+    let [left, top, right, bottom] = [r.left + x, r.top + y, r.right + x, r.bottom + y];
+    ([left, top, right, bottom], [left + edge, top, right - edge, bottom - edge])
+}
+
+fn placement(window: HWND) -> WINDOWPLACEMENT {
+    let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    // SAFETY: a record of our own, with its size in it.
+    unsafe { GetWindowPlacement(window, &mut place) };
+    place
+}
+
+/// How much of its screen a taskbar at the left or top takes. Windows counts the place a window goes back to from after that.
+fn bar_before([left, top, right, bottom]: [i32; 4]) -> (i32, i32) {
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: records of our own, one with its size in it.
+    unsafe { GetMonitorInfoW(MonitorFromRect(&RECT { left, top, right, bottom }, MONITOR_DEFAULTTONEAREST), &mut screen) };
+    (screen.rcWork.left - screen.rcMonitor.left, screen.rcWork.top - screen.rcMonitor.top)
+}
+
+/// The size and place he gave it, or for one that's `away`, the ones it goes back to.
+fn asked(ui: &DeskWindow, window: HWND, text: f32, away: bool) -> Wish {
+    let scale = ui.window().scale_factor();
+    let line = line(scale);
+    let (all, [left, top, right, bottom]) = if away { normal(window, scale) } else { edges(window) };
+    let (mut size, mut at) = ([right - left, bottom - top].map(|v| v as f32 / (scale * text)), (left - line, top));
+    let (old, due, room) = FITTING.with(|f| (f.wish.get(), f.due.get(), f.room.get().1));
+    let (mut past, mut k) = (past([left - line, top, right + line, bottom + line], room), scale * text);
+    // SAFETY: it only asks about a window. A snapped one is as big as it is, whatever it's still waiting for.
+    if let Some(old) = old.filter(|_| away || unsafe { IsWindowArranged(window) == 0 }) {
+        let got = old.got;
+        // While it's still waiting for the last change, the window isn't what he asked for.
+        if due || (got[2] - got[0], got[3] - got[1]) == (all[2] - all[0], all[3] - all[1]) {
+            size = old.size;
+        }
+        if due || (got[0], got[1]) == (all[0], all[1]) {
+            at = old.at;
+        }
+        if due || got == all {
+            (past, k) = (old.past, old.k);
+        }
+    }
+    Wish { size, at, got: all, past, k }
+}
+
+/// Note those before the words, the scaling, the least size, or its room change them.
+fn wish(ui: &DeskWindow, window: HWND, text: f32) {
+    FITTING.with(|f| {
+        if f.again.take().is_some_and(|was| was != edges(window).0) {
+            f.due.set(false); // it's been put somewhere else since, so that's what he wants now
+        }
+    });
+    let wish = asked(ui, window, text, away(window));
+    FITTING.with(|f| {
+        // SAFETY: each only asks about a window.
+        if unsafe { IsWindowArranged(window) != 0 && IsIconic(window) == 0 } {
+            f.snapped.set(f.snapped.get().or(Some(edges(window).0)));
+        }
+        if !f.due.replace(true) {
+            f.wish.set(Some(wish));
+            f.sized.set(false);
+        }
+    });
+}
+
+/// Give the window its size again and put all of it on its screen, after a change that wasn't his. One he's holding gets only its
+/// size, once he lets go, and stays where he put it.
+fn settle(ui: &DeskWindow) {
+    let Some(window) = single::ours().filter(|_| FITTING.with(|f| f.due.get())) else { return };
+    // SAFETY: our own window, and plain numbers.
+    let put = |[left, top, right, bottom]: [i32; 4]| unsafe {
+        SetWindowPos(window, std::ptr::null_mut(), left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    let (scale, (all, picture)) = (ui.window().scale_factor(), edges(window));
+    if away(window) {
+        // New scaling leaves it as many pixels as before, but winit goes by the size and the title bar Windows would give it.
+        let (work @ [left, top, right, bottom], edge) = (work_of(all), resize_edge(scale));
+        // SAFETY: each only asks about a window.
+        let (zoomed, small) = unsafe { (IsZoomed(window) != 0, IsIconic(window) != 0) };
+        let snapped = if small { None } else { FITTING.with(|f| f.snapped.take()) };
+        let was = if zoomed { Some([left - edge, top - edge, right + edge, bottom + edge]) } else { snapped.filter(|&was| work_of(was) == work) };
+        if let Some(was) = was.filter(|&was| was != all) {
+            put(was);
+        }
+        return;
+    }
+    if being_dragged(window) {
+        return soon(ui, 100);
+    }
+    FITTING.with(|f| {
+        f.due.set(false);
+        f.snapped.set(None); // it isn't snapped any more
+        let (text, held, line) = (ui.global::<crate::T>().get_text(), f.held.take(), line(scale));
+        let (again, back) = (f.again.take(), f.back.take().or(f.away.get().then(std::time::Instant::now)));
+        if held && f.sized.get() {
+            return f.wish.set(None); // he resized it since the change, so it's as he wants it
+        }
+        if again.is_some_and(|was| was != all) {
+            return; // it's been put somewhere else since it fell back
+        }
+        let Some(mut wish) = f.wish.get() else { return };
+        let seen = [picture[0] - line, all[1], picture[2] + line, picture[3] + line];
+        let size = [0, 1].map(|n| (wish.size[n] * scale * text).round() as i32 + [2 * line, line][n]);
+        let there = |(x, y): (i32, i32)| work_of([x, y, x + size[0], y + size[1]]);
+        let work = work_of(seen);
+        let at = if !held && there(wish.at) == work { wish.at } else { (seen[0], seen[1]) };
+        let full = |to: [i32; 4]| [0, 1, 2, 3].map(|n| to[n] + all[n] - seen[n]);
+        let mut to = whole(at, size, work);
+        if wish.k == scale * text && at == wish.at {
+            // Only the taskbar changed, so an edge he'd put past the screen stays there.
+            let his = [at.0, at.1, at.0 + size[0], at.1 + size[1]];
+            let room = [0, 1, 2, 3].map(|n| if !wish.past[n] { work[n] } else if n < 2 { work[n].min(his[n]) } else { work[n].max(his[n]) });
+            to = Some(whole(at, size, room)).filter(|&to| reachable(full(to), scale)).unwrap_or(to);
+        }
+        if held {
+            to = [at.0, at.1, at.0 + to[2] - to[0], at.1 + to[3] - to[1]];
+            (wish.at, wish.past, wish.k) = (at, past(to, work), scale * text);
+        }
+        if to != seen {
+            // In one step, so it's never seen halfway. Slint's own set_size would add the title bar Windows no longer draws.
+            put(full(to));
+            f.before.set(back.filter(|at| again.is_none() && at.elapsed() < LATE).map(|at| (all, at)));
+        }
+        f.wish.set(Some(Wish { got: edges(window).0, ..wish }));
+    });
+}
+
+/// Settle once what's going on now is over.
+fn soon(ui: &DeskWindow, wait: u64) {
+    if FITTING.with(|f| f.soon.replace(true)) {
+        return;
+    }
+    let ui = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(wait), move || {
+        FITTING.with(|f| f.soon.set(false));
+        if let Some(ui) = ui.upgrade() {
+            settle(&ui);
+        }
+    });
+}
+
+/// Whether he can get hold of the title bar, so he can move the window himself. Its three buttons don't count.
+pub fn reachable(all: [i32; 4], scale: f32) -> bool {
+    let ([left, top, right, bottom], some) = (work_of([all[0], all[1], all[2], all[1]]), (TITLE * scale / 2.0) as i32);
+    let (edge, buttons) = (resize_edge(scale), (3.0 * frame::BUTTON as f32 * scale) as i32);
+    all[2] - edge - buttons - left >= some && right - all[0] - edge >= some && all[1] + some >= top && bottom - all[1] >= some
+}
+
+/// The window's least size goes with the screen it's on, so one that's moved to a smaller screen can be made to fit there.
+///
+/// Decision (29 December 2026): Rocker moves the window only when something other than him changed the room it has: the scaling,
+/// the words, its screen, or the taskbar. It never does because of where he put it, so one he left partly off the screen comes
+/// back there after it was minimised or full size, unless its screen has changed or none of its title bar can be reached. When
+/// only the taskbar changes, an edge that was past the screen already stays past it.
+pub fn keep_to_screen(ui: &DeskWindow, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && fell_back() {
+        soon(ui, 0);
+    }
+    match event {
+        WindowEvent::Moved(_) => check(ui, None),
+        WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+            check(ui, Some(*scale_factor as f32));
+            room_changed(ui);
+        }
+        _ => {}
+    }
+    match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => changed(),
+        WindowEvent::CloseRequested => {
+            crate::single::unmark();
+            save();
+        }
+        _ => {}
+    }
+}
+
+/// Look again in a second. The taskbar takes its new height a moment after new scaling, and Explorer lets go of its room and
+/// takes it back when it starts again.
+pub fn room_changed(ui: &DeskWindow) {
+    let ui = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_secs(1), move || {
+        if let Some(ui) = ui.upgrade() {
+            check(&ui, None);
+        }
+    });
+}
+
+/// How long after a window came back the end of its restore can still come.
+const LATE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether Windows has put the window back to how it was just before it was given its size again.
+///
+/// Decision (29 December 2026): on a busy PC, a restore can still be going on after the window has its new size, and it ends by
+/// putting the old one back. That was taken for the size he wanted, so the next new scaling left him with a window two thirds of
+/// its size. It's given its size once more, and only once, so it never fights with anything. Only a window that has just come
+/// back is looked at, because a program that puts windows in zones may put one in the same place twice, and that's his place.
+fn fell_back() -> bool {
+    let Some(window) = single::ours() else { return false };
+    FITTING.with(|f| {
+        let now = edges(window).0;
+        if f.again.get().is_some_and(|was| was != now) && !away(window) {
+            f.again.set(None); // somewhere else, before it got its size again
+            f.due.set(false);
+        }
+        let Some((was, at)) = f.before.get() else { return false };
+        if at.elapsed() > LATE || being_dragged(window) {
+            f.before.set(None);
+        } else if !f.due.get() && !away(window) && f.wish.get().is_none_or(|wish| wish.got != now) {
+            // Either way it's over. Anywhere but its old place, he or another program has put it there.
+            f.before.set(None);
+            if now == was {
+                f.again.set(Some(was));
+                f.due.set(true);
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// He's resizing it.
+pub fn sizing() {
+    FITTING.with(|f| f.sized.set(true));
+}
+
+fn check(ui: &DeskWindow, scale: Option<f32>) {
+    let Some(window) = single::ours() else { return };
+    let (text, now, gone) = (ui.global::<crate::T>().get_text(), ui.window().scale_factor(), away(window));
+    let all = if gone { normal(window, now) } else { edges(window) }.0;
+    let (on, work) = room_of(all);
+    let (was_gone, (was_on, was)) = FITTING.with(|f| (f.away.replace(gone), f.room.get()));
+    // One that comes back can have lost its screen. One he moves to another screen hasn't.
+    let other = !gone && work != was && (was_gone || on == was_on);
+    if scale.is_some() || other || !gone && was_gone && !reachable(all, now) {
+        wish(ui, window, text);
+    }
+    if !gone {
+        FITTING.with(|f| f.room.set((on, work)));
+    }
+    if !gone {
+        let (wide, tall) = room_on(work, scale.unwrap_or(now));
+        let least = (LEAST.0.min(wide), LEAST.1.min(tall - TITLE));
+        if least != (ui.get_least_wide(), ui.get_least_tall()) {
+            wish(ui, window, text); // winit makes the window taller each time its least size changes
+            allow(ui, wide, tall);
+        }
+    }
+    if FITTING.with(|f| f.due.get()) {
+        if was_gone && !gone {
+            FITTING.with(|f| f.back.set(Some(std::time::Instant::now())));
+        }
+        FITTING.with(|f| f.held.set(f.held.get() || being_dragged(window)));
+        soon(ui, 0);
+    }
+}
+
+/// The window's size, its place, and its page, for the next time.
+struct Keep {
+    ui: slint::Weak<DeskWindow>,
+    home: std::path::PathBuf,
+    log: desk_tools::Log,
+    timer: slint::Timer,
+    /// How the window was when it was last looked at, and what the file says.
+    seen: Option<Last>,
+    file: Kept,
+    /// The last one while it wasn't minimised and he wasn't dragging it.
+    still: Option<Last>,
+}
+
+thread_local!(static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) });
+
+/// Open the window as it was the last time, and keep how it is from now on.
+pub fn remember(ui: &DeskWindow, home: &std::path::Path, log: desk_tools::Log) {
+    let file = Kept::read(home);
+    let seen = Some(first_size(ui, file.place));
+    KEEP.set(Some(Keep { ui: ui.as_weak(), home: home.into(), log, timer: Default::default(), seen, file, still: seen }));
+}
+
+/// Something about it changed, so write it down once it's been the same for a second.
+pub fn changed() {
+    KEEP.with_borrow_mut(|keep| {
+        let Some(keep) = keep else { return };
+        keep.still = keep.ui.upgrade().and_then(|ui| for_next_time(&ui, keep.still));
+        keep.timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(1), || {
+            if single::ours().is_some_and(being_dragged) { changed() } else { save() }
+        });
+    });
+}
+
+/// Write it down now, because he closes it or Windows is shutting down.
+pub fn save() {
+    if let Some(ui) = KEEP.with_borrow(|keep| keep.as_ref()?.ui.upgrade()) {
+        settle(&ui); // one he let go of a moment ago can still be waiting for its size
+    }
+    KEEP.with_borrow_mut(|keep| {
+        let Some(keep) = keep else { return };
+        let Some(ui) = keep.ui.upgrade() else { return };
+        let Some(now) = for_next_time(&ui, keep.still) else { return };
+        // One he hasn't moved or resized yet has nothing to say about its place, only about its page.
+        let place = if keep.seen.replace(now) == Some(now) { keep.file.place } else { Some(now) };
+        let kept = Kept { place, page: Some(crate::page_name(&ui).into()) };
+        if kept == keep.file {
+            return;
+        }
+        match kept.save(&keep.home) {
+            Ok(()) => keep.file = kept,
+            Err(e) => {
+                (keep.log)(&format!("FAILED window.txt: {e}"));
+                keep.seen = None; // so it's tried again the next time
+            }
+        }
+    });
+}
+
+/// The size and place he gave it, and the room it had there. While he drags it, and when it's minimised, it's how it was before that.
+///
+/// Decision: Windows doesn't call it snapped after it reopens. The snapped picture is then his own size, even when he goes
+/// back to Normal words. Taking the size underneath would make it jump on the next change of words, scaling, or taskbar.
+fn for_next_time(ui: &DeskWindow, still: Option<Last>) -> Option<Last> {
+    let window = single::ours()?;
+    let (scale, text) = (ui.window().scale_factor(), ui.global::<crate::T>().get_text());
+    // SAFETY: each only asks about a window.
+    let (small, snapped, zoomed) = unsafe { (IsIconic(window) != 0, IsWindowArranged(window) != 0, IsZoomed(window) != 0) };
+    let full = zoomed || small && placement(window).flags & WPF_RESTORETOMAXIMIZED != 0;
+    if being_dragged(window) || small && !full {
+        return still;
+    }
+    // The size under a full window hasn't taken in the new words yet. Keep its old scale with it until it does.
+    if full && FITTING.with(|f| f.due.get()) {
+        return still.map(|last| Last { full, ..last });
+    }
+    let Wish { size, got, .. } = asked(ui, window, text, !snapped && away(window));
+    Some(recorded(size, got, full, work_of(got), scale, text))
+}
+
+fn recorded(size: [f32; 2], [x, y, right, bottom]: [i32; 4], full: bool, room: [i32; 4], scale: f32, text: f32) -> Last {
+    let edge = resize_edge(scale);
+    let pixels = Some([right - x - 2 * edge, bottom - y - edge]);
+    Last { size, pixels, at: (x + edge - line(scale), y), full, room, scale: scale * text }
+}
+
+/// Make it full size when it was the last time, once it has its own title bar. It covered the screen already, so nothing jumps.
+pub fn full_again(window: HWND) {
+    let Some([left, top, right, bottom]) = FITTING.with(|f| f.under.take()) else { return };
+    let (x, y) = bar_before([left, top, right, bottom]);
+    let mut place = placement(window);
+    (place.flags, place.showCmd) = (0, SW_SHOWMAXIMIZED as u32);
+    place.rcNormalPosition = RECT { left: left - x, top: top - y, right: right - x, bottom: bottom - y };
+    // SAFETY: our own window, and a record of our own.
+    unsafe { SetWindowPlacement(window, &place) };
+}
+
 /// The edge Windows keeps for resizing, with the line he can see in it.
 fn resize_edge(scale: f32) -> i32 {
     let dpi = (scale * 96.0).round() as u32;
@@ -219,28 +648,94 @@ fn resize_edge(scale: f32) -> i32 {
     unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) }
 }
 
-/// The window opens at the size it likes best, in the middle of the main screen, unless there isn't room for that. Then it
-/// opens as big as the screen, and the list down the side shows icons if it has to.
+/// The window opens as it was the last time. If its screen's room, the scaling, or the words changed since, or none of its title
+/// bar can be reached, all of it goes on the screen. The first time, and when its screen has gone, it opens at the size it likes
+/// best in the middle of the main screen, or as big as the screen when there isn't room for that. Then the list down the side
+/// shows icons if it has to.
 ///
 /// Windows' own place for a new window is a step down and right of the last one, and at 125% on a laptop that put the close
 /// button off the screen in about half of the openings. It's said here because after this the window shows before anything of
 /// ours runs again.
-pub fn first_size(ui: &DeskWindow) {
-    let (work, scale) = screen((0, 0));
-    let k = ui.global::<crate::T>().get_text() * scale;
-    let room = room_on(work, scale);
+fn first_size(ui: &DeskWindow, last: Option<Last>) -> Last {
+    let middle = |[left, top, right, bottom]: [i32; 4]| ((left + right) / 2, (top + bottom) / 2);
+    // SAFETY: it takes any place.
+    let there = |(x, y)| !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_null();
+    let last = last.filter(|l| there(middle(l.room)));
+    let (work @ [left, top, right, bottom], scale) = screen(last.map_or((0, 0), |l| middle(l.room)));
+    let (room, text) = (room_on(work, scale), ui.global::<crate::T>().get_text());
+    let k = scale * text;
+    let (line, edge) = (line(scale), resize_edge(scale));
     allow(ui, room.0, room.1);
-    let (size, at) = opening([(1416.0 * k) as i32, (640.0 * k) as i32], work, line(scale), resize_edge(scale));
-    if let Some([w, h]) = size {
+    let least = [ui.get_least_wide(), ui.get_least_tall()];
+    // The work area can stay the same when another screen goes away. Windows' drag limit covers all the
+    // screens still there and includes the invisible frame. The saved pixels are just the picture.
+    // SAFETY: all four metrics describe the desktop in pixels.
+    let limit = unsafe {
+        picture_limit([GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)],
+                      [GetSystemMetrics(SM_CXMAXTRACK), GetSystemMetrics(SM_CYMAXTRACK)], edge)
+    };
+    let (mut set, got) = first_place(last, work, limit, scale, text, least, |all| reachable(all, scale));
+    let mut at = (got[0], got[1]);
+    let now = recorded(preferred(last), got, last.is_some_and(|l| l.full), work_of(got), scale, text);
+    FITTING.with(|f| {
+        let past = past([now.at.0, now.at.1, got[2] - edge + line, got[3] - edge + line], work);
+        f.wish.set(Some(Wish { size: now.size, at: now.at, got, past, k }));
+        f.under.set(now.full.then_some(got));
+        f.room.set(room_of(got));
+    });
+    if now.full {
+        // As big as the screen until it's full size.
+        let size = [right - left, bottom - top];
+        let (cut, middle) = opening(size, None, work, line, edge);
+        (set, at) = (cut.or(Some(size)), middle);
+    }
+    if let Some([w, h]) = set {
         ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
     }
     ui.window().set_position(PhysicalPosition::new(at.0, at.1));
+    now
 }
 
-/// The picture's size if it can't have the one it likes, and where the window goes, counted from its invisible edge.
-fn opening([w, h]: [i32; 2], work @ [left, top, right, bottom]: [i32; 4], line: i32, edge: i32) -> (Option<[i32; 2]>, (i32, i32)) {
+fn preferred(last: Option<Last>) -> [f32; 2] {
+    last.map_or([1416.0, 640.0], |l| l.size)
+}
+
+/// On a screen with higher scaling the edge can grow while the drag limit stays the same. A picture that fits
+/// the desktop still fits there, even when the invisible frame takes it a few pixels past that limit.
+fn picture_limit(desktop: [i32; 2], track: [i32; 2], edge: i32) -> [i32; 2] {
+    [desktop[0].max(track[0] - 2 * edge), desktop[1].max(track[1] - edge)]
+}
+
+/// Decision: only the picture Windows gave it says how far he left it past an edge. The size he wanted can be bigger
+/// because Rocker fitted it. Without the picture, keep his place only when the size itself fits.
+fn first_place(last: Option<Last>, work @ [left, top, right, bottom]: [i32; 4], limit: [i32; 2], scale: f32, text: f32,
+               least: [f32; 2], can_reach: impl Fn([i32; 4]) -> bool) -> (Option<[i32; 2]>, [i32; 4]) {
+    let (line, edge) = (line(scale), resize_edge(scale));
+    let likes = preferred(last);
+    let size = [0, 1].map(|n| ((likes[n] * text).max(least[n]) * scale).round() as i32);
+    let all = |[w, h]: [i32; 2], (x, y): (i32, i32)| [x, y, x + w + 2 * edge, y + h + edge];
+    if let Some(l) = last.filter(|l| (l.room, l.scale) == (work, scale * text)) {
+        let saved = l.pixels.unwrap_or(size);
+        let pixels = [0, 1].map(|n| saved[n].max((least[n] * scale).round() as i32));
+        let room = [right - left - 2 * line, bottom - top - line];
+        // A window spanning screens must still be a size he could give it. A deliberate move doesn't change its size.
+        let plausible = [0, 1].into_iter().all(|n| {
+            saved[n] >= 200 && (pixels[n] <= room[n] || l.pixels.is_some() && pixels[n] == size[n] && pixels[n] <= limit[n])
+        });
+        let got = all(pixels, (l.at.0 + line - edge, l.at.1));
+        if plausible && can_reach(got) {
+            return (Some(pixels), got);
+        }
+    }
+    let (cut, at) = opening(size, last.map(|l| l.at), work, line, edge);
+    (cut.or(last.map(|_| size)), all(cut.unwrap_or(size), at))
+}
+
+/// The picture's size if it can't have the one it likes, and where the window goes, counted from its invisible edge. `at` is
+/// where he'd see it, and without that it's in the middle.
+fn opening([w, h]: [i32; 2], at: Option<(i32, i32)>, work @ [left, top, right, bottom]: [i32; 4], line: i32, edge: i32) -> (Option<[i32; 2]>, (i32, i32)) {
     let all = [w + 2 * line, h + line];
-    let [x, y, x2, y2] = whole(((left + right - all[0]) / 2, (top + bottom - all[1]) / 2), all, work);
+    let [x, y, x2, y2] = whole(at.unwrap_or(((left + right - all[0]) / 2, (top + bottom - all[1]) / 2)), all, work);
     let size = [x2 - x - 2 * line, y2 - y - line];
     ((size != [w, h]).then_some(size), (x + line - edge, y))
 }
@@ -384,17 +879,49 @@ pub fn put_away(ui: &DeskWindow) {
     let _ = ui.hide();
 }
 
-/// When he pressed Esc, if that's still waiting for the panel. Windows hands a program what another one sends it before the keys
-/// he pressed. So when the taskbar's own button closes a busy panel, that comes first, also when he pressed Esc before it.
-fn esc_waiting() -> Option<i32> {
-    let mut next = MSG::default();
-    // SAFETY: Windows writes one MSG, and leaves the message where it is. Only keys are looked for, and nothing is run meanwhile.
-    let found = unsafe { PeekMessageW(&mut next, std::ptr::null_mut(), WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE | PM_QS_INPUT | PM_QS_POSTMESSAGE) } != 0;
-    (found && next.wParam == VK_ESCAPE as usize).then_some(next.time as i32)
+thread_local! {
+    /// The panel goes once it has read the keys he pressed before that. With whether it's because something else has the keyboard.
+    static GOING: std::cell::RefCell<Option<(slint::Weak<DeskWindow>, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// It closes as soon as something else is clicked. The tray hears that it was that, and not Esc, because the click may have
-/// been on the icon.
+/// A key he pressed is still waiting for the panel.
+fn keys_waiting(window: HWND) -> bool {
+    let mut next = MSG::default();
+    // SAFETY: Windows writes one MSG and leaves it in the queue. WM_QUIT passes any filter.
+    unsafe { PeekMessageW(&mut next, window, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE | PM_QS_INPUT | PM_QS_POSTMESSAGE) != 0 && next.message == WM_KEYDOWN }
+}
+
+/// Close the panel once it has read the keys that are waiting for it. False when there are none, and then nothing is done.
+///
+/// Decision (29 December 2026): Windows hands a program what another one sends it before the keys he pressed. So a panel that's held
+/// up hears that it lost the keyboard, or that it has to close, before the Esc he pressed first. If that Esc closes it, the tray has
+/// to know when he pressed it, to tell a press on the icon after it from the one that closed the panel. Only the keys themselves say
+/// whether it does: another can come first, and with something open in the panel it takes two.
+fn after_the_keys(ui: &DeskWindow, left: bool) -> bool {
+    let Some(window) = single::ours().filter(|&w| keys_waiting(w)) else { return false };
+    // Windows only hands out a timer when there's nothing else for the window, not even a key.
+    // SAFETY: the timer is the window's own, under a number no other timer of it has.
+    let set = unsafe { SetTimer(window, AWAY, 0, Some(keys_read)) } != 0;
+    if set {
+        GOING.with_borrow_mut(|going| if going.is_none() { *going = Some((ui.as_weak(), left)) });
+    }
+    set
+}
+
+const AWAY: usize = 0x4177_6179;
+
+unsafe extern "system" fn keys_read(window: HWND, _: u32, id: usize, _: u32) {
+    // SAFETY: it's the window's own timer.
+    unsafe { KillTimer(window, id) };
+    let Some((panel, left)) = GOING.take() else { return };
+    // An Esc has closed it by now, or none did.
+    let _ = panel.upgrade_in_event_loop(move |p| if p.window().is_visible() {
+        if left { crate::tray::ask("left"); }
+        put_away(&p);
+    });
+}
+
+/// A click elsewhere closes the panel.
 pub fn close_when_left(ui: &DeskWindow) {
     let mut had_it = false;
     let panel = ui.as_weak();
@@ -408,6 +935,8 @@ pub fn close_when_left(ui: &DeskWindow) {
                 if p.global::<Desk>().get_dock_busy() { return EventResult::Propagate; }
                 // It also loses the keyboard after Esc, when it's gone already.
                 if p.window().is_visible() {
+                    // The toolkit doesn't hear of it, so the keys go where they would have gone.
+                    if after_the_keys(&p, true) { return EventResult::PreventDefault; }
                     crate::tray::ask("left");
                 }
                 put_away(&p);
@@ -415,9 +944,7 @@ pub fn close_when_left(ui: &DeskWindow) {
             had_it |= now;
         }
         if matches!(event, WindowEvent::CloseRequested) {
-            if let Some(at) = esc_waiting().filter(|_| panel.upgrade().is_some_and(|p| super::esc_closes(&p))) {
-                crate::tray::panel_put_away(at);
-            }
+            if panel.upgrade().is_some_and(|p| p.window().is_visible() && after_the_keys(&p, false)) { return EventResult::PreventDefault; }
             crate::tray::panel_shown();
         }
         EventResult::Propagate
@@ -470,10 +997,15 @@ mod tests {
     fn a_small_screen_counts_in_its_own_scaling() {
         // 1366 by 768 at 125%, with a taskbar of 48, has less room across than the window's usual least.
         let (wide, tall) = room_on([0, 0, 1366, 708], 1.25);
-        assert!((wide - 1092.8).abs() < 0.01 && (tall - 558.4).abs() < 0.01, "{wide} by {tall}");
+        assert!((wide - 1091.2).abs() < 0.01 && (tall - 558.4).abs() < 0.01, "{wide} by {tall}");
         assert!(wide < LEAST.0 && tall < LEAST.1);
         // One to the left of the first screen has the same room as anywhere else.
-        assert_eq!(room_on([-1920, 0, 0, 1032], 1.0), (1920.0, 1024.0));
+        assert_eq!(room_on([-1920, 0, 0, 1032], 1.0), (1918.0, 1024.0));
+        // At its least width, with its lines, it still fits.
+        for (right, scale) in [(1366, 1.25), (1366, 1.5), (1920, 1.75), (1280, 1.0)] {
+            let least = LEAST.0.min(room_on([0, 0, right, 708], scale).0);
+            assert!((least * scale).round() as i32 + 2 * line(scale) <= right, "{right} at {scale}");
+        }
     }
 
     /// A 1920 by 1200 screen with the taskbar on each edge, at each scaling, and screens to the left of and above the first.
@@ -494,18 +1026,146 @@ mod tests {
         x >= left && y >= top && x2 <= right && y2 <= bottom && x2 > x && y2 > y
     }
 
+    const LARGEST: f32 = 18.0 / 14.0;
+    const DESKTOP: [i32; 2] = [1920, 1080];
+    const FITTED: Last = Last {
+        size: [1600.0, 850.0], pixels: Some([1918, 1031]), at: (0, 0), full: false, room: [0, 0, 1920, 1032], scale: LARGEST,
+    };
+
+    /// The visible rectangle on the screen in the report, with a title bar he can reach.
+    fn reopened(last: Last, text: f32) -> [i32; 4] {
+        let (size, [x, y, right, bottom]) = first_place(Some(last), FITTED.room, DESKTOP, 1.0, text, [LEAST.0, LEAST.1], |_| true);
+        let edge = resize_edge(1.0);
+        assert_eq!(size, Some([right - x - 2 * edge, bottom - y - edge]));
+        [x + edge - 1, y, right - edge + 1, bottom - edge + 1]
+    }
+
+    #[test]
+    fn a_window_fitted_for_largest_opens_whole_even_under_a_full_one() {
+        for full in [true, false] {
+            for pixels in [FITTED.pixels, None] {
+                assert_eq!(reopened(Last { full, pixels, ..FITTED }, LARGEST), FITTED.room);
+            }
+        }
+    }
+
+    #[test]
+    fn moving_the_fitted_window_keeps_both_its_place_and_its_actual_size() {
+        let moved = Last { at: (-180, 70), ..FITTED };
+        assert_eq!(reopened(moved, LARGEST), [-180, 70, 1740, 1102]);
+        let widest = Last { size: DESKTOP.map(|n| n as f32 / LARGEST), pixels: Some(DESKTOP), ..moved };
+        assert_eq!(reopened(widest, LARGEST), [-180, 70, 1742, 1151]);
+        // Larger than the entire remaining desktop, even though he could reach the title bar.
+        assert_eq!(reopened(Last { pixels: Some([2057, 1093]), ..moved }, LARGEST), FITTED.room);
+        let old = Last { pixels: None, scale: 1.0, ..moved };
+        assert_eq!(reopened(old, 1.0), [-180, 70, 1422, 921]);
+    }
+
+    #[test]
+    fn raising_the_least_size_keeps_the_place_he_chose() {
+        let least = [LEAST.0, LEAST.1];
+        for scale in [1.25, 1.5] {
+            let minimum = least.map(|n| (n * scale).round() as i32);
+            for short in [[1, 0], [0, 1], [1, 1], [40, 15]] {
+                let pixels = Some([0, 1].map(|n| minimum[n] - short[n]));
+                let last = Last { size: least, pixels, at: (-150, 60), scale, ..FITTED };
+                let (set, got) = first_place(Some(last), last.room, DESKTOP, scale, 1.0, least, |_| true);
+                assert_eq!(set, Some(minimum));
+                assert_eq!((got[0] + resize_edge(scale) - line(scale), got[1]), last.at);
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_can_span_equal_and_unequal_screens() {
+        // The middle of each window is on the screen whose work area was saved.
+        for (room, desktop, pixels, at) in [
+            ([2560, 0, 5120, 1392], [5120, 1440], [5118, 950], (0, 0)),
+            ([-1280, 0, 0, 976], [5120, 2160], [3400, 900], (-1800, 0)),
+            ([0, 0, 1920, 1032], [1920, 2160], [1600, 2159], (0, -1080)),
+        ] {
+            let last = Last { room, size: pixels.map(|v| v as f32), pixels: Some(pixels), at, scale: 1.0, ..FITTED };
+            let (set, got) = first_place(Some(last), room, desktop, 1.0, 1.0, [LEAST.0, LEAST.1], |_| true);
+            assert_eq!(set, Some(pixels));
+            assert_eq!((got[0] + resize_edge(1.0) - 1, got[1]), at);
+        }
+    }
+
+    #[test]
+    fn the_drag_limit_includes_the_frame_but_doesnt_cost_a_screen_at_higher_scaling() {
+        assert_eq!(picture_limit([2560, 1440], [2580, 1460], 8), [2564, 1452]);
+        assert_eq!(picture_limit([5120, 1440], [5140, 1460], 13), [5120, 1447]);
+    }
+
+    #[test]
+    fn a_span_is_fitted_when_the_other_screen_is_gone() {
+        let room = [0, 0, 2560, 1392];
+        let edge = resize_edge(1.0);
+        let limit = picture_limit([2560, 1440], [2580, 1460], edge);
+        for (pixels, at, fitted) in [
+            ([4608, 700], (0, 40), [2558, 700]),
+            ([4352, 700], (200, 40), [2558, 700]),
+            ([1600, 2500], (60, 40), [1600, 1391]),
+            ([limit[0] + 1, 700], (-150, 40), [2558, 700]),
+            ([1600, limit[1] + 1], (60, 40), [1600, 1391]),
+        ] {
+            let last = Last { room, size: pixels.map(|v| v as f32), pixels: Some(pixels), at, scale: 1.0, ..FITTED };
+            let (set, [x, y, right, bottom]) = first_place(Some(last), room, limit, 1.0, 1.0, [LEAST.0, LEAST.1], |_| true);
+            assert_eq!(set, Some(fitted));
+            assert!(inside([x + edge - 1, y, right - edge + 1, bottom - edge + 1], room));
+        }
+    }
+
+    #[test]
+    fn normal_words_get_his_size_back_after_a_reopen() {
+        for pixels in [FITTED.pixels, Some([1650, 1031])] {
+            let last = Last { pixels, ..FITTED };
+            let (set, got) = first_place(Some(last), last.room, DESKTOP, 1.0, LARGEST, [LEAST.0, LEAST.1], |_| true);
+            assert_eq!(set, pixels);
+            let again = recorded(preferred(Some(last)), got, false, last.room, 1.0, LARGEST);
+            assert_eq!(again.pixels, pixels);
+            assert_eq!(reopened(again, 1.0), [0, 0, 1602, 851]);
+        }
+    }
+
+    #[test]
+    fn a_reachable_title_bar_doesnt_make_a_damaged_size_safe() {
+        for pixels in [None, Some([6000, 4000]), Some([1, 1]), Some([3500, 2040])] {
+            let last = Last { size: [6000.0, 4000.0], pixels, scale: 1.0, ..FITTED };
+            assert_eq!(reopened(last, 1.0), FITTED.room);
+        }
+        let (_, got) = first_place(Some(Last { at: (-300, -100), ..FITTED }), FITTED.room, DESKTOP, 1.0, LARGEST, [LEAST.0, LEAST.1], |_| false);
+        assert_eq!(got[1], 0);
+        assert_eq!(got[0], 1 - resize_edge(1.0));
+    }
+
     #[test]
     fn it_opens_whole_with_the_taskbar_on_any_edge() {
         for (work, scale) in works() {
             for text in [1.0, 1.15, 1.3] {
                 let (line, edge) = (line(scale), resize_edge(scale));
                 let likes = [(1416.0 * text * scale) as i32, (640.0 * text * scale) as i32];
-                let (size, (x, y)) = opening(likes, work, line, edge);
+                let (size, (x, y)) = opening(likes, None, work, line, edge);
                 let [w, h] = size.unwrap_or(likes);
                 // What he can see of it, from where the window goes and how big its picture is.
                 let seen = [x + edge - line, y, x + edge + w + line, y + h + line];
                 assert!(inside(seen, work), "{scale} {text} {work:?}: {seen:?}");
                 assert_eq!(size.is_none(), likes[0] + 2 * line <= work[2] - work[0] && likes[1] + line <= work[3] - work[1], "only smaller when it has to be");
+            }
+        }
+    }
+
+    #[test]
+    fn it_opens_where_it_was_and_whole() {
+        for (work @ [left, top, right, bottom], scale) in works() {
+            let (line, edge) = (line(scale), resize_edge(scale));
+            for at in [(left, top), (left + 40, top + 30), (right - 300, bottom - 60), (left - 500, top - 20)] {
+                let [w, h] = [(700.0 * scale) as i32, (400.0 * scale) as i32];
+                let (size, (x, y)) = opening([w, h], Some(at), work, line, edge);
+                let seen = [x + edge - line, y, x + edge + w + line, y + h + line];
+                assert!(size.is_none() && inside(seen, work), "{scale} {work:?} {at:?}: {seen:?}");
+                let fits = inside([at.0, at.1, at.0 + w + 2 * line, at.1 + h + line], work);
+                assert!(!fits || (seen[0], seen[1]) == at, "a good place is kept");
             }
         }
     }

@@ -52,7 +52,7 @@ impl Peek {
         Some(watch)
     }
 
-    pub fn open(target: HWND, fake: bool, bar: HWND, packed: usize) -> Result<Self, String> {
+    pub fn open(target: HWND, fake: bool, bar: HWND, packed: usize, dock_ready: &dyn Fn() -> bool) -> Result<Self, String> {
         let mut watch = Self::listen(target, fake, bar).ok_or("dismissal unavailable or full screen")?;
         let (x, y) = (packed as i32, (packed >> 32) as i32);
         let pid = overflow::owner(bar);
@@ -85,6 +85,11 @@ impl Peek {
             };
             watch.list = Some((list, pid));
             if overflow::owner(bar) != pid { return Err("Explorer restarted during Invoke".into()); }
+            // Still clipped to nothing, the bar is no use to him, so a slow
+            // dock can't cost him the list he just opened.
+            if GetWindowRgnBox(bar, &mut RECT::default()) != NULLREGION && !dock_ready() {
+                return Err("dock stopped answering".into());
+            }
             let _ = ShowWindow(bar, SW_HIDE);
             if IsWindowVisible(bar).as_bool() || GetWindowRgnBox(bar, &mut RECT::default()) != NULLREGION {
                 return Err("could not re-hide taskbar".into());

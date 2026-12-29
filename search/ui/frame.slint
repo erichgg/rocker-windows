@@ -15,8 +15,27 @@ export global Shapes {
 // The box he types in, with every key the list wants taken first.
 export component Field inherits Rectangle {
     in property <string> hint;
-    // On the right, such as "Still reading file names".
+    in property <bool> answering;
+    // On the right, such as "Still reading file names.".
     in property <string> status;
+    in property <string> pending;
+    out property <string> shown-status: say.text;
+    in property <int> selection;
+    // A different row can request the same kind of preview. Never borrow the previous row's time.
+    property <string> announced;
+    property <int> announced-row;
+    property <bool> slow: root.announced != "" && root.announced == root.pending && root.announced-row == root.selection;
+    function reset-delay() {
+        root.announced = "";
+        if (root.pending != "") { delay.restart(); }
+    }
+    changed pending => { root.reset-delay(); }
+    changed selection => { root.reset-delay(); }
+    delay := Timer {
+        interval: 330ms;
+        running: root.pending != "" && !root.slow;
+        triggered => { root.announced-row = root.selection; root.announced = root.pending; }
+    }
     in-out property <string> text <=> input.text;
     callback edited();
     // How far, and whether that's in pages.
@@ -40,6 +59,10 @@ export component Field inherits Rectangle {
         width: parent.width - self.x - T.rem * 1.2 - (say.visible ? say.width + T.rem : 0px);
         focus-on-click: false;
         capture-key-pressed(e) => {
+            if (root.answering && (e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.DownArrow || e.text == Key.UpArrow)) {
+                if (!e.repeat) { root.pressed("tab"); }
+                return accept;
+            }
             if (e.text == Key.DownArrow) { root.moved(1, false); return accept; }
             if (e.text == Key.UpArrow) { root.moved(-1, false); return accept; }
             if (e.text == Key.LeftArrow && input.text == "") { root.pressed("left"); return accept; }
@@ -75,6 +98,7 @@ export component Field inherits Rectangle {
                 width: max(parent.width, self.preferred-width + T.rem * 0.2);
                 height: 100%;
                 single-line: true;
+                text-cursor-width: root.answering ? 0px : 1px;
                 vertical-alignment: center;
                 color: T.ink;
                 font-size: T.rem * 1.45;
@@ -91,8 +115,11 @@ export component Field inherits Rectangle {
     say := Soft {
         x: parent.width - self.width - T.rem * 1.2;
         width: min(self.preferred-width, parent.width * 0.45);
-        visible: root.status != "";
-        text: root.status;
+        visible: self.text != "";
+        text: root.pending == "" ? root.status : root.slow ? root.pending : "";
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+        accessible-live-region: root.pending != "" ? AccessibleLiveness.polite : AccessibleLiveness.off;
     }
 }
 
@@ -214,9 +241,13 @@ export component Tile inherits Rectangle {
 
 // A button that says its own shortcut. It never takes the keyboard from the box.
 export component KeyBtn inherits Rectangle {
+    callback allow-press() -> bool;
+    in property <bool> check-press;
     in property <string> text;
     in property <string> keys;
     in property <string> shape;
+    // What it acts on. A press that began on something else does nothing.
+    in property <string> about;
     callback clicked();
     width: words.x + words.preferred-width + (root.keys == "" ? 0px : key.preferred-width + T.rem * 0.6) + T.rem * 0.8;
     height: T.rem * 2.15;
@@ -245,7 +276,18 @@ export component KeyBtn inherits Rectangle {
         font-size: max(14px, T.rem * 0.9);
         text: root.keys;
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        property <string> had;
+        property <bool> ready;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.had = root.about;
+                self.ready = !root.check-press || root.allow-press();
+            }
+        }
+        clicked => { if (self.ready && self.had == root.about) { root.clicked(); } }
+    }
 }
 
 // Two of those side by side, or one over the other when there isn't room.
@@ -254,6 +296,7 @@ export component Buttons inherits Rectangle {
     in property <string> first-keys;
     in property <string> second;
     in property <string> second-keys;
+    in property <string> about;
     callback first-clicked();
     callback second-clicked();
     property <bool> stacked: a.width + b.width + T.rem * 0.5 > root.width;
@@ -264,6 +307,7 @@ export component Buttons inherits Rectangle {
         y: 0;
         text: root.first;
         keys: root.first-keys;
+        about: root.about;
         clicked => { root.first-clicked(); }
     }
     b := KeyBtn {
@@ -271,6 +315,7 @@ export component Buttons inherits Rectangle {
         y: root.stacked ? T.rem * 2.65 : 0;
         text: root.second;
         keys: root.second-keys;
+        about: root.about;
         clicked => { root.second-clicked(); }
     }
 }

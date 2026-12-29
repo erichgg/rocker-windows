@@ -1,7 +1,8 @@
 //! Tray-side owner of the optional dock. Only a tray request starts a handover.
 
+use super::timed;
 use std::cell::Cell;
-use std::io::{self, Write};
+use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ pub fn rescue(home: &Path) -> bool {
 #[path = "dock_switch.rs"]
 pub mod switch;
 
+pub const WATCH_LAUNCHED: u32 = WM_APP + 113;
 pub const DOCK_EXITED: u32 = WM_APP + 30;
 pub const START_VISIBILITY: u32 = WM_APP + 31;
 pub const TOGGLE_DOCK: u32 = WM_APP + 32;
@@ -47,7 +49,9 @@ pub const DOCK_KEY: usize = 74;
 
 pub struct Dock {
     child: Child,
+    home: PathBuf,
     watcher: Option<(u32, OwnedHandle)>,
+    launching: Option<std::sync::mpsc::Receiver<io::Result<(u32, OwnedHandle)>>>,
     watcher_window: HWND,
     // Wake the backup wait immediately when entering or leaving full screen.
     cadence: Option<Arc<(OwnedHandle, AtomicBool)>>,
@@ -56,6 +60,8 @@ pub struct Dock {
     _sound: Option<desk_tools::sound::Sound>,
     last_network: Cell<Option<Network>>,
     pending_audio: Cell<usize>,
+    began: std::time::Instant,
+    drawn: Cell<bool>,
 }
 
 /// Decision (28 December 2026): only the private build offers a taskbar replacement.
@@ -96,26 +102,12 @@ fn set(folder: &Path, key: &str, on: bool) -> io::Result<()> {
     change(folder, |value| { value.insert(key.into(), on.into()); })
 }
 
-type Settings = serde_json::Map<String, serde_json::Value>;
+#[path = "../../dock/src/preferences.rs"]
+mod preferences;
+use preferences::Settings;
+
 fn change<T>(folder: &Path, update: impl FnOnce(&mut Settings) -> T) -> io::Result<T> {
-    std::fs::create_dir_all(folder)?;
-    let path = folder.join("dock.json");
-    let mut value: serde_json::Map<String, serde_json::Value> = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
-        Err(error) => return Err(error),
-    };
-    let original = value.clone();
-    let answer = update(&mut value);
-    if value == original { return Ok(answer); }
-    let bytes = serde_json::to_vec_pretty(&value)?;
-    let next = folder.join(format!("dock-session.{}.tmp", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&next)?;
-    let wrote = file.write_all(&bytes).and_then(|_| file.sync_all());
-    drop(file);
-    let result = wrote.and_then(|_| std::fs::rename(&next, path));
-    if result.is_err() { let _ = std::fs::remove_file(next); }
-    result.map(|_| answer)
+    preferences::change_in_turn(folder, update, |_| ())
 }
 
 // Only a confirmed switch writes taskbar=true. The older enabled bit
@@ -133,31 +125,44 @@ fn failed(p: &mut Settings, time: u64) -> bool {
         .is_some_and(|then| time.saturating_sub(then) <= 600);
     p.insert("taskbarCrash".into(), time.into());
     if repeated {
-        for key in ["enabled", "taskbar", "taskbarRunning"] { p.insert(key.into(), false.into()); }
+        // Pause this session. The next sign-in is a fresh attempt.
+        p.insert("taskbarRunning".into(), false.into());
     }
     repeated
 }
 
-pub fn wanted(folder: &Path) -> bool {
-    std::fs::read(folder.join("dock.json")).ok()
-        .and_then(|data| serde_json::from_slice::<Settings>(&data).ok())
-        .is_some_and(|p| flag(&p, "taskbar") && flag(&p, "taskbarAfterTrial"))
+pub fn choice(folder: &Path) -> io::Result<bool> {
+    let p: Settings = match std::fs::read(folder.join("dock.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(flag(&p, "taskbar") && flag(&p, "taskbarAfterTrial"))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
+pub fn wanted(folder: &Path) -> bool { choice(folder).unwrap_or(false) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resume { Off, On, Upgraded, Crashed }
 
-pub fn resume(folder: &Path) -> io::Result<Resume> {
-    if !folder.join("dock.json").exists() { return Ok(Resume::Off); }
+#[cfg(test)]
+pub fn resume(folder: &Path) -> io::Result<Resume> { resume_then(folder, |_| ()) }
+
+fn resume_then(folder: &Path, answered: impl FnOnce(Resume)) -> io::Result<Resume> {
+    if !folder.join("dock.json").try_exists()? {
+        answered(Resume::Off);
+        return Ok(Resume::Off);
+    }
     let loss = folder.join(wire::TRAY_LOSS);
     let detected = now();
     let lost_at = std::fs::read_to_string(&loss).ok().and_then(|s| s.parse::<u64>().ok())
         .filter(|time| *time <= detected).unwrap_or(detected);
-    let resume = change(folder, |p| {
+    let resume = preferences::change_in_turn(folder, |p| {
         let old = flag(p, "enabled") && !flag(p, "taskbarAfterTrial");
         if old { p.insert("taskbarUpgradePending".into(), true.into()); }
         let off = if flag(p, "taskbarUpgradePending") { Resume::Upgraded } else { Resume::Off };
-        if flag(p, "enabled") { p.insert("enabled".into(), false.into()); }
+        if old { p.insert("enabled".into(), false.into()); }
         if !flag(p, "taskbar") { return off; }
         // Pre-trial builds could already write taskbar=true. Only an
         // explicit, confirmed switch after rollout can opt into resume.
@@ -172,7 +177,7 @@ pub fn resume(folder: &Path) -> io::Result<Resume> {
         if flag(p, "taskbarRunning") && failed(p, lost_at) { return Resume::Crashed; }
         p.insert("taskbarRunning".into(), true.into());
         Resume::On
-    })?;
+    }, |&answer| answered(answer))?;
     let _ = std::fs::remove_file(loss);
     Ok(resume)
 }
@@ -194,20 +199,143 @@ pub fn taken(folder: &Path, manual: bool) -> io::Result<()> {
     })
 }
 
-pub fn lost(folder: &Path) -> io::Result<bool> {
-    change(folder, |p| failed(p, now()))
+fn lost_then(folder: &Path, answered: impl FnOnce(bool)) -> io::Result<bool> {
+    preferences::change_in_turn(folder, |p| failed(p, now()), |&answer| answered(answer))
 }
 
 pub fn ended(folder: &Path, forget: bool) -> io::Result<()> {
     change(folder, |p| {
-        p.insert("enabled".into(), false.into());
         p.insert("taskbarRunning".into(), false.into());
         if forget {
+            p.insert("enabled".into(), false.into());
             p.remove("taskbarAfterTrial");
             p.insert("taskbar".into(), false.into());
             p.remove("taskbarCrash");
         }
     })
+}
+
+/// The tray's saves are answered.
+pub const SAVED: u32 = WM_APP + 118;
+/// How long the dock's own "Use Windows' taskbar" waits for its save.
+pub const MENU_OFF: usize = 118;
+
+/// What the tray asks to have saved. The number is for telling an answer from one that something newer has replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Save {
+    /// Whether to come back, noted as running from now.
+    Resume(u32),
+    /// The dock crashed. Whether that's the second time in ten minutes.
+    Lost(u32),
+    Taken { pid: u32, manual: bool, before: Option<bool> },
+    Ended { forget: bool },
+    /// He chose Windows' taskbar in the dock's own menu, which says so in place if it can't be saved.
+    UseWindows(u32),
+    Always(bool),
+    UpgradeShown,
+}
+
+pub enum Heard {
+    Resume(u32, io::Result<Resume>),
+    Lost(u32, io::Result<bool>),
+    /// It's on the disk, or it can't be.
+    Done(Save, io::Result<()>),
+}
+
+/// The tray's saves, on a thread of their own, one at a time, in the order he asked.
+///
+/// Decision (29 December 2026): the tray used to wait for the disk itself, for 0.9 seconds, and took a slow disk for a failed
+/// save. So a slow moment gave Rocker's taskbar back, or put off its return by 15 seconds. Now only a real failure does that.
+/// The order is what keeps a slow "on" from landing after his "off". The thread ends when there's nothing left to save.
+pub struct Saves {
+    home: PathBuf,
+    tray: isize,
+    queue: Arc<Mutex<(std::collections::VecDeque<Save>, bool)>>,
+    send: std::sync::mpsc::Sender<Heard>,
+    heard: std::sync::mpsc::Receiver<Heard>,
+    left: Cell<usize>,
+}
+
+impl Saves {
+    pub fn new(tray: HWND, home: &Path) -> Self {
+        let (send, heard) = std::sync::mpsc::channel();
+        Self { home: home.to_owned(), tray: tray as isize, queue: Default::default(), send, heard, left: Cell::new(0) }
+    }
+
+    pub fn ask(&self, save: Save) {
+        self.left.set(self.left.get() + 1);
+        {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            queue.0.push_back(save);
+            if std::mem::replace(&mut queue.1, true) { return; }
+        }
+        let (home, queue, send, tray) = (self.home.clone(), self.queue.clone(), self.send.clone(), self.tray);
+        let started = thread::Builder::new().name("save taskbar".into()).spawn(move || {
+            let tell = |heard| {
+                let _ = send.send(heard);
+                // Safety: a notice with no pointers in it.
+                unsafe { PostMessageW(tray as HWND, SAVED, 0, 0); }
+            };
+            loop {
+                let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(save) = waiting.0.pop_front() else {
+                    waiting.1 = false;
+                    return;
+                };
+                drop(waiting);
+                put(&home, save, &tell);
+            }
+        });
+        if let Err(error) = started {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            queue.1 = false;
+            for save in queue.0.drain(..) {
+                let _ = self.send.send(match save {
+                    Save::Resume(id) => Heard::Resume(id, Err(error.kind().into())),
+                    Save::Lost(id) => Heard::Lost(id, Err(error.kind().into())),
+                    _ => Heard::Done(save, Err(error.kind().into())),
+                });
+                if matches!(save, Save::Resume(_) | Save::Lost(_)) { let _ = self.send.send(Heard::Done(save, Ok(()))); }
+            }
+            // Safety: a notice with no pointers in it.
+            unsafe { PostMessageW(self.tray as HWND, SAVED, 0, 0); }
+        }
+    }
+
+    /// The next answer, if there's one within `wait`.
+    pub fn next(&self, wait: std::time::Duration) -> Option<Heard> {
+        let heard = self.heard.recv_timeout(wait).ok()?;
+        if matches!(heard, Heard::Done(..)) { self.left.set(self.left.get().saturating_sub(1)); }
+        Some(heard)
+    }
+
+    pub fn waiting(&self) -> bool { self.left.get() != 0 }
+}
+
+fn put(home: &Path, save: Save, tell: &dyn Fn(Heard)) {
+    let told = Cell::new(false);
+    let done = match save {
+        Save::Resume(id) => {
+            let saved = resume_then(home, |answer| { told.set(true); tell(Heard::Resume(id, Ok(answer))); });
+            match saved {
+                Err(error) if !told.get() => { tell(Heard::Resume(id, Err(error))); Ok(()) }
+                saved => saved.map(drop),
+            }
+        }
+        Save::Lost(id) => {
+            let saved = lost_then(home, |answer| { told.set(true); tell(Heard::Lost(id, Ok(answer))); });
+            match saved {
+                Err(error) if !told.get() => { tell(Heard::Lost(id, Err(error))); Ok(()) }
+                saved => saved.map(drop),
+            }
+        }
+        Save::Taken { manual, .. } => taken(home, manual),
+        Save::Ended { forget } => ended(home, forget),
+        Save::UseWindows(_) => ended(home, true),
+        Save::Always(on) => set_always(home, on),
+        Save::UpgradeShown => upgrade_shown(home),
+    };
+    tell(Heard::Done(save, done));
 }
 
 pub fn message() -> u32 {
@@ -298,9 +426,10 @@ impl desk_mic::screens::Extras for MicObserver {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Network { Wired, Wifi, Disconnected, Unknown }
+pub(super) enum Network { Wired, Wifi, Disconnected, Unknown }
 
-fn network() -> Network {
+pub(super) fn network() -> Network {
+    if desk_control::fake::on() { return Network::Wired; }
     let Some((wired, wifi)) = links() else { return Network::Unknown };
     if wired { Network::Wired } else if wifi { Network::Wifi } else { Network::Disconnected }
 }
@@ -394,6 +523,7 @@ impl Dock {
         command.arg("--data").arg(folder).arg("--host").arg(format!("{}:{}", std::process::id(), window as isize)).creation_flags(CREATE_NO_WINDOW);
         #[cfg(not(feature = "released"))]
         if fake { command.args(["--made-up", "14", "--dark"]); }
+        let began = std::time::Instant::now();
         let mut child = command.spawn()?;
         let pid = child.id();
         let tray = window as isize;
@@ -430,7 +560,29 @@ impl Dock {
                 unsafe { PostMessageW(tray as HWND, DOCK_STATUS, 2, 0); }
             }
         }));
-        Ok(Self { child, watcher: None, cadence: None, watcher_window: std::ptr::null_mut(), trial: 0, window: std::ptr::null_mut(), _sound: sound, last_network: Cell::new(None), pending_audio: Cell::new(0) })
+        Ok(Self { child, home: folder.to_owned(), launching: None, watcher: None, cadence: None, watcher_window: std::ptr::null_mut(), trial: 0, window: std::ptr::null_mut(), _sound: sound, last_network: Cell::new(None), pending_audio: Cell::new(0), began, drawn: Cell::new(false) })
+    }
+
+    /// How long since it was started, and how much of that it has had the processor.
+    fn times(&self) -> (u128, u64) {
+        let mut times = [FILETIME::default(); 4];
+        let [created, exited, kernel, user] = &mut times;
+        // Safety: the child's own handle, and four separate places to write.
+        let read = unsafe { GetProcessTimes(self.child.as_raw_handle(), created, exited, kernel, user) } != 0;
+        let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        (self.began.elapsed().as_millis(), if read { (ticks(kernel) + ticks(user)) / 10_000 } else { 0 })
+    }
+
+    /// What to log about a dock that's going before it drew anything. Without this, one that hung, one that was slow to load,
+    /// and one that ended by itself all looked the same.
+    pub fn undrawn(&self) -> Option<String> {
+        if self.drawn.get() { return None; }
+        let (age, cpu) = self.times();
+        let mut code = 0;
+        // Safety: the child's own handle, and one place to write.
+        let ended = self.stopped() && unsafe { GetExitCodeProcess(self.child.as_raw_handle(), &mut code) } != 0;
+        let how = if ended { format!("It ended by itself, with code {code:#x}") } else { "It was still running".into() };
+        Some(format!("Rocker's taskbar never drew. {how}, {age} ms after it was started, with {cpu} ms on the processor."))
     }
 
     pub fn return_now(&self, tray: HWND) -> bool {
@@ -474,21 +626,40 @@ impl Dock {
     pub fn accept(&mut self, pid: u32, window: HWND) -> bool {
         let mut owner = 0;
         unsafe { GetWindowThreadProcessId(window, &mut owner); }
+        if owner == pid && self.confirmed(pid, window) { return true; }
         if owner != pid || !self.watcher_window.is_null() || !self.watcher.as_ref().is_some_and(|pair| pair.0 == pid) { return false; }
         self.watcher_window = window;
         true
     }
 
     pub fn guard(&mut self, tray: HWND, home: &Path) -> io::Result<()> {
-        if self.watching() { return Ok(()); }
-        let pid = self.pid();
-        let tray = tray as isize;
+        if self.watching() || self.launching.is_some() { return Ok(()); }
+        let (send, result) = std::sync::mpsc::channel();
+        let (pid, tray, dock, seconds) = (self.pid(), tray as isize, self.window as isize, self.trial);
+        let folder = home.to_owned();
+        thread::Builder::new().name("launch watcher".into()).spawn(move || {
+            let result = if start_ready() {
+                Self::launch(&folder, pid, tray, dock, seconds)
+            } else {
+                Err(io::Error::from(io::ErrorKind::NotConnected))
+            };
+            // Dropping a pending Dock also drops its receiver. No late
+            // launch can attach to a later session, even with a reused PID.
+            if send.send(result).is_ok() {
+                unsafe { PostMessageW(tray as HWND, WATCH_LAUNCHED, pid as usize, 0); }
+            }
+        })?;
+        self.launching = Some(result);
+        Ok(())
+    }
+
+    fn launch(home: &Path, pid: u32, tray: isize, dock: isize, seconds: u64) -> io::Result<(u32, OwnedHandle)> {
         let exe = executable().ok_or(io::ErrorKind::NotFound)?;
         let mut relay = Command::new(&exe).arg("--watch-launcher").arg(home)
             .arg(format!("{}:{tray}", std::process::id()))
-            .arg(format!("{pid}:{}", self.window as isize)).arg(self.trial.to_string())
+            .arg(format!("{pid}:{}", dock)).arg(seconds.to_string())
             .creation_flags(CREATE_NO_WINDOW).spawn()?;
-        if unsafe { WaitForSingleObject(relay.as_raw_handle(), 2500) } != WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(relay.as_raw_handle(), 10000) } != WAIT_OBJECT_0 {
             let _ = relay.kill();
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -504,6 +675,16 @@ impl Dock {
             || Path::new(&String::from_utf16_lossy(&path[..len as usize])) != exe {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        Ok((id, handle))
+    }
+
+    pub fn launched(&mut self, tray: HWND, pid: u32) -> io::Result<()> {
+        if pid != self.pid() { return Ok(()); }
+        let Some(receiver) = &self.launching else { return Ok(()) };
+        let Ok(result) = receiver.try_recv() else { return Ok(()) };
+        self.launching = None;
+        let (id, handle) = result?;
+        let tray = tray as isize;
         let wait = handle.try_clone()?;
         // A second deadline in the tray covers a watcher stuck in an Explorer call.
         let trial = self.trial != 0;
@@ -583,6 +764,7 @@ impl Dock {
         if pid != self.pid() { return false; }
         if matches!(callback, wire::FRAME | wire::DEFER) {
             self.window = source;
+            self.drawn.set(true);
         }
         if self.window != source { return false; }
         if matches!(callback, wire::DOCK_VISIBLE | wire::DOCK_HIDDEN | wire::DOCK_FULLSCREEN)
@@ -609,30 +791,30 @@ impl Dock {
     pub fn status(&self, tray: HWND, which: usize, fake: bool) {
         if self.window.is_null() { return; }
         deliver_audio(&self.pending_audio, which, |channel| self.send_audio(tray, channel, fake));
-        if which == 3 {
-            let state = if fake { Network::Wired } else { network() };
-            if self.last_network.get() == Some(state) { return; }
-            let (kind, title) = match state {
-                Network::Wired => ("wired", "Ethernet, connected"),
-                Network::Wifi => ("wifi", "Wi-Fi, connected"),
-                Network::Disconnected => ("none", "Network disconnected"),
-                Network::Unknown => ("none", "Network status unavailable"),
-            };
-            let accepted = self.send_status(tray, serde_json::json!({"kind":"network","type":kind,"title":title}));
-            self.last_network.set(accepted.then_some(state));
-        }
+    }
+
+    pub(super) fn send_network(&self, tray: HWND, state: Network) {
+        if self.last_network.get() == Some(state) { return; }
+        let (kind, title) = match state {
+            Network::Wired => ("wired", "Ethernet, connected"),
+            Network::Wifi => ("wifi", "Wi-Fi, connected"),
+            Network::Disconnected => ("none", "Network disconnected"),
+            Network::Unknown => ("none", "Network status unavailable"),
+        };
+        let accepted = self.send_status(tray, serde_json::json!({"kind":"network","type":kind,"title":title}));
+        self.last_network.set(accepted.then_some(state));
     }
 
     fn send_audio(&self, tray: HWND, which: usize, fake: bool) -> bool {
         let payload = match which {
             1 => {
-                let mic = if fake { MicState { mode: "live", app: "Recorder".into(), ..Default::default() } } else { mic() };
+                let mic = timed("microphone", || if fake { MicState { mode: "live", app: "Recorder".into(), ..Default::default() } } else { mic() });
                 serde_json::json!({"kind":"mic", "mode":mic.mode, "app":mic.app, "program":mic.program, "more":mic.more})
             }
             2 => {
-                let (title, muted) = if fake { ("Speakers, 72%".into(), false) } else {
+                let (title, muted) = timed("sound", || if fake { ("Speakers, 72%".into(), false) } else {
                     SOUND.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| ("Sound output unavailable".into(), false))
-                };
+                });
                 serde_json::json!({"kind":"sound","title":title,"muted":muted})
             }
             _ => return false,
@@ -644,10 +826,10 @@ impl Dock {
         let mut bytes = payload.to_string().into_bytes();
         let data = COPYDATASTRUCT { dwData: wire::STATUS_DATA, cbData: bytes.len() as u32, lpData: bytes.as_mut_ptr().cast() };
         // SAFETY: Windows copies the payload for the call. Both data and reply outlive this bounded send.
-        acknowledged(|reply| unsafe {
+        timed("send to dock", || acknowledged(|reply| unsafe {
             SendMessageTimeoutW(self.window, WM_COPYDATA, tray as usize, (&data as *const COPYDATASTRUCT) as isize,
                 SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 100, reply)
-        })
+        }))
     }
 
     pub fn sign_out(self) {
@@ -682,6 +864,9 @@ impl Dock {
         self.notify(message, wire::STOP, tray);
         // Safety: waits on the handle to our own dock, for a bounded time.
         if unsafe { WaitForSingleObject(self.child.as_raw_handle(), 500) } == WAIT_TIMEOUT {
+            // STOP starts the dock's own recovery if the watcher died.
+            // It can be the only usable bar, even with no record on disk.
+            if !self.watcher_window.is_null() && !taskbar::windows_ready(&self.home) { return; }
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -734,6 +919,36 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_dock_saves_keep_the_newer_choice_and_other_fields() {
+        use std::{sync::mpsc, time::Duration};
+        let fixture = Fixture::new();
+        let f = &fixture.0;
+        fs::write(f.join("dock.json"), r#"{"always":false,"future":42}"#).unwrap();
+        let (entered, inside) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        std::thread::scope(|scope| {
+            // Stop the first save after its read. A second writer must
+            // see its committed state even if it tries before the rename.
+            scope.spawn(move || super::change(f, |p| {
+                p.insert("always".into(), true.into());
+                p.insert("enabled".into(), true.into());
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(3)).unwrap();
+            }).unwrap());
+            inside.recv_timeout(Duration::from_secs(3)).unwrap();
+            scope.spawn(move || {
+                set_always(f, false).unwrap();
+                finished.send(()).unwrap();
+            });
+            let early = done.recv_timeout(Duration::from_millis(150)).is_ok();
+            release.send(()).unwrap();
+            assert!(!early, "new save bypassed the unfinished one");
+        });
+        assert_eq!(fixture.state(), json!({"always":false,"enabled":true,"future":42}));
+    }
+
+    #[test]
     fn rollout_discards_legacy_opt_in_once_and_keeps_a_new_choice() {
         let fixture = Fixture::new();
         let f = &fixture.0;
@@ -752,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn only_confirmed_choice_survives_clean_stops_and_two_losses_turn_it_off() {
+    fn confirmed_choice_survives_clean_stops_and_a_crash_pause_until_explicit_off() {
         let fixture = Fixture::new();
         let f = &fixture.0;
         set_enabled(f, true).unwrap();
@@ -762,10 +977,46 @@ mod tests {
         assert_eq!(super::resume(f).unwrap(), super::Resume::On);
         assert_eq!(super::resume(f).unwrap(), super::Resume::On);
         assert_eq!(super::resume(f).unwrap(), super::Resume::Crashed);
-        assert_eq!(fixture.state()["taskbar"], false);
+        assert_eq!(fixture.state()["taskbar"], true);
+        assert_eq!(fixture.state()["enabled"], true);
+        assert_eq!(fixture.state()["taskbarRunning"], false);
+        assert_eq!(super::resume(f).unwrap(), super::Resume::On);
         super::taken(f, true).unwrap();
         super::ended(f, true).unwrap();
         assert_eq!(super::resume(f).unwrap(), super::Resume::Off);
+    }
+
+    #[test]
+    fn a_held_flush_keeps_the_order_and_answers_before_the_disk() {
+        use super::{Heard, Resume, Save, Saves};
+        use std::time::{Duration, Instant};
+        let fixture = Fixture::new();
+        let f = &fixture.0;
+        super::taken(f, true).unwrap();
+        super::ended(f, false).unwrap();
+        fs::write(f.join("dock-fixture.txt"), "").unwrap();
+        fs::write(f.join("hold-save.txt"), "").unwrap();
+        let saves = Saves::new(std::ptr::null_mut(), f);
+        let began = Instant::now();
+        for save in [Save::Resume(1), Save::Taken { pid: 7, manual: true, before: None }, Save::Ended { forget: true }] { saves.ask(save); }
+        assert!(began.elapsed() < Duration::from_millis(500), "asking waited for the disk");
+        assert!(matches!(saves.next(Duration::from_secs(5)), Some(Heard::Resume(1, Ok(Resume::On)))));
+        // Longer than the 0.9 seconds that used to count as a failure.
+        assert!(saves.next(Duration::from_millis(1500)).is_none(), "said it was saved while the flush was held");
+        assert!(saves.waiting());
+        assert_eq!(fixture.state()["taskbarRunning"], false);
+        fs::remove_file(f.join("hold-save.txt")).unwrap();
+        let mut done = Vec::new();
+        while saves.waiting() {
+            match saves.next(Duration::from_secs(5)).expect("an answer") {
+                Heard::Done(save, saved) => { saved.unwrap(); done.push(save); }
+                _ => panic!("a second answer"),
+            }
+        }
+        assert_eq!(done, [Save::Resume(1), Save::Taken { pid: 7, manual: true, before: None }, Save::Ended { forget: true }]);
+        assert_eq!(fixture.state()["taskbar"], false);
+        assert_eq!(super::resume(f).unwrap(), Resume::Off);
+        fs::remove_file(f.join("dock-fixture.txt")).unwrap();
     }
 
     #[test]

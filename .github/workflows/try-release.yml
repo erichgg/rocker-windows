@@ -1,5 +1,5 @@
 # Starts Rocker on a clean Windows machine from GitHub, takes a picture of each page, and closes it. Started by hand only.
-#   gh workflow run try-release.yml -f tag=v0.2.0 -f sha256=<the x64 ZIP's hash>     tries the ZIP in that release, or in a draft
+#   gh workflow run try-release.yml -f tag=v0.3.0 -f sha256=<the x64 ZIP's hash>     tries the ZIP in that release, or in a draft
 #   gh workflow run try-release.yml -f tag=v0.1.0                                    builds that tag's source and tries that
 # It fails if a page doesn't open or close, or if a Rocker process is left. A pass doesn't say the pages look right, so look at
 # the pictures. They're kept for one day.
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The release's tag, such as v0.2.0
+        description: The release's tag, such as v0.3.0
         required: true
       sha256:
         description: The x64 ZIP's SHA-256. Leave it empty to build the tag's source instead
@@ -27,7 +27,7 @@ jobs:
       - name: Check what was asked for
         shell: pwsh
         run: |
-          if ($env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'The tag looks like v0.2.0' }
+          if ($env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'The tag looks like v0.3.0' }
           if ($env:SHA -and $env:SHA -cnotmatch '^[0-9a-f]{64}$') { throw 'The SHA-256 is 64 characters, 0 to 9 and a to f' }
       - name: Download the ZIP, check it, and unzip it
         if: inputs.sha256 != ''

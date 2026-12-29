@@ -1,7 +1,9 @@
 // This PC: the picture on top, the apps at the bottom left, and whatever's chosen at the bottom right. Nothing opens in
 // place. The Rust side works everything out and fills the Pc global; this file only lays it out.
 
-import { T, I, Tip, Blank, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Input, Panel, Switch, Knob } from "parts.slint";
+import { T, I, Tip, Wide, Taps, Blank, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Input, Panel, Switch, Knob } from "parts.slint";
+
+import { Pager, StripTab } from "../../tools/ui/shared.slint";
 
 export struct Figure {
     text: string,
@@ -71,6 +73,10 @@ export struct LongRow {
 }
 
 export struct JobRow {
+    place: string,
+    priority: string,
+    progress: float,
+    short: string,
     id: string,
     label: string,
     source: string,
@@ -95,6 +101,9 @@ export struct JobRow {
     shared: bool,
     using: string,
     using-words: string,
+    // "4.2 of 5.1 GB, 2.1 cores", and how much of what it asked for that is, or -1. The wide layout has a bar for it.
+    of: string,
+    share: float,
     waits-for: string,
     // 0 runs with something reserved, 1 is in line, and 2 is a small helper.
     group: int,
@@ -114,6 +123,19 @@ export struct JobRow {
 
 // Something that starts by itself later, or a reservation, where `from` is how much it takes.
 export struct LaterRow {
+    id: string,
+    title: string,
+    owner: string,
+    amount: string,
+    hold: bool,
+    why: string,
+    lead: string,
+    chat: string,
+    project: string,
+    machine: string,
+    repeats: bool,
+    when: string,
+    status: string,
     time: string,
     what: string,
     from: string,
@@ -129,6 +151,39 @@ export global Pc {
     in property <bool> has-jobs;
     in property <[JobRow]> jobs-rows;
     in-out property <int> jobs-index;
+    in-out property <int> jobs-tab;
+    in-out property <bool> jobs-tab-picked;
+    in property <string> jobs-next;
+    in property <string> jobs-memory-free;
+    in property <string> jobs-ram-now;
+    in property <string> jobs-ram-more;
+    in property <string> jobs-cpu-now;
+    in property <string> jobs-cpu-more;
+    in property <string> jobs-gpu-now;
+    in property <string> jobs-gpu-more;
+    // How much of each is in use, from 0 to 1, for the bars in the wide layout. Less than 0 when the queue hasn't said.
+    in property <float> jobs-ram-fill: -1;
+    in property <float> jobs-cpu-fill: -1;
+    in property <float> jobs-gpu-fill: -1;
+    out property <int> active-count: self.jobs-rows.length - self.jobs-waiting;
+    out property <int> jobs-offset: self.jobs-tab == 1 ? self.active-count : 0;
+    out property <int> tab-count: self.jobs-tab == 2 ? self.later-rows.length : self.jobs-tab == 1 ? self.jobs-waiting : self.active-count;
+    out property <int> tab-index: self.jobs-tab == 2 ? self.later-index : self.jobs-index - self.jobs-offset;
+    public function pick-row(index: int) {
+        if (self.jobs-tab == 2) { self.later-index = index; }
+        else { self.jobs-index = index + self.jobs-offset; }
+        self.jobs-first = floor(index / self.jobs-fit) * self.jobs-fit;
+        self.jobs-departed = false;
+        self.jobs-picked = true;
+    }
+    public function switch-list(tab: int) {
+        self.jobs-tab-picked = true;
+        if (tab != self.jobs-tab) {
+            self.jobs-tab = tab;
+            self.pick-row(tab == 2 ? self.later-index : 0);
+            self.jobs-picked = false;
+        }
+    }
     in-out property <int> jobs-focus: -1;
     in-out property <bool> jobs-departed;
     // He chose a job himself. Until then the first one is only shown.
@@ -141,7 +196,7 @@ export global Pc {
     in-out property <bool> jobs-helpers-shown;
     callback jobs-helpers-picked();
     private property <JobRow> no-job;
-    out property <JobRow> jobs-current: self.jobs-index < self.jobs-rows.length ? self.jobs-rows[self.jobs-index] : self.no-job;
+    out property <JobRow> jobs-current: self.jobs-tab != 2 && self.tab-count > 0 && self.jobs-index >= self.jobs-offset && self.jobs-index < self.jobs-offset + self.tab-count ? self.jobs-rows[self.jobs-index] : self.no-job;
     out property <string> jobs-chosen: self.jobs-current.id;
     in-out property <int> jobs-first;
     in-out property <int> jobs-fit: 8;
@@ -172,21 +227,34 @@ export global Pc {
     in property <bool> jobs-stopping;
     // Who has the PC or a part of it. Only a newer queue sends this, and an older one has jobs-quiet.
     in property <bool> holds-sent;
-    in property <[LaterRow]> holds-rows;
-    in-out property <int> holds-first;
+    in property <string> holds-head;
+    in property <string> holds-since;
     in property <string> holds-note;
     in property <bool> holds-bad;
     in property <string> holds-last;
     in property <[LaterRow]> later-rows;
-    in-out property <int> later-first;
+    in-out property <int> later-index;
+    private property <LaterRow> no-start;
+    out property <LaterRow> later-current: self.later-index < self.later-rows.length ? self.later-rows[self.later-index] : self.no-start;
     in property <string> later-note;
     in property <bool> later-bad;
+    pure callback job-facts(JobRow, LaterRow, bool) -> [Fact];
+    pure callback job-extra(JobRow, LaterRow, bool) -> [Fact];
     callback jobs-stop(string);
     callback jobs-step(int);
     callback jobs-refresh();
 
+    // The memory over the last hour, whatever Running now is showing: for Quick in the wide layout. The biggest is first.
+    in property <[BandLabel]> memory-bands;
+    in property <string> memory-says; // "17.3 of 32.0 GB"
+    in property <string> busy-says; // "19%"
+    pure callback memory-picture(length, length, int) -> image;
+    in property <int> memory-version;
+
     in property <string> sentence;
     in property <bool> bad;
+    // What's wrong is that memory is nearly full, whichever app is on the right.
+    in property <bool> full;
     in property <string> network;
     in property <int> range: 1;
     callback range-picked(int);
@@ -232,6 +300,8 @@ export global Pc {
     in property <int> sort: 1;
     in property <bool> turned;
     callback sort-picked(int);
+    // In the wide layout Windows and what's shared are the last two, as they are in the picture beside the list.
+    callback windows-last(bool);
     callback chosen(string);
     // Up or down the list.
     callback step(int);
@@ -278,6 +348,8 @@ export global Pc {
     in property <string> then;
     in property <string> now;
     pure callback big-line(length, length, int) -> image;
+    // The same, in the color the app has in the big picture. The wide layout shows this one.
+    pure callback own-line(length, length, int) -> image;
     callback open-piece(int);
     callback back();
     // For an agent's job: what's asked before it's stopped, what that stops, and whether it's being asked.
@@ -294,6 +366,19 @@ export global Pc {
     callback mean();
     // "close", "restart", "show", "end", "stop", "folder", "again", "admin", or "settings".
     callback do(string);
+
+    // The two actions on what's chosen, shared by the ordinary and wide layouts.
+    out property <string> first-way: self.asks && !self.admin ? "Show window" : self.can-close ? (self.growing && !self.admin ? "Close and reopen" : "Close") : self.stop-text != "" ? "Stop job" : "";
+    out property <bool> first-go: !self.admin && (self.asks || (self.growing && self.can-close));
+    out property <string> first-icon: self.first-way == "Show window" ? I.app : self.first-way == "Close and reopen" ? I.again : self.first-way == "Close" ? I.close : I.power;
+    out property <string> first-says: self.first-way == "Show window" ? "Brings it to the front" : self.first-way == "Stop job" ? self.stop-says : self.close-says;
+    out property <string> second-way: self.admin ? "End as administrator" : self.end-says != "" ? "Hold to end" : "";
+    public function first-do() {
+        if (self.first-way == "Show window") { self.do("show"); }
+        else if (self.first-way == "Close and reopen") { self.do("restart"); }
+        else if (self.first-way == "Close") { self.do("close"); }
+        else { self.mean(); self.stopping = true; Taps.decided(); }
+    }
 
     // What just happened, and the one thing to do about it: "", "again", or "admin".
     in property <string> said;
@@ -350,7 +435,7 @@ component Pager inherits HorizontalLayout {
 }
 
 // Held, not clicked, so nothing ends by a slip. It fills up while it's held. A screen reader can't hold, so it's asked instead.
-component Hold inherits Rectangle {
+export component Hold inherits Rectangle {
     // Letting go for him, once it's about something else.
     in property <int> choice;
     out property <bool> focused: focus.has-focus;
@@ -359,6 +444,12 @@ component Hold inherits Rectangle {
     in property <string> text;
     in property <string> tip;
     in property <int> seconds: 1;
+    in property <length> icon-at: T.rem * 0.8;
+    in property <length> icon-size: T.rem * 1.15;
+    in property <length> words-at: T.rem * 2.4;
+    in property <length> letters: T.rem;
+    in property <bool> heavy;
+    out property <length> words-end: root.words-at + words.preferred-width;
     callback done;
     property <bool> held;
     // A key that's still down when the hold is over sends more presses. Only a new one starts another.
@@ -369,25 +460,29 @@ component Hold inherits Rectangle {
             root.held = true;
         }
     }
+    // The layout doesn't change under the finger, or with the key still down.
+    changed held => { Wide.what = ""; Wide.holding = root.held; }
+    Timer { interval: 200ms; running: root.held; triggered => { Wide.beat += 1; } }
     changed choice => { root.held = false; }
     property <float> far: root.held ? 1 : 0;
     animate far { duration: root.held ? root.seconds * 1s : 150ms; }
     height: T.rem * 2.15;
     width: words.preferred-width + T.rem * 3.2;
     border-radius: T.rem * 0.5;
-    background: touch.has-hover ? T.ctl-hover : T.ctl;
+    background: touch.pressed || touch.has-hover ? T.ctl-hover : T.ctl;
     clip: true;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.tip;
     accessible-action-default => { root.held = false; root.asked(); }
     Rectangle { x: 0; width: parent.width * root.far; height: 100%; border-radius: parent.border-radius; background: T.bad.with-alpha(0.45); }
-    Icon { x: T.rem * 0.8; shape: I.power; }
-    words := Txt { x: T.rem * 2.4; text: root.text; }
+    Icon { x: root.icon-at; size: root.icon-size; shape: I.power; }
+    words := Txt { x: root.words-at; font-size: root.letters; font-weight: root.heavy ? 600 : 400; text: root.text; }
+    @children
     Timer {
         interval: root.seconds * 1s;
         running: root.held;
-        triggered => { root.held = false; root.done(); }
+        triggered => { if (!Taps.let-go-early(root.seconds)) { root.held = false; root.done(); } }
     }
     Timer {
         interval: 350ms;
@@ -445,7 +540,16 @@ component Stack inherits Rectangle {
         accessible-role: image;
         accessible-label: Pc.sentence;
     }
-    Soft { x: T.rem; y: root.top + T.rem * 0.3; height: T.rem * 1.3; text: Pc.note; }
+    // The top band can reach the memory figures even when the PC is no longer full.
+    if Pc.note != "": Rectangle {
+        x: T.rem * 0.65;
+        y: root.top + T.rem * 0.3;
+        height: T.rem * 1.3;
+        width: note.preferred-width + T.rem * 0.7;
+        background: Pc.metric == 0 ? T.mat : transparent;
+        border-radius: T.rem * 0.25;
+        note := Soft { x: T.rem * 0.35; height: 100%; text: Pc.note; }
+    }
     for t[i] in Pc.times: Soft {
         x: root.wide * (i + 1) / 4 - self.width / 2;
         y: root.top + root.tall;
@@ -537,6 +641,21 @@ component Stack inherits Rectangle {
         }
     }
     if Pc.bad: Icon { x: T.rem; y: T.rem * 0.6 + T.rem * 0.5; shape: I.alert; colour: T.bad; }
+    if Pc.sentence == "": first-read := Rectangle {
+        x: T.rem;
+        y: T.rem * 0.6;
+        width: net.x - self.x - T.rem;
+        height: T.rem * 2.15;
+        property <bool> slow;
+        Timer { interval: 330ms; running: !first-read.slow; triggered => { first-read.slow = true; } }
+        if first-read.slow: Soft {
+            x: 0;
+            text: "Still checking what's running.";
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+    }
     Head {
         x: Pc.bad ? T.rem * 2.7 : T.rem;
         y: T.rem * 0.6;
@@ -604,7 +723,7 @@ component PcStrip inherits Rectangle {
         for t[i] in ["Memory", "Processor", "Graphics card", "File activity"]: Metric {
             name: t;
             value: Pc.tabs[i];
-            bad: i == 0 && Pc.bad && !Pc.growing;
+            bad: i == 0 && Pc.bad && (Pc.full || !Pc.growing);
             on: Pc.page == "apps" && Pc.metric == i;
             clicked => { Pc.metric-picked(i); }
         }
@@ -784,10 +903,7 @@ component Apps inherits Rectangle {
         Pc.from = clamp(Pc.from, 0, max(0, Pc.rows.length - root.fits));
     }
     Blank {
-        scroll-event(e) => {
-            Pc.from = clamp(Pc.from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.rows.length - root.fits));
-            accept
-        }
+        rolled(by) => { Pc.from = clamp(Pc.from + by, 0, max(0, Pc.rows.length - root.fits)); }
     }
     HorizontalLayout {
         y: 0;
@@ -824,7 +940,7 @@ component Apps inherits Rectangle {
         index: Pc.from + i;
         one: Pc.rows[Pc.from + i];
     }
-    if Pc.rows.length == 0 && Pc.find != "": Txt { x: T.rem * 0.6; y: T.rem * 4.15; height: T.rem * 2.1; text: "Nothing here is called \"" + Pc.find + "\"."; }
+    if Pc.count != "" && Pc.rows.length == 0 && Pc.find != "": Txt { x: T.rem * 0.6; y: T.rem * 4.15; height: T.rem * 2.1; text: "Nothing here is called \"" + Pc.find + "\"."; }
 }
 
 // ---- what's chosen ----
@@ -933,10 +1049,7 @@ component Moment inherits Rectangle {
     property <length> now-end: root.processor-end - T.rem * 5.6;
     property <length> memory-end: root.now-end - T.rem * 6.6;
     Blank {
-        scroll-event(e) => {
-            Pc.then-from = clamp(root.from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, root.most);
-            accept
-        }
+        rolled(by) => { Pc.then-from = clamp(root.from + by, 0, root.most); }
     }
     HorizontalLayout {
         y: 0;
@@ -1020,9 +1133,9 @@ component Chosen inherits Rectangle {
     property <length> side: root.width - (root.graph ? root.graph-wide + T.rem * 1.4 : 0px);
 
     // The buttons, from the top.
-    property <string> one: Pc.asks && !Pc.admin ? "Show window" : Pc.can-close ? (Pc.growing && !Pc.admin ? "Close and reopen" : "Close") : Pc.stop-text != "" ? "Stop job" : "";
-    property <bool> one-go: !Pc.admin && (Pc.asks || (Pc.growing && Pc.can-close));
-    property <string> two: Pc.admin ? "End as administrator" : Pc.end-says != "" ? "Hold to end" : "";
+    property <string> one: Pc.first-way;
+    property <bool> one-go: Pc.first-go;
+    property <string> two: Pc.second-way;
     property <length> button-wide: max(root.one == "" ? 0px : one-words.preferred-width, root.two == "" ? 0px : two-words.preferred-width) + T.rem * 3.2;
     one-words := Txt { visible: false; text: root.one; font-weight: root.one-go ? 600 : 400; }
     two-words := Txt { visible: false; text: root.two; font-weight: Pc.admin ? 600 : 400; }
@@ -1043,14 +1156,12 @@ component Chosen inherits Rectangle {
     function keep() { Pc.pieces-from = clamp(Pc.pieces-from, 0, max(0, Pc.pieces.length - root.fits)); }
 
     Blank {
-        scroll-event(e) => {
-            if (e.delta-y < 0 ? root.at < root.room : root.at > 0px && Pc.pieces-from == 0) {
-                root.scroll(e.delta-y < 0 ? T.rem * 3 : T.rem * -3);
-                return accept;
-            }
-            Pc.pieces-from = clamp(Pc.pieces-from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.pieces.length - root.fits));
-            accept
+        // The page goes first, by as much as he moved, and then the list under it.
+        taken(up) => {
+            if (up < 0 ? root.at < root.room : root.at > 0px && Pc.pieces-from == 0) { root.scroll(up / -60px * T.rem * 3); return true; }
+            false
         }
+        rolled(by) => { Pc.pieces-from = clamp(Pc.pieces-from + by, 0, max(0, Pc.pieces.length - root.fits)); }
     }
     // The ring around whatever the keyboard is on goes a little outside, so there's room for it at each edge.
     Rectangle {
@@ -1123,20 +1234,15 @@ component Chosen inherits Rectangle {
                 text: root.one;
                 go: root.one-go;
                 changed focused => { if (self.focused) { root.reach(root.do-at, T.rem * 2.15); } }
-                icon: root.one == "Show window" ? I.app : root.one == "Close and reopen" ? I.again : root.one == "Close" ? I.close : I.power;
-                clicked => {
-                    if (root.one == "Show window") { Pc.do("show"); }
-                    else if (root.one == "Close and reopen") { Pc.do("restart"); }
-                    else if (root.one == "Close") { Pc.do("close"); }
-                    else { Pc.mean(); Pc.stopping = true; }
-                }
+                icon: Pc.first-icon;
+                clicked => { Pc.first-do(); }
             }
             if !root.asking && root.one != "": Soft {
                 x: root.button-wide + T.rem * 0.8;
                 y: root.do-at;
                 width: root.side - self.x;
                 height: T.rem * 2.15;
-                text: root.one == "Show window" ? "Brings it to the front" : root.one == "Stop job" ? Pc.stop-says : Pc.close-says;
+                text: Pc.first-says;
             }
             if !root.asking && root.two != "" && !Pc.admin: Hold {
                 x: 0;
@@ -1148,7 +1254,7 @@ component Chosen inherits Rectangle {
                 choice: Pc.choice;
                 changed focused => { if (self.focused) { root.reach(root.two-at, T.rem * 2.15); } }
                 began => { Pc.mean(); }
-                asked => { Pc.mean(); Pc.ending = true; }
+                asked => { Pc.mean(); Pc.ending = true; Taps.decided(); }
                 done => { Pc.do("end"); }
             }
             if !root.asking && Pc.admin: Does { about: Pc.choice + root.two; x: 0; y: root.two-at; width: root.button-wide; go: true; icon: I.power; text: root.two; changed focused => { if (self.focused) { root.reach(root.two-at, T.rem * 2.15); } } clicked => { Pc.do("admin"); } }
@@ -1272,10 +1378,7 @@ component LongLine inherits Press {
 component Long inherits Rectangle {
     property <int> fits: max(1, floor((root.height - T.rem * 2.4) / (T.rem * 2.1)));
     Blank {
-        scroll-event(e) => {
-            Pc.long-from = clamp(Pc.long-from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.long.length - root.fits));
-            accept
-        }
+        rolled(by) => { Pc.long-from = clamp(Pc.long-from + by, 0, max(0, Pc.long.length - root.fits)); }
     }
     HorizontalLayout {
         y: 0;
@@ -1319,51 +1422,112 @@ component Run inherits Panel {
     Btn { x: parent.width - self.width - T.rem * 1.1; y: T.rem * 6.95; go: true; text: "Run"; clicked => { root.go(); } }
 }
 
-// The jobs, the line, and what's later share these columns, so everything on the page lines up.
-component JobColumns inherits Rectangle {
-    in property <[string]> cells;
-    in property <bool> heading;
-    in property <bool> late;
-    in property <bool> faint;
-    in property <bool> coming;
-    // The second column is how much a reservation takes.
-    in property <bool> amounts;
-    // What's later has fewer figures, so its names get two columns' room.
-    in property <bool> long-names;
-    property <[float]> edges: root.long-names ? [0, 0.42, 0.71, 1, 1, 1] : [0, 0.24, 0.42, 0.71, 0.86, 1];
-    for word[i] in root.cells: Txt {
-        // Without a last column, the one before it has the room.
-        property <int> end: i == 3 && root.cells[4] == "" ? 5 : i + 1;
-        x: T.rem * 0.55 + root.width * root.edges[i];
-        y: 0;
-        width: root.width * (root.edges[self.end] - root.edges[i]) - T.rem * 1.1;
-        height: root.height;
-        text: word;
-        font-weight: root.heading && i == 0 ? 600 : 400;
-        color: root.heading ? (i == 0 ? T.ink : T.soft)
-            : i == 4 && root.late ? T.hot-text
-            : (i == 1 && !(root.amounts && !root.coming)) || (i == 3 && root.cells[4] != "") || (i == 2 && (root.faint || root.coming)) ? T.soft : T.ink;
+component TimeUsed inherits Rectangle {
+    in property <JobRow> job;
+    height: T.rem * 4 / 14;
+    border-radius: self.height / 2;
+    background: T.ctl-hover;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.job.progress, 0, 1);
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: root.job.late ? T.hot-text : T.good;
     }
 }
 
-component JobHeading inherits Rectangle {
-    in property <int> group;
-    height: T.rem * 2.25;
-    JobColumns {
-        x: 0;
-        width: 100%;
-        height: 100%;
-        heading: true;
-        cells: root.group == 1 ? ["Next", "From", "Wants", "Waiting for", ""]
-            : root.group == 2 ? ["Small helpers", "From", "Set aside", "Using", "Running for"]
-            : ["Now", "From", "Set aside", "Using", "Until"];
+// Headings and rows share the same grid. Only the name and owner shrink at the smallest size.
+component JobColumns inherits Rectangle {
+    in property <JobRow> job;
+    in property <LaterRow> start;
+    in property <bool> heading;
+    in property <bool> picked;
+    property <length> u: T.rem / 14;
+    property <bool> wait: Pc.jobs-tab == 1;
+    property <bool> later: Pc.jobs-tab == 2;
+    property <length> gap: 16 * root.u;
+    property <length> pad: 8 * root.u;
+    property <length> room: root.width - (root.later ? 362 : root.wait ? 302 : 486) * root.u;
+    property <length> name-x: (root.later ? 172 : root.wait ? 46 : 8) * root.u;
+    property <length> name-w: max(T.rem * 4, root.room * (root.later ? 1.6 / 2.6 : root.wait ? 1.3 / 3.35 : 1.35 / 2.25));
+    property <length> from-w: max(T.rem * 3, root.room * (root.later ? 1 / 2.6 : root.wait ? 0.9 / 3.35 : 0.9 / 2.25));
+    property <length> after-name: root.name-x + root.name-w + root.gap;
+    property <length> amount-x: root.later ? root.after-name : root.after-name + root.from-w + root.gap;
+    property <int> weight: root.picked ? 600 : 400;
+    property <color> main: root.heading ? T.soft : T.ink;
+    if root.wait || root.later: Txt {
+        x: root.pad;
+        width: (root.later ? 148 : 22) * root.u;
+        text: root.later ? (root.heading ? "When" : root.start.when) : (root.heading ? "" : root.job.place);
+        horizontal-alignment: root.wait ? right : left;
+        font-weight: root.wait ? 600 : root.weight;
+        color: root.main;
     }
-    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: T.line; }
+    Rectangle {
+        x: root.name-x;
+        width: root.name-w;
+        height: 100%;
+        property <length> mark: root.later && !root.heading ? root.u * 19 : 0px;
+        if self.mark > 0px && root.start.time != "": Rectangle {
+            x: 0; width: root.u * 10; height: self.width;
+            border-radius: root.start.hold ? root.u * 2 : self.width / 2;
+            background: root.start.hold ? T.ink : T.graph[2];
+        }
+        name := Txt {
+            x: parent.mark;
+            width: max(0px, parent.width - self.x - tag.width);
+            text: root.later ? (root.heading ? "What" : root.start.title) : (root.heading ? "Job" : root.job.label);
+            color: root.main; font-weight: root.weight;
+        }
+        tag := Txt {
+            x: name.x + min(name.preferred-width, name.width);
+            width: min(self.preferred-width, parent.width);
+            text: root.heading || root.later || root.job.priority == "" ? "" :
+                (root.job.priority == "Asked to go first" ? "  ↑ " : "  ↓ ") + root.job.priority;
+            color: root.job.priority == "Asked to go first" ? T.hot-text : T.soft;
+        }
+    }
+    Txt {
+        x: root.later ? root.width - root.from-w - root.pad : root.after-name;
+        width: root.from-w;
+        text: root.heading ? "From" : root.later ? root.start.owner : root.job.source;
+        color: T.soft; font-weight: root.weight;
+    }
+    Txt {
+        x: root.amount-x;
+        width: (root.later ? 150 : 118) * root.u;
+        text: root.heading ? (root.later ? "Sets aside" : root.wait ? "Wants" : "Set aside")
+            : root.later ? root.start.amount : root.job.reserved;
+        color: root.later ? (root.start.hold ? root.main : T.soft) : root.job.unreserved ? T.soft : root.main;
+        font-weight: root.weight;
+    }
+    if !root.later: Txt {
+        x: root.amount-x + 134 * root.u;
+        width: max(0px, root.width - self.x - (root.wait ? 90 : 184) * root.u);
+        text: root.heading ? (root.wait ? "Waiting for" : "Using") : root.wait ? root.job.short : root.job.using;
+        color: T.soft; font-weight: root.weight;
+    }
+    if !root.later && !root.wait && !root.heading && root.job.progress >= 0: TimeUsed {
+        x: root.width - root.u * 168;
+        width: root.u * 84;
+        job: root.job;
+    }
+    if !root.later: Txt {
+        width: (root.wait || (root.job.progress >= 0 && !root.heading) ? 66 : 160) * root.u;
+        x: root.width - root.pad - self.width;
+        horizontal-alignment: right;
+        text: root.heading ? (root.wait ? "Since" : "Done by") : root.wait ? root.job.elapsed
+            : root.job.group == 2 ? root.job.elapsed + " running" : root.job.until == "Not known" ? "No time given" : root.job.until;
+        color: root.wait || root.heading || root.job.until == "Not known" ? T.soft : root.job.late || root.job.paused ? T.hot-text : T.ink;
+        font-weight: root.weight;
+    }
 }
 
 component JobLine inherits Press {
     in property <JobRow> job;
+    in property <LaterRow> start;
     in property <int> row-index;
+    property <bool> later: Pc.jobs-tab == 2;
     property <bool> wanted: Pc.jobs-focus == root.row-index;
     function take-focus() {
         if (root.wanted) {
@@ -1375,7 +1539,7 @@ component JobLine inherits Press {
     init => { root.take-focus(); }
     upright: true;
     tab-arrow(delta) => {
-        Pc.jobs-index = root.row-index;
+        Pc.pick-row(root.row-index);
         Pc.jobs-step(delta);
         return true;
     }
@@ -1383,44 +1547,49 @@ component JobLine inherits Press {
     accessible-checkable: false;
     accessible-item-selectable: true;
     accessible-item-selected: root.on;
-    height: T.rem * 2.25;
-    corner: T.rem * 0.4;
-    label: root.job.label + ", " + root.job.state + ", " + root.job.owner + ", " + root.job.elapsed;
-    tip: root.job.label + ", " + root.job.owner + (root.job.why == "" || root.job.why == "No reason given" ? "" : "\n" + root.job.why) + (root.job.reason == "" ? "" : "\n" + root.job.reason)
-        + (root.job.shared ? "\nThese rows are part of one job and share what's set aside for it." : "");
-    on: root.job.id == Pc.jobs-chosen;
+    accessible-description: root.tip;
+    height: T.rem * 30 / 14;
+    corner: T.rem * 6 / 14;
+    about: root.later ? root.start.id : root.job.id;
+    label: root.later ? root.start.what + (root.start.from == "" ? "" : ", " + root.start.from) + (root.start.time == "" ? "" : ", " + root.start.time)
+        : root.job.label + ", " + root.job.state + ", " + root.job.owner + ", " + root.job.elapsed;
+    tip: root.later ? root.start.tip : root.job.label + ", " + root.job.owner
+        + (root.job.priority == "" ? "" : "\n" + root.job.priority)
+        + (root.job.why == "" || root.job.why == "No reason given" ? "" : "\n" + root.job.why)
+        + (root.job.reason == "" ? "" : "\n" + root.job.reason)
+        + (root.job.shared ? "\nThese rows are part of one job and share what's set aside for it." : "")
+        + (root.job.lead == "" ? "" : "\nLead, " + root.job.lead)
+        + (root.job.machine == "" ? "" : "\nOn " + root.job.machine)
+        + (root.job.reserved-field == "" ? "" : "\n" + root.job.reserved-field + ", " + root.job.reserved-words)
+        + (root.job.using-words == "" ? "" : "\nUsing " + root.job.using-words)
+        + (root.job.until-words == "" ? "" : "\nUntil " + root.job.until-words);
+    on: root.row-index == Pc.tab-index;
     background: self.on ? T.ctl : self.hover ? T.row-hover : transparent;
     border-width: self.on ? 2px : 0px;
     border-color: T.ink;
-    clicked => { Pc.jobs-index = root.row-index; Pc.jobs-picked = true; Pc.jobs-departed = false; }
-    JobColumns {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        cells: root.job.group == 1 ? [root.job.label, root.job.source, root.job.reserved, root.job.waits-for, ""]
-            : [root.job.label, root.job.source, root.job.reserved, root.job.using, root.job.group == 2 ? root.job.elapsed : root.job.until];
-        late: root.job.late || root.job.paused;
-        faint: root.job.unreserved;
-    }
+    clicked => { Pc.pick-row(root.row-index); }
+    JobColumns { x: 0; y: 0; width: 100%; height: 100%; job: root.job; start: root.start; picked: root.on; }
 }
 
 component JobFact inherits HorizontalLayout {
     in property <string> field;
     in property <string> value;
-    spacing: T.rem * 0.65;
-    Soft { text: root.field; width: T.rem * 4.6; vertical-alignment: top; }
-    Txt { text: root.value; wrap: word-wrap; horizontal-alignment: right; horizontal-stretch: 1; }
+    spacing: T.rem * 12 / 14;
+    Soft { text: root.field; width: T.rem * 78 / 14; vertical-alignment: top; }
+    Txt { text: root.value; wrap: word-wrap; horizontal-stretch: 1; }
 }
 
 component JobInfo inherits Rectangle {
     in property <JobRow> job;
-    property <string> identity: root.job.id;
+    property <LaterRow> start: Pc.later-current;
+    property <bool> later: Pc.jobs-tab == 2;
+    property <string> identity: root.later ? "later:" + root.start.id : root.job.id;
     property <string> confirm-id;
     property <bool> confirming: root.job.verified && root.confirm-id != "" && root.confirm-id == root.identity;
     property <bool> more;
     changed identity => { pane.content-y = 0px; root.confirm-id = ""; root.more = false; }
     property <length> scroll-room: max(0px, pane.content-height - pane.height);
+    changed scroll-room => { pane.content-y = clamp(pane.content-y, -root.scroll-room, 0px); }
     background: T.mat;
     pane := Flickable {
         width: 100%;
@@ -1430,54 +1599,77 @@ component JobInfo inherits Rectangle {
         details := VerticalLayout {
             width: pane.width;
             height: self.preferred-height;
-            padding: T.rem * 1.15;
-            spacing: T.rem * 0.6;
-            if root.job.name != "": Head { text: root.job.label; wrap: word-wrap; }
-            if root.job.why != "": JobFact { field: "Why"; value: root.job.why; }
-            if root.job.state != "": Bold { text: root.job.position; wrap: word-wrap; color: root.job.waiting || root.job.paused ? T.hot-text : T.good; }
-            if root.job.reason != "": Txt {
-                text: root.job.reason;
+            padding: T.rem * 16 / 14;
+            spacing: T.rem * 0.55;
+            if root.later && root.start.title != "": HorizontalLayout {
+                spacing: T.rem * 0.65;
+                Rectangle {
+                    width: T.rem * 0.7;
+                    Rectangle {
+                        width: parent.width; height: self.width;
+                        border-radius: root.start.hold ? T.rem * 0.14 : self.width / 2;
+                        background: root.start.hold ? T.ink : T.graph[2];
+                    }
+                }
+                Head { text: root.start.title; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+            if root.later && root.start.time != "": Bold {
+                text: root.start.status != "" ? root.start.status : root.start.time;
                 wrap: word-wrap;
-                vertical-alignment: top;
             }
-            if root.job.chat != "": JobFact { field: "For"; value: root.job.chat; }
-            if root.job.lead != "": JobFact { field: "Lead"; value: root.job.lead; }
-            if root.job.project != "": JobFact { field: "Project"; value: root.job.project; }
-            if root.job.machine != "": JobFact { field: "On"; value: root.job.machine; }
-            if root.job.reserved-field != "": JobFact {
-                field: root.job.reserved-field;
-                value: root.job.reserved-words + (root.job.shared ? ", for one job across these rows" : "");
+            if root.later && root.start.why != "": Txt { text: root.start.why; wrap: word-wrap; }
+            if root.job.name != "": Head { text: root.job.label; wrap: word-wrap; }
+            if root.job.why != "": Txt { text: root.job.why; wrap: word-wrap; }
+            if root.job.state != "": HorizontalLayout {
+                spacing: T.rem * 0.5;
+                Bold {
+                    text: root.job.position; wrap: word-wrap; horizontal-stretch: 1;
+                    color: root.job.waiting || root.job.paused || root.job.late ? T.hot-text : T.good;
+                }
+                if root.job.progress >= 0: Soft { text: root.job.late ? root.job.until : "done by " + root.job.until; }
             }
-            if root.job.using-words != "": JobFact { field: "Using"; value: root.job.using-words; }
-            if root.job.since != "": JobFact { field: "Since"; value: root.job.since; }
-            if root.job.until-words != "": JobFact { field: "Until"; value: root.job.until-words; }
-            if root.job.usual != "": JobFact { field: "Usually"; value: root.job.usual; }
+            if root.job.name != "" && root.job.progress >= 0: TimeUsed { job: root.job; height: T.rem * 8 / 14; }
+            if root.job.reason != "": Txt { text: root.job.reason; wrap: word-wrap; }
+            for fact in Pc.job-facts(root.job, root.start, root.later): JobFact {
+                field: fact.name;
+                value: fact.value;
+            }
+            if root.later && root.start.repeats: Soft { text: "Repeats"; }
+            if root.later && Pc.later-note != "" && (Pc.tab-count > 0 || Pc.later-bad): Soft { text: Pc.later-note; color: Pc.later-bad ? T.bad : T.soft; wrap: word-wrap; }
             if root.job.name != "" && !root.job.waiting && !root.job.verified: Soft {
                 text: "Rocker can't verify which job to stop.";
                 wrap: word-wrap;
             }
-            if root.job.verified && !root.confirming: HorizontalLayout {
-                alignment: start;
-                Btn { text: "Stop"; icon: I.power; enabled: !Pc.jobs-bad && !Pc.jobs-stopping; clicked => { root.confirm-id = root.identity; } }
-            }
             if root.confirming: Txt { text: "Stop this job and everything it started?"; wrap: word-wrap; }
-            if root.confirming: HorizontalLayout {
-                alignment: start;
+            HorizontalLayout {
+                alignment: LayoutAlignment.start;
                 spacing: T.rem * 0.5;
-                Btn { text: "Stop job"; go: true; enabled: root.confirming && !Pc.jobs-bad && !Pc.jobs-stopping;
-                    clicked => { if (root.confirming) { Pc.jobs-stop(root.confirm-id); } root.confirm-id = ""; } }
-                Btn { text: "Cancel"; clicked => { root.confirm-id = ""; } }
+                if root.job.verified && !root.confirming: Btn {
+                    text: "Stop"; icon: I.power; about: root.identity;
+                    enabled: !Pc.jobs-bad && !Pc.jobs-stopping;
+                    clicked => { root.confirm-id = root.identity; Taps.decided(); }
+                }
+                if root.confirming: Btn { text: "Stop job"; go: true; about: root.confirm-id;
+                    enabled: root.confirming && !Pc.jobs-bad && !Pc.jobs-stopping;
+                    clicked => { if (root.confirming) { Pc.jobs-stop(root.confirm-id); Taps.decided(); } root.confirm-id = ""; } }
+                if root.confirming: Btn { text: "Cancel"; clicked => { root.confirm-id = ""; } }
+                if Pc.jobs-known || Pc.jobs-guidance.length > 0: Btn {
+                    text: root.more ? "Hide queue details" : "Queue details"; on: root.more;
+                    clicked => { root.more = !root.more; }
+                }
             }
-            if Pc.jobs-guidance.length > 0 || root.job.name != root.job.label || root.job.exact-reason != root.job.reason || root.job.memory != "": HorizontalLayout {
-                alignment: start;
-                Btn { text: root.more ? "Hide queue details" : "Queue details"; on: root.more; clicked => { root.more = !root.more; } }
+            for word in (root.more ? Pc.job-extra(root.job, root.start, root.later) : []): JobFact {
+                field: word.name; value: word.value;
             }
-            if root.more && root.job.name != root.job.label: JobFact { field: "Name"; value: root.job.name; }
             if root.more && root.job.memory != "": Soft { text: root.job.memory; wrap: word-wrap; }
             if root.more && root.job.exact-reason != "" && root.job.exact-reason != root.job.reason: Soft {
                 text: root.job.exact-reason;
                 wrap: word-wrap;
             }
+            if root.more && Pc.jobs-full != "": Soft { text: Pc.jobs-summary; wrap: word-wrap; }
+            if root.more && Pc.jobs-why != "": Soft { text: Pc.jobs-why; wrap: word-wrap; }
+            if root.more && Pc.holds-note != "": Soft { text: Pc.holds-note; wrap: word-wrap; }
+            if root.more && Pc.jobs-memory-free != "": Soft { text: Pc.jobs-memory-free; wrap: word-wrap; }
             for line in (root.more ? Pc.jobs-guidance : []): Soft {
                 text: line;
                 wrap: word-wrap;
@@ -1534,253 +1726,142 @@ component HoverTip inherits TouchArea {
 }
 
 component JobReading inherits Bold {
+    in property <string> spoken;
     in property <string> metric;
     in property <string> tip;
     accessible-role: AccessibleRole.text;
-    accessible-label: root.metric + " " + (root.text == "–" ? "unavailable" : root.text) + (root.tip == "" ? "" : ", " + root.tip);
+    accessible-label: root.metric + " " + (root.spoken == "–" ? "unavailable" : root.spoken) + (root.tip == "" ? "" : ", " + root.tip);
     HoverTip { width: 100%; height: 100%; tip: root.tip; }
 }
 
-component LaterLine inherits Rectangle {
-    in property <LaterRow> start;
-    in property <bool> reservation;
-    accessible-role: list-item;
-    accessible-label: root.start.what + (root.start.from == "" ? "" : ", " + root.start.from) + (root.start.time == "" ? "" : ", " + root.start.time);
-    accessible-description: root.start.tip;
-    height: T.rem * 2.25;
-    background: hover.has-hover ? T.row-hover : transparent;
-    border-radius: T.rem * 0.4;
-    JobColumns { x: 0; width: 100%; height: 100%; long-names: true; coming: root.start.coming; amounts: root.reservation; cells: [root.start.what, root.start.from, root.start.time]; }
-    hover := HoverTip { width: 100%; height: 100%; tip: root.start.tip; }
-}
-
-// A heading with its columns, or with one line said beside it when there are no rows.
-component LaterHeading inherits Rectangle {
-    in property <[string]> cells;
-    in property <string> note;
-    in property <bool> bad;
-    // What's said is the answer, not a missing one.
-    in property <bool> strong;
-    in property <string> more;
-    height: T.rem * 2.25;
-    JobColumns {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        heading: true;
-        long-names: root.note == "";
-        cells: root.note != "" ? [root.cells[0]] : root.cells;
-    }
-    if root.note != "": HorizontalLayout {
-        x: parent.width * 0.24 + T.rem * 0.55;
-        y: 0;
-        width: parent.width - self.x;
-        height: 100%;
-        spacing: T.rem * 1.2;
-        Txt { text: root.note; color: root.bad ? T.bad : root.strong ? T.ink : T.soft; horizontal-stretch: root.more == "" ? 1 : 0; }
-        if root.more != "": Soft { text: root.more; horizontal-stretch: 1; }
-    }
-    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: T.line; }
-}
-
-component LaterPages inherits HorizontalLayout {
-    in property <int> count;
-    in property <int> fits;
-    in-out property <int> first;
-    height: T.rem * 2.15;
-    alignment: end;
-    spacing: T.rem * 0.4;
-    Btn {
-        text: "Back";
-        enabled: root.first > 0;
-        clicked => { root.first = max(0, root.first - root.fits); }
-    }
-    Btn {
-        text: "More";
-        enabled: root.first + root.fits < root.count;
-        clicked => { root.first += root.fits; }
-    }
-}
-
 component JobsPage inherits Rectangle {
-    property <length> strip: T.rem * 3.1;
-    property <length> says: root.strip - T.rem * 0.3;
-    property <length> metrics: root.says + T.rem * 1.85 + (Pc.jobs-quiet == "" ? 0px : T.rem * 1.85);
-    property <length> top: root.metrics + T.rem * 2.15;
-    property <length> left: root.width * 0.72;
-    // Everything below is a line of this height: headings, jobs, and what's later. A new heading has a little air above it.
-    property <length> line: T.rem * 2.25;
-    property <float> air: 1.35;
-    property <float> all-slots: (root.height - root.top - T.rem * 0.7) / root.line;
-    // Who has the PC comes first, and never takes more than a fifth of the page.
-    property <int> holds-fits: max(1, floor(root.all-slots / 5));
-    property <int> holds-shown: max(0, min(root.holds-fits, Pc.holds-rows.length - Pc.holds-first));
-    property <float> holds-lines: !Pc.holds-sent ? 0 : min(root.holds-fits, Pc.holds-rows.length) + root.air;
-    property <float> slots: root.all-slots - root.holds-lines;
-    // Later gets up to five lines, and the ones the jobs don't use.
-    property <int> later-least: min(max(1, floor(root.slots / 4)), clamp(Pc.later-rows.length, 1, 5));
-    property <int> room: max(1, floor(root.slots - Pc.jobs-groups * root.air - root.air - root.later-least));
-    property <bool> paged: Pc.jobs-rows.length > root.room;
-    property <int> fits: root.paged ? max(1, root.room - 1) : root.room;
-    property <int> shown: max(0, min(root.fits, Pc.jobs-rows.length - Pc.jobs-first));
-    property <int> first-rank: root.shown == 0 ? 0 : Pc.jobs-rows[Pc.jobs-first].rank;
-    // With pages, the buttons and what's later stay where they are on every page.
-    property <float> jobs-lines: root.shown == 0 ? 0 : root.paged ? root.fits + Pc.jobs-groups * root.air + 1
-        : root.shown + 1 + (Pc.jobs-rows[Pc.jobs-first + root.shown - 1].rank - root.first-rank) * root.air + root.air - 1;
-    property <int> later-fits: max(1, floor(root.slots - root.jobs-lines - 1));
-    init => { Pc.jobs-fit = root.fits; }
-    changed fits => { Pc.jobs-fit = root.fits; }
-    function turn(first: int) {
-        Pc.jobs-first = first;
-        Pc.jobs-index = first;
-        Pc.jobs-departed = false;
+    property <length> u: T.rem / 14;
+    property <length> pad: root.u * 16;
+    property <length> top: root.u * 116;
+    property <length> left: root.width - root.u * 352;
+    property <length> line: root.u * 30;
+    property <int> fits: max(1, floor((root.height - root.top - root.u * 18) / root.line) - 1);
+    property <int> shown: max(0, min(root.fits, Pc.tab-count - Pc.jobs-first));
+    property <bool> later: Pc.jobs-tab == 2;
+    property <string> availability: Pc.holds-sent ? Pc.holds-note : Pc.jobs-quiet;
+    property <string> headline: root.later && Pc.holds-head != "" ? Pc.holds-head :
+        Pc.jobs-next != "" ? Pc.jobs-next : Pc.jobs-full != "" ? Pc.jobs-full : Pc.jobs-summary;
+    function refit() {
+        Pc.jobs-fit = root.fits;
+        Pc.jobs-first = floor(max(0, Pc.tab-index) / root.fits) * root.fits;
+    }
+    init => { root.refit(); }
+    changed fits => { root.refit(); }
+    function turn(by: int) {
+        let to = clamp(Pc.jobs-first + by * root.fits, 0, floor((Pc.tab-count - 1) / root.fits) * root.fits);
+        if (to != Pc.jobs-first && Pc.tab-count > 0) { Pc.pick-row(to); }
+    }
+    Rectangle {
+        y: 0; width: 100%; height: root.u * 76; background: T.mat;
+        accessible-role: text;
+        accessible-label: root.headline != Pc.jobs-summary ? Pc.jobs-summary : "";
     }
     HorizontalLayout {
-        x: T.rem;
-        y: (root.strip - self.height) / 2;
-        width: root.width - T.rem * 2;
+        x: root.pad; y: root.u * 8;
+        width: root.width - 2 * root.pad;
         height: T.rem * 2.15;
-        spacing: T.rem * 0.8;
+        spacing: T.rem;
         Head {
-            text: Pc.jobs-full != "" ? Pc.jobs-full : Pc.jobs-summary;
+            text: root.headline;
             horizontal-stretch: 1;
             accessible-role: text;
             accessible-label: self.text;
+            HoverTip { width: 100%; height: 100%; tip: root.headline + (root.headline == Pc.jobs-summary ? "" : "\n" + Pc.jobs-summary)
+                + (Pc.jobs-why == "" ? "" : "\n" + Pc.jobs-why); }
         }
         if Pc.jobs-feedback != "": Soft { text: Pc.jobs-feedback; }
         if Pc.jobs-departed && Pc.jobs-feedback == "": Soft { text: "The selected job left the list."; }
         Soft { text: Pc.jobs-note; color: Pc.jobs-bad ? T.bad : T.soft; }
-        if Pc.jobs-helpers != "" && !Pc.jobs-helpers-open: Soft { text: Pc.jobs-helpers; }
-        if Pc.jobs-helpers != "" && Pc.jobs-helpers-open: Btn {
-            text: Pc.jobs-helpers;
-            on: Pc.jobs-helpers-shown;
-            clicked => { Pc.jobs-helpers-shown = !Pc.jobs-helpers-shown; Pc.jobs-helpers-picked(); }
-        }
         Btn { text: "Refresh"; enabled: !Pc.jobs-busy; clicked => { Pc.jobs-refresh(); } }
     }
-    if Pc.jobs-full != "": HorizontalLayout {
-        x: T.rem;
-        y: root.says;
-        width: root.width - T.rem * 2;
-        height: T.rem * 1.85;
-        spacing: T.rem * 0.4;
-        Txt { text: Pc.jobs-summary; horizontal-stretch: 0; }
-        Soft { text: Pc.jobs-why; horizontal-stretch: 1; }
-    }
-    if Pc.jobs-quiet != "": Soft {
-        x: T.rem;
-        y: root.says + T.rem * 1.85;
-        width: root.width - T.rem * 2;
-        height: T.rem * 1.85;
-        text: Pc.jobs-quiet;
-    }
     HorizontalLayout {
-        x: T.rem;
-        y: root.metrics;
-        width: root.width - T.rem * 2;
-        height: T.rem * 1.95;
+        x: root.pad; y: root.u * 44;
+        width: root.width - 2 * root.pad;
+        height: root.u * 22;
         alignment: start;
-        spacing: T.rem * 0.65;
+        spacing: T.rem * 0.58;
         Soft { text: "Memory"; accessible-role: none; }
-        JobReading { metric: "Memory"; text: Pc.jobs-memory; }
-        if Pc.jobs-memory-use != "": Soft { text: Pc.jobs-memory-use; }
-        Rectangle { width: T.rem * 0.45; }
+        JobReading { metric: "Memory"; text: Pc.jobs-ram-now; spoken: Pc.jobs-memory; tip: Pc.jobs-memory-free; }
+        if Pc.jobs-ram-more != "": Soft { text: Pc.jobs-ram-more; }
+        Rectangle { width: root.pad; Rectangle { width: 1px; height: T.rem; background: T.line; } }
         Soft { text: "Processor"; accessible-role: none; }
-        JobReading { metric: "Processor"; text: Pc.jobs-cpu; tip: Pc.jobs-cores; }
-        if Pc.jobs-cpu-use != "": Soft { text: Pc.jobs-cpu-use; }
-        Rectangle { width: T.rem * 0.45; }
+        JobReading { metric: "Processor"; text: Pc.jobs-cpu-now; spoken: Pc.jobs-cpu; tip: Pc.jobs-cores; }
+        if Pc.jobs-cpu-more != "": Soft { text: Pc.jobs-cpu-more; }
+        Rectangle { width: root.pad; Rectangle { width: 1px; height: T.rem; background: T.line; } }
         Soft { text: "Graphics"; accessible-role: none; }
-        JobReading { metric: "Graphics"; text: Pc.jobs-gpu; tip: Pc.jobs-graphics; }
-        if Pc.jobs-gpu-use != "": Soft { text: Pc.jobs-gpu-use; }
+        JobReading { metric: "Graphics"; text: Pc.jobs-gpu-now; spoken: Pc.jobs-gpu; tip: Pc.jobs-graphics; }
+        if Pc.jobs-gpu-more != "": Soft { text: Pc.jobs-gpu-more; }
     }
-    Rectangle { y: root.top; width: 100%; height: 1px; background: T.line; }
     Rectangle {
-        x: T.rem;
-        y: root.top + T.rem * 0.35;
-        width: root.left - T.rem * 2;
-        height: root.line * root.holds-lines;
-        visible: Pc.holds-sent;
-        LaterHeading {
-            y: 0;
-            width: 100%;
-            cells: ["Reservations", "Takes", "When"];
-            note: Pc.holds-note;
-            bad: Pc.holds-bad;
-            strong: true;
-            more: Pc.holds-last;
+        y: root.u * 76; width: 100%; height: root.u * 40; background: T.strip;
+        tabs := HorizontalLayout {
+            x: T.rem; y: parent.height - self.height;
+            width: self.preferred-width; height: T.rem * 2.55;
+            spacing: root.u * 4;
+            StripTab { name: "Running"; value: Pc.jobs-running + Pc.jobs-paused; on: Pc.jobs-tab == 0; clicked => { Pc.switch-list(0); } }
+            StripTab { name: "Waiting"; value: Pc.jobs-waiting; on: Pc.jobs-tab == 1; clicked => { Pc.switch-list(1); } }
+            StripTab { name: "Later"; value: Pc.later-rows.length; on: root.later; clicked => { Pc.switch-list(2); } }
         }
-        if Pc.holds-rows.length > root.holds-fits: LaterPages { y: 0; width: 100%; count: Pc.holds-rows.length; fits: root.holds-fits; first <=> Pc.holds-first; }
-        for i in root.holds-shown: LaterLine {
+        HorizontalLayout {
+            x: tabs.x + tabs.width + root.pad;
+            width: parent.width - self.x - root.pad;
+            height: T.rem * 2.15;
+            spacing: T.rem * 0.7;
+            alignment: end;
+            if Pc.jobs-tab == 0 && Pc.jobs-helpers != "" && !Pc.jobs-helpers-open: Soft { text: Pc.jobs-helpers; }
+            if Pc.jobs-tab == 0 && Pc.jobs-helpers != "" && Pc.jobs-helpers-open: Btn {
+                text: Pc.jobs-helpers;
+                on: Pc.jobs-helpers-shown;
+                clicked => { Pc.jobs-helpers-shown = !Pc.jobs-helpers-shown; Pc.jobs-helpers-picked(); }
+            }
+            if root.later && root.availability == "Open to everyone.": Rectangle {
+                width: 8 * root.u;
+                Rectangle { width: parent.width; height: self.width; border-radius: self.width / 2; background: T.good; }
+            }
+            if root.later && root.availability != "": Txt {
+                text: Pc.holds-last != "" ? "Open to everyone" : root.availability; color: Pc.holds-bad ? T.bad : T.ink;
+                HoverTip { width: 100%; height: 100%; tip: root.availability; }
+            }
+            if root.later && Pc.holds-last != "": Soft {
+                text: Pc.holds-since;
+                HoverTip { width: 100%; height: 100%; tip: Pc.holds-last; }
+            }
+            if Pc.tab-count > root.fits: Pager {
+                from: Pc.jobs-first; fit: root.fits; all: Pc.tab-count;
+                moved(to) => { root.turn(to > Pc.jobs-first ? 1 : -1); }
+            }
+        }
+    }
+    Rectangle {
+        x: root.pad; y: root.top + root.u * 4;
+        width: root.left - 2 * root.pad;
+        height: root.height - self.y;
+        Blank {
+            enabled: Pc.tab-count > root.fits; notch: 1;
+            rolled(by) => { root.turn(by); }
+        }
+        JobColumns { y: 0; width: 100%; height: root.line; heading: true; }
+        for i in root.shown: JobLine {
             y: root.line * (i + 1);
             width: 100%;
-            start: Pc.holds-rows[Pc.holds-first + i];
-            reservation: true;
+            row-index: Pc.jobs-first + i;
+            job: root.later ? Pc.jobs-current : Pc.jobs-rows[Pc.jobs-offset + self.row-index];
+            start: root.later ? Pc.later-rows[self.row-index] : Pc.later-current;
+        }
+        if Pc.tab-count == 0 && Pc.jobs-known && !Pc.jobs-bad: Soft {
+            x: root.u * 8; y: root.line; height: root.line;
+            text: root.later ? (Pc.later-bad ? "" : Pc.later-note)
+                : Pc.jobs-empty ? "No jobs are running or waiting." : Pc.jobs-tab == 1 ? "No jobs are waiting." : "No jobs are running.";
         }
     }
-    Rectangle {
-        x: T.rem;
-        y: root.top + T.rem * 0.35 + root.line * root.holds-lines;
-        width: root.left - T.rem * 2;
-        height: root.height - self.y;
-        for i in root.shown: Rectangle {
-            property <JobRow> job: Pc.jobs-rows[Pc.jobs-first + i];
-            property <bool> starts: i == 0 || Pc.jobs-rows[Pc.jobs-first + i - 1].group != self.job.group;
-            property <float> line: i + (self.job.rank - root.first-rank) * root.air + (self.starts ? 0 : 1);
-            y: root.line * self.line;
-            width: 100%;
-            height: self.starts ? root.line * 2 : root.line;
-            if self.starts: JobHeading { y: 0; width: 100%; group: parent.job.group; }
-            JobLine {
-                y: parent.height - self.height;
-                width: 100%;
-                job: parent.job;
-                row-index: Pc.jobs-first + i;
-            }
-        }
-        if root.paged: HorizontalLayout {
-            y: root.line * (root.jobs-lines - 1);
-            height: T.rem * 2.15;
-            width: 100%;
-            alignment: end;
-            spacing: T.rem * 0.5;
-            Btn {
-                text: "Previous";
-                enabled: Pc.jobs-first > 0;
-                clicked => { root.turn(max(0, Pc.jobs-first - root.fits)); }
-            }
-            Btn {
-                text: "Next";
-                enabled: Pc.jobs-first + root.fits < Pc.jobs-rows.length;
-                clicked => { root.turn(min(Pc.jobs-first + root.fits, Pc.jobs-rows.length - 1)); }
-            }
-        }
-        Rectangle {
-            y: root.line * root.jobs-lines;
-            width: 100%;
-            height: parent.height - self.y;
-            LaterHeading {
-                y: 0;
-                width: 100%;
-                // An older queue's reservations are in this list too, so there it can't say nothing is reserved.
-                cells: !Pc.holds-sent ? ["Later", "From", "Starts"]
-                    : [Pc.later-note != "" ? "Set to start" : "Set to start, nothing reserved", "From", "When"];
-                note: Pc.later-note;
-                bad: Pc.later-bad;
-            }
-            if Pc.later-rows.length > root.later-fits: LaterPages { y: 0; width: 100%; count: Pc.later-rows.length; fits: root.later-fits; first <=> Pc.later-first; }
-            for i in max(0, min(root.later-fits, Pc.later-rows.length - Pc.later-first)): LaterLine {
-                y: root.line * (i + 1);
-                width: 100%;
-                start: Pc.later-rows[Pc.later-first + i];
-            }
-        }
-    }
-    if Pc.jobs-rows.length > 0 || Pc.jobs-guidance.length > 0: JobInfo {
-        x: root.left;
-        y: root.top + 1px;
-        width: root.width - self.x;
-        height: root.height - self.y;
+    JobInfo {
+        x: root.left; y: root.top;
+        width: root.width - self.x; height: root.height - self.y;
         job: Pc.jobs-current;
     }
 }
@@ -1795,6 +1876,7 @@ export component ThisPc inherits Rectangle {
     in property <length> clear: T.rem;
     in property <length> lift;
     property <bool> apps: Pc.page == "apps";
+    init => { Pc.windows-last(false); }
     property <length> dock: root.apps ? clamp(root.height * Pc.share, T.rem * 12, root.height - T.rem * 11) : root.height - T.rem * 3;
     background: T.panel;
     if root.apps: Stack { x: 0; y: 0; width: 100%; height: root.height - root.dock - T.rem * 3; }

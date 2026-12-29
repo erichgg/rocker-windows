@@ -18,9 +18,12 @@ use crate::apps::{self, App, Com};
 use crate::find::{self, Items};
 use crate::names::{Names, skipped};
 use crate::used::{Used, now};
-use crate::watch::{Watch, read_now};
+use crate::watch::{Read, Watch, read_counted};
 use crate::pages::PAGES;
 use crate::{Config, act, stage, sums, t3, wide};
+
+mod deadline;
+pub use deadline::{Progress, timed};
 
 /// The marks it was built to. A busy PC can hold up one try, so each gets three and the quickest counts.
 const FIND: Duration = Duration::from_millis(50);
@@ -30,7 +33,7 @@ const NOTICE: Duration = Duration::from_secs(2);
 pub enum Verdict {
     Works,
     Broken,
-    /// Everything was found, but too slowly, on a PC that had no memory or processor time to spare. Ask again later.
+    /// The PC held up the measurement. Ask again later.
     TooBusyToSay,
 }
 
@@ -49,54 +52,71 @@ impl Verdict {
 const SPARE: u64 = 1 << 30;
 
 /// Look at everything, saying a line for each.
-pub fn run(config: &Config, mut say: impl FnMut(&str)) -> Verdict {
+pub fn run(config: &Config, say: impl FnMut(&str)) -> Verdict {
+    Progress::new().run(config, say)
+}
+
+fn inspect(p: &Progress, config: &Config, mut say: impl FnMut(&str)) -> Verdict {
+    p.step("COM");
     let _com = Com::new();
-    let (mut good, mut slow) = (true, false);
-    let mut line = |what: &str, result: Result<String, String>| match result {
-        Ok(said) => say(&format!("ok      {what}: {said}")),
-        Err(e) if e.starts_with(SLOW) => {
-            slow = true;
-            say(&format!("SLOW    {what}: {}", &e[SLOW.len()..]));
-        }
-        Err(e) => {
-            good = false;
-            say(&format!("BROKEN  {what}: {e}"));
-        }
+    let (mut broken, mut busy) = (None, None);
+    let mut line = |what: &'static str, result: Result<String, String>| {
+        let ms = p.elapsed().as_millis();
+        let (word, detail) = match result {
+            Ok(said) => ("ok", said),
+            Err(e) if e.starts_with(SLOW) => {
+                if p.held_up() {
+                    busy.get_or_insert(what);
+                } else {
+                    broken.get_or_insert((what, "too slow without clear evidence the PC held it up"));
+                    p.failed();
+                }
+                ("SLOW", e[SLOW.len()..].to_owned())
+            }
+            Err(e) => {
+                broken.get_or_insert((what, "the check found a problem"));
+                p.failed();
+                ("BROKEN", e)
+            }
+        };
+        say(&format!("{word:<8}{what}: {detail} ({ms} ms)"));
     };
-    let (began, worked, short) = (Instant::now(), processor_time(), spare() < SPARE);
+    let step = p.step("Apps");
     let apps = apps::list().map_err(|e| e.message()).and_then(|a| if a.len() < 10 { Err(format!("only {} in the Start menu", a.len())) } else { Ok(a) });
-    line("Apps", apps.as_ref().map(|a| format!("{} in the Start menu", a.len())).map_err(Clone::clone));
+    line(step, apps.as_ref().map(|a| format!("{} in the Start menu", a.len())).map_err(Clone::clone));
     let items = Items { apps: apps.unwrap_or_default(), ..Items::default() };
+    let step = p.step(deadline::READING);
     let from = Instant::now();
-    let names = read_now(&config.roots);
-    line("Reading names", if config.roots.is_empty() || names.is_empty() { Err("none were read".into()) } else { Ok(format!("{} in {:.1} s", names.len(), from.elapsed().as_secs_f32())) });
-    line("Finding files", files(config, &names, &items));
-    line("Finding apps", known_apps(&names, &items));
-    line("Finding settings", known_pages(&names, &items));
-    // This part never waits for anything, so if it took much longer than it worked, others were in the way.
-    let held_up = short || spare() < SPARE || (processor_time() - worked) * 2 < began.elapsed();
-    line("Sums", if sums::work_out("12.5% of 840").is_some_and(|s| s.answer == "105") { Ok("right".into()) } else { Err("wrong".into()) });
-    line("Saved list", saved(config, names.len()));
+    let names = read_counted(&config.roots, |worker, event| p.work(worker, event));
+    line(step, if config.roots.is_empty() || names.is_empty() { Err("none were read".into()) } else { Ok(format!("{} in {:.1} s", names.len(), from.elapsed().as_secs_f32())) });
+    line(p.step("Finding files"), files(config, &names, &items, p));
+    line(p.step("Finding apps"), known_apps(&names, &items, p));
+    line(p.step("Finding settings"), known_pages(&names, &items, p));
+    line(p.step("Sums"), if sums::work_out("12.5% of 840").is_some_and(|s| s.answer == "105") { Ok("right".into()) } else { Err("wrong".into()) });
+    line(p.step("Saved list"), saved(config, names.len()));
+    p.step("Releasing names");
     drop(names);
-    line("Noticing changes", noticing());
-    line("App pictures", pictures(&items.apps));
-    line("Open windows", {
+    let step = p.step("Noticing changes");
+    line(step, noticing(p));
+    line(p.step("App pictures"), pictures(&items.apps));
+    line(p.step("Open windows"), {
         let open = apps::open_now();
         let known = apps::match_up(&items.apps, &open).len();
         if open.is_empty() || known > 0 { Ok(format!("{} open, {known} apps recognised", open.len())) } else { Err(format!("{} open, and none of them recognised", open.len())) }
     });
-    line("Settings links", link("ms-settings").map(|_| "opened by Windows".into()));
-    line("Web search", act::browser().map(|_| act::browser_name().into()).ok_or("Windows says there's no browser".into()));
-    line("T3 projects", t3_projects(config));
-    line("Window toolkit", stage::start().map(|_| "starts, with no window".into()));
-    match (good, slow) {
-        (false, _) => Verdict::Broken,
-        (true, false) => Verdict::Works,
-        (true, true) if held_up => {
-            say("The PC is too busy to time anything, so ask again later.");
-            Verdict::TooBusyToSay
-        }
-        (true, true) => Verdict::Broken,
+    line(p.step("Settings links"), link("ms-settings").map(|_| "opened by Windows".into()));
+    line(p.step("Web search"), act::browser().map(|_| act::browser_name().into()).ok_or("Windows says there's no browser".into()));
+    line(p.step("T3 projects"), t3_projects(config));
+    line(p.step("Window toolkit"), stage::start().map(|_| "starts, with no window".into()));
+    p.step("Finishing Search");
+    if let Some((what, why)) = broken {
+        say(&format!("FAILED  {what}: {why}."));
+        Verdict::Broken
+    } else if let Some(what) = busy {
+        say(&format!("BUSY  {what}: the PC was too busy to time this check. Try again later."));
+        Verdict::TooBusyToSay
+    } else {
+        Verdict::Works
     }
 }
 
@@ -108,11 +128,12 @@ fn spare() -> u64 {
 }
 
 /// How much this program has worked so far, on every thread.
-fn processor_time() -> Duration {
+fn processor_time() -> Option<Duration> {
     let (mut made, mut end, mut kernel, mut user) = Default::default();
-    let _ = unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut end, &mut kernel, &mut user) };
+    // SAFETY: All four times are written to local FILETIMEs for this process.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut end, &mut kernel, &mut user) }.ok()?;
     let time = |t: FILETIME| Duration::from_nanos(((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) * 100);
-    time(kernel) + time(user)
+    Some(time(kernel) + time(user))
 }
 
 /// The top row, and how long it took.
@@ -131,7 +152,7 @@ fn first(typed: &str, names: &Names, items: &Items) -> (Vec<find::Found>, Durati
 
 /// A few files in each of his folders, found on the disk without the list, the oldest way there is: go down until
 /// there's one.
-fn files(config: &Config, names: &Names, items: &Items) -> Result<String, String> {
+fn files(config: &Config, names: &Names, items: &Items, p: &Progress) -> Result<String, String> {
     fn down(folder: &Path, deep: usize, out: &mut Vec<PathBuf>) {
         let Ok(inside) = fs::read_dir(folder) else { return };
         let inside: Vec<_> = inside.flatten().filter(|e| !skipped(&e.file_name().to_string_lossy())).collect();
@@ -142,16 +163,35 @@ fn files(config: &Config, names: &Names, items: &Items) -> Result<String, String
     }
     let mut known = Vec::new();
     config.roots.iter().for_each(|r| down(r, 3, &mut known));
-    let (mut found, mut slowest) = (0, Duration::ZERO);
+    let (mut found, mut low, mut unread, mut slowest) = (0, 0, 0, Duration::ZERO);
     for path in &known {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+        p.work(0, Read::Started);
         let (rows, took) = first(&format!("{name} {folder}"), names, items);
-        found += rows.iter().take(10).any(|r| r.path() == Some(path)) as usize;
+        let hit = rows.iter().take(10).any(|r| r.path() == Some(path));
+        if hit {
+            found += 1;
+        } else if names.find(path).is_some() {
+            low += 1;
+        } else {
+            unread += 1;
+        }
+        p.query(hit);
         slowest = slowest.max(took);
     }
     // One may have been made or deleted in the meantime.
-    judge(found, known.len(), known.len().saturating_sub(1).max(1), slowest)
+    let more = missed(low, unread);
+    judge(found, known.len(), known.len().saturating_sub(1).max(1), slowest).map(|s| s + &more).map_err(|s| s + &more)
+}
+
+/// Why some weren't found, never which. These lines go in a log, and the names are his.
+fn missed(low: usize, unread: usize) -> String {
+    let was = |n: usize| if n == 1 { "was" } else { "were" };
+    let low = (low > 0).then(|| format!("{low} {} read but ranked too low", was(low)));
+    let unread = (unread > 0).then(|| format!("{unread} {} never read", was(unread)));
+    let why: Vec<String> = low.into_iter().chain(unread).collect();
+    if why.is_empty() { String::new() } else { format!(". {}", why.join(", and ")) }
 }
 
 fn judge(found: usize, of: usize, least: usize, slowest: Duration) -> Result<String, String> {
@@ -164,24 +204,30 @@ fn judge(found: usize, of: usize, least: usize, slowest: Duration) -> Result<Str
 }
 
 /// Every app by its whole name, and it has to be on top. Two apps can share one name.
-fn known_apps(names: &Names, items: &Items) -> Result<String, String> {
+fn known_apps(names: &Names, items: &Items, p: &Progress) -> Result<String, String> {
     let some: Vec<&App> = items.apps.iter().step_by((items.apps.len() / 12).max(1)).collect();
     let (mut found, mut slowest) = (0, Duration::ZERO);
     for a in &some {
+        p.work(0, Read::Started);
         let (rows, took) = first(&a.name, names, items);
-        found += rows.first().is_some_and(|r| r.name == a.name) as usize;
+        let hit = rows.first().is_some_and(|r| r.name == a.name);
+        found += hit as usize;
+        p.query(hit);
         slowest = slowest.max(took);
     }
     judge(found, some.len(), some.len().saturating_sub(1).max(1), slowest)
 }
 
-fn known_pages(names: &Names, items: &Items) -> Result<String, String> {
+fn known_pages(names: &Names, items: &Items, p: &Progress) -> Result<String, String> {
     let (mut found, mut slowest) = (0, Duration::ZERO);
     let wanted = [("bluetooth", "Bluetooth"), ("uninstall", "Installed apps"), ("windows update", "Windows Update"), ("night light", "Night light")];
     for (typed, name) in wanted {
+        p.work(0, Read::Started);
         let (rows, took) = first(typed, names, items);
         // A file or an app of his own can have the same name.
-        found += rows.iter().take(3).any(|r| r.name == name) as usize;
+        let hit = rows.iter().take(3).any(|r| r.name == name);
+        found += hit as usize;
+        p.query(hit);
         slowest = slowest.max(took);
     }
     judge(found, wanted.len(), wanted.len(), slowest).map(|s| format!("{s}, {} pages", PAGES.len()))
@@ -198,12 +244,14 @@ fn saved(config: &Config, now: usize) -> Result<String, String> {
 }
 
 /// A folder of its own, watched the way his are.
-fn noticing() -> Result<String, String> {
+fn noticing(p: &Progress) -> Result<String, String> {
     let folder = std::env::temp_dir().join(format!("desk-search-check-{}", std::process::id()));
     let inside = folder.join("inside");
     fs::create_dir_all(&inside).map_err(|e| e.to_string())?;
     let watch = Watch::start(std::slice::from_ref(&inside), folder.join("names.bin"), Arc::new(|_: &str| {}));
+    p.part("Waiting for the watcher");
     watch.settled();
+    p.part("Noticing file changes");
     let has = |name: &str| watch.shared.names().find(&inside.join(name)).is_some();
     let wait = |what: &dyn Fn() -> bool| {
         let from = Instant::now();
@@ -223,6 +271,7 @@ fn noticing() -> Result<String, String> {
         Ok(made.max(renamed).max(gone))
     };
     let result = steps();
+    p.part("Stopping the watcher");
     drop(watch);
     let _ = fs::remove_dir_all(&folder);
     result.map(|t| format!("made, renamed, and deleted, slowest {} ms", t.as_millis()))
@@ -249,4 +298,36 @@ fn t3_projects(config: &Config) -> Result<String, String> {
     link("t3code")?;
     let linked = projects.iter().filter(|p| !p.link.is_empty()).count();
     if projects.is_empty() || linked > 0 { Ok(format!("{} projects, {linked} with a chat to open", projects.len())) } else { Err("none of them has a chat to open".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missed_file_says_why_and_never_which() {
+        let home = std::env::temp_dir().join(format!("desk-search-missed-{}", std::process::id()));
+        let put = |path: &str, days: u64| {
+            let path = home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
+        };
+        // The first one it comes to is old, and a dozen new ones in folders with the same name are ahead of it.
+        put(r"one\box\quokka.txt", 400);
+        (0..12).for_each(|i| put(&format!(r"one\more {i}\box\quokka.txt"), 0));
+        put(r"two\shelf\wombat.txt", 0);
+        let roots = vec![home.join("one"), home.join("two")];
+        let config = Config { folder: home.clone(), home: home.clone(), roots, t3: None };
+        let names = crate::watch::read_now(&config.roots);
+        let (Ok(said) | Err(said)) = files(&config, &names, &Items::default(), &Progress::new());
+        let said = said.trim_start_matches(SLOW);
+        assert!(said.starts_with("1 of 2, slowest ") && said.ends_with(". 1 was read but ranked too low"), "{said}");
+        put(r"two\a new shelf\wombat.txt", 0);
+        let said = files(&config, &names, &Items::default(), &Progress::new()).unwrap_err();
+        assert!(said.starts_with("0 of 2, slowest ") && said.ends_with(". 1 was read but ranked too low, and 1 was never read"), "{said}");
+        for secret in ["quokka", "wombat", "box", "shelf"] { assert!(!said.contains(secret), "{said}"); }
+        assert_eq!(missed(0, 0), "");
+        fs::remove_dir_all(home).unwrap();
+    }
 }

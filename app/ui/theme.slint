@@ -2,7 +2,7 @@
 // text size, and on the right what it all comes to. The Rust side only fills and reads the global below. Every size is a
 // part of the text size, so the page grows with it.
 
-import { T, I, Tip, Txt, Bold, Soft, Icon, Press, Knob, Input, Panel, Field } from "parts.slint";
+import { T, I, Tip, Txt, Bold, Soft, Icon, Press, Knob, Input, Panel, Field, Wide } from "parts.slint";
 
 // One theme, as a small window in its own colours.
 export struct ThemeCard {
@@ -70,6 +70,7 @@ export global Theme {
 }
 
 component Ring inherits Rectangle {
+    in property <length> line: 2px;
     in property <length> corner;
     in property <length> wide;
     in property <length> tall;
@@ -78,11 +79,12 @@ component Ring inherits Rectangle {
     width: root.wide + 8px;
     height: root.tall + 8px;
     border-radius: root.corner + 4px;
-    border-width: 2px;
+    border-width: root.line;
     border-color: T.ink;
 }
 
-component Card inherits Press {
+export component Card inherits Press {
+    in property <length> ring: 2px;
     in property <ThemeCard> one;
     in property <int> at;
     property <length> k: self.width / 120;
@@ -128,11 +130,12 @@ component Card inherits Press {
         border-color: root.one.edge;
     }
     Rectangle { border-radius: root.corner; border-width: 1px; border-color: T.line; }
-    if root.on && !root.focused: Ring { corner: root.corner; wide: root.width; tall: root.height; }
+    if root.on && !root.focused: Ring { line: root.ring; corner: root.corner; wide: root.width; tall: root.height; }
 }
 
 // A colour to pick. In the light it shows both: the colour, and the pale one it becomes.
-component Square inherits Press {
+export component Square inherits Press {
+    in property <length> ring: 2px;
     in property <color> colour;
     in property <color> pale;
     in property <bool> halved;
@@ -146,7 +149,7 @@ component Square inherits Press {
         border-width: 1px;
         border-color: #88888866;
     }
-    if root.on && !root.focused: Ring { corner: root.corner; wide: root.width; tall: root.height; }
+    if root.on && !root.focused: Ring { line: root.ring; corner: root.corner; wide: root.width; tall: root.height; }
 }
 
 // The colour in use, written out. Press it to type one, or to pick from every colour there is.
@@ -417,7 +420,9 @@ export component ThemePage inherits Rectangle {
     property <length> controls: 146 * root.u;
     property <length> controls-wide: root.left - 170 * root.u;
     property <length> view: root.width - root.left - 48 * root.u;
-    property <length> board-tall: (root.view + 12 * root.u) * 128 / 568;
+    // In a window that's wide and low, the desk is as wide as the room under the rest of the preview allows.
+    property <length> board: min(root.view + 12 * root.u, (root.height - 414 * root.u) * 568 / 128);
+    property <length> board-tall: root.board * 128 / 568;
     property <length> gap: max(4 * root.u, (root.height - 12 * root.u - root.board-tall - 394 * root.u) / 2);
     // The field for every colour: where it goes, under its box or over it.
     property <length> field-tall: T.rem * 13.6;
@@ -543,7 +548,7 @@ export component ThemePage inherits Rectangle {
         Shelf { x: 24 * root.u; y: 20 * root.u; width: root.view; }
         Sound { x: 24 * root.u; y: 212 * root.u + root.gap; width: 350 * root.u; }
         Marks { x: 394 * root.u; y: 212 * root.u + root.gap; width: root.view - 370 * root.u; height: 182 * root.u; }
-        Lit { x: 18 * root.u; y: parent.height - 12 * root.u - self.height; width: root.view + 12 * root.u; keys: root.keys; mat: root.mat; }
+        Lit { x: 18 * root.u; y: parent.height - 12 * root.u - self.height; width: root.board; keys: root.keys; mat: root.mat; }
     }
 
     // Anything else pressed puts the field away.
@@ -566,6 +571,7 @@ export component ThemePage inherits Rectangle {
             left(text) => { Theme.hex-entered(Theme.picking, text); self.text = self.real; }
         }
         Field {
+            what: "theme";
             x: T.rem * 0.8;
             y: T.rem * 3.35;
             width: parent.width - T.rem * 1.6;

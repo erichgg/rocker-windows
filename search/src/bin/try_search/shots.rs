@@ -7,9 +7,9 @@ use desk_search::Search;
 use crate::made::{LONG, World};
 use crate::off::{self, Shown};
 
-pub const STATES: [&str; 21] = [
+pub const STATES: [&str; 22] = [
     "empty", "typing", "file", "page", "folder", "sum", "unit", "none", "reading", "own", "look", "long", "rtl", "emoji", "one", "many", "deep",
-    "trouble", "typo", "none-long", "whole",
+    "trouble", "slow", "typo", "none-long", "whole",
 ];
 pub const SIZES: [[i32; 2]; 3] = [[1240, 640], [1920, 1080], [2560, 1440]];
 pub const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
@@ -31,7 +31,7 @@ pub fn set(state: &str, s: &Shown) {
         "emoji" => "birthday",
         "one" => "boiler",
         "many" | "deep" => "e",
-        "trouble" => "packing",
+        "trouble" | "slow" => "packing",
         "typo" => "discrod",
         "none-long" => "a very long question that nothing on this whole computer could possibly be called by anybody at all, ever",
         _ => "",
@@ -52,6 +52,7 @@ pub fn set(state: &str, s: &Shown) {
         "whole" => s.point_at_name(),
         "deep" => s.ui(|ui| ui.step(26, false)),
         "trouble" => s.ui(|ui| ui.say("packing list.txt isn't there any more, so it's off the list.".into())),
+        "slow" => s.ui(|ui| ui.say_slow("Still opening packing list.txt.".into())),
         _ => {}
     }
 }

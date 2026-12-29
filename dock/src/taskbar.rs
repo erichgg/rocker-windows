@@ -120,18 +120,17 @@ impl Marker {
         Some(Self(info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
     }
 
-    pub fn retired(self, path: &Path) -> bool {
-        match Self::read(path) {
-            Some(id) => id != self,
-            None => matches!(path.try_exists(), Ok(false)),
-        }
+    // Only a different file proves that another owner has taken over.
+    // Deletion tells us nothing about the window on the screen.
+    pub fn superseded(self, path: &Path) -> bool {
+        Self::read(path).is_some_and(|id| id != self)
     }
 }
 
 // Called only by the hidden recovery command in either executable.
 // The caller can time out even if a shell extension stalls in Windows.
 pub fn rescue(home: &Path) -> bool {
-    rescue_for(home, None, 2000)
+    rescue_for(home, None, 2000, &|| ())
 }
 
 fn visible_bar(win: HWND) -> bool {
@@ -144,22 +143,25 @@ fn hidden_and_clipped(win: HWND) -> bool {
     unsafe { !IsWindowVisible(win).as_bool() && GetWindowRgnBox(win, &mut RECT::default()) == NULLREGION }
 }
 
-/// Someone else has dealt with this record. A deleted record doesn't
-/// count while Windows' taskbar is still hidden.
-pub fn given_back(home: &Path, marker: Marker) -> bool {
-    let path = home.join("taskbar-before-dock.txt");
-    marker.retired(&path) && (path.exists() || !orphaned(home))
-}
-
 pub fn orphaned(home: &Path) -> bool {
     shell_id(home).and_then(explorer_tray).is_some_and(|(win, _)| hidden_and_clipped(win))
 }
 
-pub fn rescue_for(home: &Path, expected: Option<Marker>, millis: u32) -> bool {
+pub fn windows_ready(home: &Path) -> bool {
+    let Some(fake) = shell_id(home) else { return false };
+    let path = home.join("taskbar-before-dock.txt");
+    let shell = Shell::new(&path, fake);
+    shell.bar().is_some_and(|win| shell.returned(win, 180))
+}
+
+/// `up` runs as soon as Windows' taskbar is back and answers, so Rocker's
+/// can go. The setting and the record come after it: a slow disk, or a
+/// program holding the record open, is no reason to leave two showing.
+pub fn rescue_for(home: &Path, expected: Option<Marker>, millis: u32, up: &dyn Fn()) -> bool {
     let path = home.join("taskbar-before-dock.txt");
     // The new owner may already hold the lock. Retire promptly in
     // that case, then check again under the lock before touching Explorer.
-    let retired = || expected.is_some_and(|id| given_back(home, id));
+    let retired = || expected.is_some_and(|id| id.superseded(&path));
     if retired() { return true; }
     let Some(fake) = shell_id(home) else {
         return false;
@@ -167,7 +169,7 @@ pub fn rescue_for(home: &Path, expected: Option<Marker>, millis: u32) -> bool {
     let Some(_lock) = Lock::take(fake) else {
         return false;
     };
-    retired() || Shell::new(&path, fake).restore(millis)
+    retired() || Shell::new(&path, fake).restore(millis, up)
 }
 
 pub struct Lock(HANDLE);
@@ -206,6 +208,11 @@ fn save(path: &Path, bits: &str) -> bool {
     else {
         return false;
     };
+    // A stand-in for a slow disk, on practice folders only.
+    #[cfg(not(feature = "released"))]
+    while path.with_file_name("dock-fixture.txt").is_file() && path.with_file_name("hold-record.txt").is_file() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let synced = writeln!(file, "{bits}")
         .and_then(|_| file.sync_all())
         .is_ok();
@@ -290,6 +297,7 @@ pub struct Shell<'a> {
     fake: u32,
     hook: HWINEVENTHOOK,
     pid: u32,
+    process: HANDLE,
     window: HWND,
     pub shows: usize,
 }
@@ -301,6 +309,7 @@ impl<'a> Shell<'a> {
             fake,
             hook: Default::default(),
             pid: 0,
+            process: HANDLE::default(),
             window: HWND::default(),
             shows: 0,
         }
@@ -316,6 +325,8 @@ impl<'a> Shell<'a> {
     pub fn current(&self) -> HWND {
         self.window
     }
+    pub fn process(&self) -> HANDLE { self.process }
+    pub fn armed(&self) -> bool { self.pid != 0 }
     pub fn missing(&self) -> bool { self.bar().is_none() }
 
     pub fn showing(&self) -> bool {
@@ -351,6 +362,10 @@ impl<'a> Shell<'a> {
     }
     // Keep both observations for the trial. Explorer may still be
     // reporting the temporary value from an earlier handover.
+    pub fn ready(&self) -> bool {
+        self.unchanged() && !multiple(self.fake) && self.answers(self.window, 180)
+    }
+
     pub fn save(&self) -> Option<(bool, bool)> {
         let win = self.bar().filter(|&w| self.answers(w, 180) && !multiple(self.fake))?;
         let before = self.state(win, None);
@@ -402,6 +417,9 @@ impl<'a> Shell<'a> {
             return true;
         }
         self.disarm();
+        // The process wait is an early wake, never a condition for the
+        // handover. The window hook and regular look work without it.
+        self.process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.unwrap_or_default();
         TARGET.set(target.0 as isize);
         self.hook = unsafe {
             SetWinEventHook(
@@ -420,8 +438,12 @@ impl<'a> Shell<'a> {
         self.pid = pid;
         true
     }
-    fn disarm(&mut self) {
+    pub fn disarm(&mut self) {
         TARGET.set(0);
+        if !self.process.is_invalid() {
+            unsafe { let _ = CloseHandle(self.process); }
+            self.process = HANDLE::default();
+        }
         if !self.hook.is_invalid() {
             unsafe {
                 let _ = UnhookWinEvent(self.hook);
@@ -430,11 +452,17 @@ impl<'a> Shell<'a> {
         self.pid = 0;
         self.hook = Default::default();
     }
-    pub fn hide(&mut self, event: Option<HWND>) -> bool {
+    pub fn hide(&mut self, event: Option<HWND>, dock_ready: &dyn Fn() -> bool) -> bool {
         let start = std::time::Instant::now();
         loop {
-            if self.hide_once(event) {
-                return true;
+            if self.ready() {
+                if event.is_some_and(|w| w != self.window || !unsafe { IsWindowVisible(w) }.as_bool()) {
+                    return true;
+                }
+                if !dock_ready() { return false; }
+                if self.hide_once(event, dock_ready) {
+                    return true;
+                }
             }
             if start.elapsed().as_millis() >= 950 || !self.unchanged() || shutting_down() {
                 return false;
@@ -442,21 +470,18 @@ impl<'a> Shell<'a> {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
-    fn hide_once(&mut self, event: Option<HWND>) -> bool {
-        let Some(win) = self.bar() else { return false };
-        if owner(win) != self.pid || self.pid == 0 || shutting_down() || !self.answers(win, 180) {
-            return false;
-        }
-        if let Some(w) = event {
-            if w != win || !unsafe { IsWindowVisible(win) }.as_bool() {
-                return true;
-            }
+    fn hide_once(&mut self, event: Option<HWND>, dock_ready: &dyn Fn() -> bool) -> bool {
+        let win = self.window;
+        if !self.unchanged() || shutting_down() { return false; }
+        if event.is_some() {
             self.shows += 1;
         } else {
             let state = self.state(win, None);
             if state & 1 == 0 && self.state(win, Some(state | 1)) & 1 == 0 {
                 return false;
             }
+            // The shell calls above can stall or even replace this window.
+            if !dock_ready() || !self.unchanged() { return false; }
         }
         unsafe {
             // A queued hide could arrive after restore. Hide synchronously,
@@ -492,37 +517,45 @@ impl<'a> Shell<'a> {
         }
     }
 
-    pub fn restore(&mut self, millis: u32) -> bool {
+    fn returned(&self, win: HWND, millis: u32) -> bool {
+        visible_bar(win) && self.answers(win, millis) && self.bar() == Some(win) && visible_bar(win)
+    }
+
+    pub fn restore(&mut self, millis: u32, up: &dyn Fn()) -> bool {
         self.disarm();
         let pending = self.marker.with_file_name(OWED);
         let mut bytes = match fs::read(self.marker) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let Some(win) = self.bar() else { return false };
-                if hidden_and_clipped(win) {
+                // With his setting still owed, a hidden bar without its clip
+                // is Rocker's doing as well.
+                if hidden_and_clipped(win) || !visible_bar(win) && owed(self.marker).is_some() {
                     if !self.answers(win, millis) || self.bar() != Some(win) { return false; }
                     shape::restore(win, "");
                     unsafe { let _ = ShowWindow(win, SW_SHOWNOACTIVATE); }
                     shape::restore(win, "");
                 }
-                if self.bar() != Some(win) || !visible_bar(win) { return false; }
+                if !self.returned(win, millis) { return false; }
+                up();
                 // Without an original, don't guess at his auto-hide choice.
                 let Some(bits) = owed(self.marker) else { return true };
-                return self.answers(win, millis)
-                    && (self.state(win, None) & 1 == 0 || self.confirm_setting(win, bits))
-                    && visible_bar(win) && fs::remove_file(pending).is_ok();
+                let confirmed = self.state(win, None) & 1 == 0 || self.confirm_setting(win, bits);
+                if self.bar() != Some(win) || !visible_bar(win) { return false; }
+                return confirmed && fs::remove_file(pending).is_ok();
             }
             Err(_) => None,
         };
         let Some(win) = self.bar() else { return false };
-        if !self.answers(win, millis) { return false; }
         if !visible_bar(win) {
+            if !self.answers(win, millis) || self.bar() != Some(win) { return false; }
             let text = String::from_utf8_lossy(bytes.as_deref().unwrap_or_default());
             shape::restore(win, &text);
             unsafe { let _ = ShowWindow(win, SW_SHOWNOACTIVATE); }
             shape::restore(win, &text);
         }
-        if !visible_bar(win) { return false; }
+        if !self.returned(win, millis) { return false; }
+        up();
         // Give back the screen first. A short sharing violation should
         // cost neither the original setting nor the original shape.
         if bytes.is_none() {

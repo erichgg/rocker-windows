@@ -122,6 +122,11 @@ impl Hide {
         }
     }
 
+    /// Out of sight on purpose, with no edge either: a full-screen app, or the two seconds after a press on the edge.
+    pub fn withdrawn(&self) -> bool {
+        self.place() == Place::Gone || self.shape().aside
+    }
+
     /// Whether the pointer is counted as on the dock, a card, or the bottom row.
     pub fn over(&self) -> bool {
         self.over
@@ -328,8 +333,11 @@ mod tests {
         h.on(Event::EdgeMove { button: false });
         assert_eq!(h.on(Event::EdgePress), [Order::Stop(Wait::Rest), Order::Edge(false), Order::Start(Wait::Aside, 2000)]);
         assert_eq!(h.place(), Place::Away);
+        // The watcher mustn't take the missing edge for a broken taskbar.
+        assert!(h.withdrawn());
         // It comes back, and with the pointer still there it waits for him to leave before trying again.
         assert_eq!(h.on(Event::Done(Wait::Aside, true)), [Order::Edge(true)]);
+        assert!(!h.withdrawn());
         assert_eq!(h.on(Event::EdgeMove { button: false }), []);
         h.on(Event::EdgeLeave);
         assert_eq!(h.on(Event::EdgeMove { button: false }), [Order::Start(Wait::Rest, 300)]);

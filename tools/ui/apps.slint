@@ -1,7 +1,7 @@
 // The Apps tab: how big each one is, when it was last opened, and whether it starts itself. After the approved
 // design/tools/tools.html?s=apps. The Rust side only fills and reads the global below.
 
-import { T, I, Tip, Blank, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
+import { T, I, Tip, Wide, Taps, Blank, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
 import { Pager, StripTab, Find, Line, Title, ToolIcons } from "shared.slint";
 
 export struct InstalledRow {
@@ -29,8 +29,9 @@ export struct PriorityRow {
 }
 
 export global Apps {
-    // The size of the words, which the pictures are drawn to fit.
-    out property <length> rem: T.rem;
+    in property <bool> checking;
+    // The size of the words, which the pictures are drawn to fit. In the wide layout they're 48 across.
+    out property <length> rem: Wide.on ? 48px / 1.35 : T.rem;
     // All, not opened in 60 days, Windows can't say, and starts with Windows.
     in property <[string]> counts: ["", "", "", ""];
     in-out property <int> tab;
@@ -162,18 +163,28 @@ component List inherits Columns {
     accessible-role: AccessibleRole.list;
     accessible-label: "Apps";
     Blank {
-        scroll-event(e) => {
-            Apps.first = clamp(Apps.first + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, root.all - root.fits));
-            accept
-        }
+        rolled(by) => { Apps.first = clamp(Apps.first + by, 0, max(0, root.all - root.fits)); }
     }
     HorizontalLayout {
         y: 0;
         height: T.rem * 2.15;
         spacing: T.rem * 0.5;
-        Bold { text: Apps.count; }
+        if Apps.checking: check := Rectangle {
+            property <bool> slow;
+            width: check.slow ? message.preferred-width : 0px;
+            Timer { interval: 330ms; running: !check.slow; triggered => { check.slow = true; } }
+            message := Soft {
+                x: 0;
+                visible: check.slow;
+                text: "Still checking installed apps.";
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+        }
+        if !Apps.checking || Apps.rows.length > 0: Bold { text: Apps.count; }
         aside := Soft {
-            text: Apps.beside;
+            text: Apps.checking ? "" : Apps.beside;
             property <bool> pointed: over.has-hover;
             changed pointed => { if (!self.pointed) { Tip.text = ""; } }
             over := TouchArea { enabled: Apps.beside-tip != ""; }
@@ -211,7 +222,7 @@ component List inherits Columns {
         y: T.rem * 2.15;
         width: root.width - self.x;
         height: T.rem * 2.1;
-        text: Apps.none;
+        text: Apps.checking ? "" : Apps.none;
     }
 }
 
@@ -226,9 +237,9 @@ component Chosen inherits Rectangle {
         spacing: T.rem * 0.5;
         alignment: start;
         if Apps.sure: Txt { text: "This one may not ask first. Uninstall it?"; }
-        if Apps.sure: Btn { about: Apps.one.id; go: true; text: "Uninstall"; clicked => { Apps.go-ahead(); } }
+        if Apps.sure: Btn { about: Apps.one.id; go: true; text: "Uninstall"; clicked => { Taps.decided(); Apps.go-ahead(); } }
         if Apps.sure: Btn { text: "Keep it"; clicked => { Apps.keep(); } }
-        if !Apps.sure && Apps.can-uninstall: Btn { about: Apps.one.id; icon: I.bin; text: "Uninstall"; tip: Apps.uninstall-tip; clicked => { Apps.uninstall(); } }
+        if !Apps.sure && Apps.can-uninstall: Btn { about: Apps.one.id; icon: I.bin; text: "Uninstall"; tip: Apps.uninstall-tip; clicked => { Taps.decided(); Apps.uninstall(); } }
         if !Apps.sure && Apps.can-open: Btn { icon: ToolIcons.folder; text: "Open folder"; clicked => { Apps.open-folder(); } }
     }
     if Apps.uninstalling: Txt {
@@ -423,7 +434,7 @@ export component AppsPage inherits Rectangle {
             spacing: T.rem * 0.25;
             for name[i] in ["All", "Not opened in 60 days", "Windows can't say", "Startup apps"]: StripTab {
                 name: name;
-                value: Apps.counts[i];
+                value: Apps.checking && Apps.rows.length == 0 ? "" : Apps.counts[i];
                 on: Apps.tab == i;
                 clicked => { Apps.tab-picked(i); }
             }

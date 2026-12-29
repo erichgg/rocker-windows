@@ -117,6 +117,8 @@ pub struct Ask {
     pub sort: Sort,
     /// Smallest first, or Z first.
     pub turned: bool,
+    /// Windows and what's shared come after every app, however it's sorted.
+    pub windows_last: bool,
     pub find: String,
     /// The app whose details are on the right, by its [`App::id`]. None is the first in the list.
     pub app: Option<String>,
@@ -381,6 +383,13 @@ pub fn rows(now: &Snapshot, history: &History, at: u32, ask: &Ask, verdict: &Ver
         let order = order.then(b.using.memory.cmp(&a.using.memory));
         if ask.turned { order.reverse() } else { order }
     });
+    if ask.windows_last {
+        apps.sort_by_key(|a| match a.kind {
+            Kind::Windows => 1,
+            Kind::Shared => 2,
+            _ => 0,
+        });
+    }
     let most = apps.iter().map(|a| Metric::Memory.now(&a.using)).fold(0.0, f32::max);
     let growing = growing(verdict);
     let row = |a: &&App| {
@@ -408,12 +417,17 @@ pub fn rows(now: &Snapshot, history: &History, at: u32, ask: &Ask, verdict: &Ver
 }
 
 fn growing(v: &Verdict) -> Option<&str> {
-    matches!(v, Verdict::Leak { .. }).then(|| v.app())
+    v.growing().map(|(app, _)| app)
 }
 
 /// Windows and what's shared are at the bottom because they barely move. Then the smaller apps as one, and then the
 /// biggest, with the biggest of all on top.
 pub fn picture(now: &Snapshot, history: &History, at: u32, ask: &Ask) -> Picture {
+    picture_of(now, history, at, ask, NAMED)
+}
+
+/// The same with this many apps named, for a place with less room for the names.
+pub fn picture_of(now: &Snapshot, history: &History, at: u32, ask: &Ask, most: usize) -> Picture {
     let lines = Lines::new(history, at, ask.range.length(), ask.metric);
     let kind_of = |name: &str| history.apps.iter().find(|a| a.0 == name).map(|a| a.1);
     let live = |name: &str| now.apps.iter().find(|a| a.name == name).map(|a| ask.metric.now(&a.using));
@@ -439,7 +453,7 @@ pub fn picture(now: &Snapshot, history: &History, at: u32, ask: &Ask) -> Picture
         }
     };
     // One that would be thinner than a line isn't worth a colour or a label.
-    let named: Vec<usize> = apps.iter().take(NAMED).filter(|a| a.1 >= top * 0.004).map(|a| a.0).collect();
+    let named: Vec<usize> = apps.iter().take(most).filter(|a| a.1 >= top * 0.004).map(|a| a.0).collect();
     let rest: Vec<usize> = apps.iter().map(|a| a.0).filter(|i| !named.contains(i)).collect();
 
     let mut groups: Vec<(Band, Vec<usize>)> = Vec::new();
@@ -1113,7 +1127,7 @@ pub fn settle(d: &mut Detail, minutes: &History, at: u32, seconds: &History, ver
             d.busy = Some(sum / n as f32);
         }
     }
-    if let (true, Verdict::Leak { growth: g, .. }) = (d.growing, verdict) {
+    if let (true, Some((_, g))) = (d.growing, verdict.growing()) {
         let (from, to) = ((g.from as u64) << 20, (g.to as u64) << 20);
         let hours = (g.minutes + 30) / 60;
         d.big = format!("Memory {}, up {} in {hours} hours", size(to), size(to.saturating_sub(from)));
@@ -1315,6 +1329,11 @@ mod tests {
         assert_eq!(names(&Ask { turned: true, ..Default::default() }).last().unwrap(), "T3 Code");
         // All of them are at nothing here, so they stay in the order of their memory.
         assert_eq!(names(&Ask { sort: Sort::Processor, ..Default::default() })[0], "T3 Code");
+        for turned in [false, true] {
+            let last = names(&Ask { windows_last: true, turned, ..Default::default() });
+            assert_eq!(last[last.len() - 2..], ["Windows", "Shared by all apps"]);
+            assert_eq!(last[..last.len() - 2], names(&Ask { turned, ..Default::default() }).into_iter().filter(|n| n != "Windows" && n != "Shared by all apps").collect::<Vec<_>>());
+        }
     }
 
     #[test]

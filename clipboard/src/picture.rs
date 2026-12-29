@@ -4,6 +4,8 @@ use std::io::Cursor;
 
 /// The small one is never bigger than this on either side. It fills the space beside the list on a 4K screen.
 const SMALL: usize = 960;
+/// The picture on a card, which is this big in the wide layout.
+const CARD: usize = 432;
 
 /// Four numbers for each dot: red, green, blue, and how solid it is.
 pub struct Picture {
@@ -164,8 +166,21 @@ pub fn to_png(p: &Picture) -> Option<Vec<u8>> {
 
 /// Each dot of the small one is the average of the dots it stands for.
 pub fn small(p: &Picture) -> Picture {
+    shrink(p, SMALL)
+}
+
+/// The middle of it, as a square for a card.
+pub fn card(p: &Picture) -> Picture {
     let (w, h) = (p.wide as usize, p.tall as usize);
-    let by = (w.max(h) as f32 / SMALL as f32).max(1.0);
+    let side = w.min(h);
+    let (x, y) = ((w - side) / 2, (h - side) / 2);
+    let dots = (y..y + side).flat_map(|row| p.dots[(row * w + x) * 4..(row * w + x + side) * 4].iter().copied()).collect();
+    shrink(&Picture { wide: side as u32, tall: side as u32, dots }, CARD)
+}
+
+fn shrink(p: &Picture, most: usize) -> Picture {
+    let (w, h) = (p.wide as usize, p.tall as usize);
+    let by = (w.max(h) as f32 / most as f32).max(1.0);
     let (nw, nh) = (((w as f32 / by).round() as usize).max(1), ((h as f32 / by).round() as usize).max(1));
     let mut dots = Vec::with_capacity(nw * nh * 4);
     for y in 0..nh {

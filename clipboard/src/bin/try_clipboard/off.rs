@@ -77,6 +77,71 @@ impl Shown {
         slint::platform::update_timers_and_animations();
     }
 
+    /// Press at a place in the window, let `during` happen while the button is down, and let go there.
+    #[cfg(test)]
+    pub fn hold(&self, x: f32, y: f32, during: impl FnOnce()) {
+        use slint::platform::PointerEventButton::Left;
+        let position = slint::LogicalPosition::new(x, y);
+        self.draw();
+        self.window.dispatch_event(WindowEvent::PointerMoved { position });
+        self.window.dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+        during();
+        self.draw();
+        self.window.dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Press at a place before the window has drawn its news, and let go after.
+    #[cfg(test)]
+    pub fn press_before_drawing(&self, x: f32, y: f32) {
+        use slint::platform::PointerEventButton::Left;
+        let position = slint::LogicalPosition::new(x, y);
+        self.window.dispatch_event(WindowEvent::PointerMoved { position });
+        self.window.dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+        self.draw();
+        self.window.dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Roll the wheel one step down over a place.
+    #[cfg(test)]
+    pub fn wheel(&self, x: f32, y: f32) {
+        let position = slint::LogicalPosition::new(x, y);
+        self.window.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -60.0 });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Press a key, and only let Windows begin to repeat it after `wait`.
+    #[cfg(test)]
+    pub fn hold_key_late(&self, key: impl Into<slint::SharedString>, wait: Duration) {
+        let text = key.into();
+        self.window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        std::thread::sleep(wait);
+        slint::platform::update_timers_and_animations();
+        for _ in 0..3 { self.window.dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() }); }
+        self.window.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The other button, pressed and let go in the middle of a press.
+    #[cfg(test)]
+    pub fn right_click(&self, x: f32, y: f32) {
+        use slint::platform::PointerEventButton::Right;
+        let position = slint::LogicalPosition::new(x, y);
+        self.window.dispatch_event(WindowEvent::PointerPressed { position, button: Right });
+        self.window.dispatch_event(WindowEvent::PointerReleased { position, button: Right });
+    }
+
+    /// Hold a key down until Windows has repeated it three times.
+    #[cfg(test)]
+    pub fn hold_key(&self, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        self.window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        for _ in 0..3 { self.window.dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() }); }
+        self.window.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
     #[cfg(test)]
     pub fn shift_enter(&self) {
         self.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
@@ -88,8 +153,9 @@ impl Shown {
         text.chars().for_each(|c| self.key(c));
     }
 
-    /// The way he'd get there without a mouse.
+    /// The way he'd get there without a mouse. He has seen the page first, because its buttons only act on what was drawn.
     pub fn settings(&self) {
+        self.draw();
         self.key(Key::Tab);
         self.key(Key::Return);
     }
@@ -100,12 +166,13 @@ impl Shown {
     }
 
     /// The window by itself.
-    fn draw(&self) -> Vec<PremultipliedRgbaColor> {
+    pub fn draw(&self) -> Vec<PremultipliedRgbaColor> {
         let [w, h] = self.size();
         let mut px = vec![PremultipliedRgbaColor::default(); w * h];
         // Text is measured while drawing, and what depends on it is only right the time after.
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
+            window::drawn(); // as stage::listen does for the real one
             self.window.request_redraw();
             self.window.draw_if_needed(|r| drop(r.render(&mut px, w)));
         }

@@ -32,6 +32,10 @@ impl Visit {
     }
 
     fn send(&mut self, ui: &DeskWindow, action: &str, arg: &str, n: usize) {
+        self.send_steps(ui, action, arg, n, 1);
+    }
+
+    fn send_steps(&mut self, ui: &DeskWindow, action: &str, arg: &str, n: usize, steps: u32) {
         if matches!(action, "refresh" | "edit" | "up" | "down" | "escape") {
             let owner = crate::tray::running().map(crate::tray::owner).unwrap_or(0);
             let old = self.owner.load(Ordering::Acquire);
@@ -56,9 +60,21 @@ impl Visit {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
+        if self.tab == FIND && matches!(action, "open" | "edit") {
+            let words = if self.shown.load(Ordering::Acquire) == 0 { "Still opening Search." } else { "Still searching." };
+            ui.global::<Finder>().set_connecting(words.into());
+        }
+        if self.tab == HISTORY && matches!(action, "open" | "edit" | "refresh") {
+            ui.global::<History>().set_reading_history(true);
+        }
         let serial = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
-        let ask =
-            Ask { tab: self.tab, size: self.size, action: action.into(), arg: arg.into(), n, steps: 1, shown: self.shown.load(Ordering::Acquire), serial };
+        let frame = PAINTED.with_borrow(|last| {
+            last.as_ref().filter(|(v, ..)| Arc::ptr_eq(v, &self.shown)).map(|(_, serial, at)| (*serial, *at))
+        });
+        let ask = Ask {
+            tab: self.tab, size: self.size, action: action.into(), arg: arg.into(), n, steps,
+            cards: self.tab == HISTORY && ui.global::<History>().get_cards(), shown: self.shown.load(Ordering::Acquire), serial, sent: desk_search::stage::pressed_ms(), frame,
+        };
         // The tray opens apps and switches to windows, and Windows lets it come to the front only when we say so.
         if !matches!(ask.action.as_str(), "size" | "refresh" | "details") {
             let owner = self.owner.load(Ordering::Acquire);
@@ -74,9 +90,28 @@ impl Visit {
     }
 }
 
+thread_local! {
+    /// The window's last drawing said that Enter turns clipboard history on, with nothing over it.
+    static OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The window is about to be drawn, so note what he'll see. The tray can't know: it only hears which answer arrived here, not
+/// whether that was drawn or what was over it.
+pub fn drawn(ui: &DeskWindow) {
+    let (desk, page) = (ui.global::<crate::Desk>(), ui.global::<History>());
+    let there = desk.get_top() == HISTORY && desk.get_panel().is_empty() && !desk.get_panel_only();
+    OFFERED.set(there && page.get_offers() && !page.get_settings());
+    let keep = if there { page.get_keep() } else { 0 };
+    let (on, offer) = desk_clipboard::window::buttons_said(keep, page.get_on(), page.get_retry_off(), page.get_offer(), page.get_offer_number());
+    page.set_drawn_on(on);
+    page.set_drawn_offer(offer);
+}
+
 fn bind(ui: &DeskWindow, active: &Active) {
     let finder = ui.global::<Finder>();
+    finder.on_clear_press(desk_search::stage::clear_press);
     let history = ui.global::<History>();
+    history.on_key_ready(desk_search::stage::key_wait());
     macro_rules! on {
         ($global:ident, $tab:expr, $name:ident, |$w:ident, $v:ident $(, $arg:ident)*| $body:expr) => {{
             let (weak, active) = (ui.as_weak(), active.clone());
@@ -98,24 +133,47 @@ fn bind(ui: &DeskWindow, active: &Active) {
             });
             on!($global, $tab, on_refresh, |ui, v| v.send(&ui, "refresh", "", 0));
             on!($global, $tab, on_edited, |ui, v| v.send(&ui, "edit", &ui.global::<$ty>().get_typed(), 0));
-            on!($global, $tab, on_move, |ui, v, by, pages| v.send(&ui, if by < 0 { "up" } else { "down" }, "", pages as usize));
+            on!($global, $tab, on_move, |ui, v, by, pages| {
+                // One fast turn of the wheel can be several rows.
+                let (action, steps) = Ask::way(by);
+                v.send_steps(&ui, action, "", pages as usize, steps);
+            });
             on!($global, $tab, on_pick, |ui, v, n| v.send(&ui, "pick", "", n as usize));
-            on!($global, $tab, on_do, |ui, v, what| v.send(&ui, "do", &what, 0));
+            on!($global, $tab, on_do, |ui, v, what| {
+                // The next card slides into the place of one that's gone, or that's pinned to the front.
+                if matches!(what.as_str(), "forget" | "pin") { crate::decided(&ui); }
+                v.send(&ui, "do", &what, ($tab == HISTORY && OFFERED.get()) as usize)
+            });
             on!($global, $tab, on_escape, |ui, v| v.send(&ui, "escape", "", 0));
         };
     }
     common!(finder, FIND, Finder);
     common!(history, HISTORY, History);
     on!(finder, FIND, on_details, |ui, v| v.send(&ui, "details", "", 0));
-    on!(finder, FIND, on_key, |ui, v, key| v.send(&ui, "key", &key, 0));
+    on!(finder, FIND, on_key, |ui, v, key| {
+        if key == "clear-history" { crate::decided(&ui); }
+        v.send(&ui, "key", &key, 0)
+    });
     on!(finder, FIND, on_apps, |ui, v| v.send(&ui, "apps", "", 0));
-    on!(finder, FIND, on_power, |ui, v| v.send(&ui, "power", "", 0));
-    on!(finder, FIND, on_power_action, |ui, v, n| v.send(&ui, "power-action", "", n as usize));
+    on!(finder, FIND, on_power, |ui, v| {
+        crate::decided(&ui);
+        v.send(&ui, "power", "", 0)
+    });
+    on!(finder, FIND, on_power_action, |ui, v, n| {
+        crate::decided(&ui);
+        v.send(&ui, "power-action", "", n as usize)
+    });
     on!(finder, FIND, on_app_action, |ui, v, action| v.send(&ui, "app-action", &action, 0));
     on!(finder, FIND, on_recent_action, |ui, v, n| v.send(&ui, "recent-action", "", n as usize));
-    on!(history, HISTORY, on_turn, |ui, v, on| v.send(&ui, "turn", "", on as usize));
+    on!(history, HISTORY, on_turn, |ui, v, on| {
+        crate::decided(&ui);
+        v.send(&ui, "turn", "", on as usize)
+    });
     on!(history, HISTORY, on_keep_for, |ui, v, days| v.send(&ui, "keep-for", "", days as usize));
-    on!(history, HISTORY, on_clear, |ui, v, all| v.send(&ui, "clear", "", all as usize));
+    on!(history, HISTORY, on_clear, |ui, v, all| {
+        crate::decided(&ui);
+        v.send(&ui, "clear", "", all as usize)
+    });
     on!(history, HISTORY, on_keep_firefox, |ui, v| v.send(&ui, "keep-firefox", "", 0));
 }
 
@@ -146,9 +204,11 @@ pub fn connect(ui: &DeskWindow) -> impl Fn(&DeskWindow, i32) + use<> {
             drop(old);
             if last == FIND {
                 frame::clear_search(ui);
+                ui.global::<Finder>().set_connecting(Default::default());
                 if tab != last { ui.global::<Finder>().set_typed(Default::default()); }
             } else {
                 frame::clear_clips(ui);
+                ui.global::<History>().set_reading_history(false);
                 if tab != last { ui.global::<History>().set_typed(Default::default()); }
             }
         }

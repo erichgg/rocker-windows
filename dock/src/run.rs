@@ -68,10 +68,14 @@ const LEAVE: usize = 5;
 const ASIDE: usize = 6;
 /// The frames of one slide, up or down.
 const SLIDE: usize = 7;
-/// A setting of Windows' changed: light or dark, text, or where its taskbar is.
+/// A setting or the local time changed.
 const LOOK: usize = 8;
 /// The screen changed, or Explorer started again. As `LOOK`, and the bar is made again.
 const SCREEN: usize = 9;
+/// After a wake, ask about the network again: a connection can take a few seconds to come back.
+const NETWORK: usize = 22;
+/// The waits between those questions, so they're asked 2, 5, and 15 seconds after the wake. Then never again.
+const NETWORK_WAITS: [u32; 3] = [2000, 3000, 10_000];
 /// Compare the cells with the windows that are really open, so news that never arrived isn't lost for good.
 const RECHECK: usize = 12;
 const RECHECK_MS: u32 = 4000;
@@ -185,6 +189,8 @@ struct Dock {
     sound_delta: i32,
     popup: Option<Popup>,
     sent_frame: bool,
+    /// How many times the network was asked about again since the last wake.
+    network_asks: usize,
     handed_over: bool,
     watcher: HWND,
     marker: Option<crate::taskbar::Marker>,
@@ -195,6 +201,11 @@ struct Dock {
 
 thread_local! {
     static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) };
+    // Broadcasts reach every surface, even during a mutable borrow of DOCK.
+    // Let all copies replace one wait on the hidden owner window.
+    static HEART: Cell<Option<HWND>> = const { Cell::new(None) };
+    /// The PC woke, or he unlocked it. The next `SCREEN` wait takes this.
+    static WOKE: Cell<bool> = const { Cell::new(false) };
     /// The numbers Windows gave for the shell's messages and for "Explorer started again". They aren't fixed.
     static NUMBERS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static HOST_MESSAGE: Cell<u32> = const { Cell::new(0) };
@@ -404,14 +415,55 @@ impl Dock {
         now.until_next
     }
 
+    // A slide can leave surfaces up briefly after auto-hide stopped the clock.
+    fn clock_visible(&self) -> bool {
+        self.shown.is_up() && self.live.as_ref().is_none_or(|live| {
+            matches!(live.hide.place(), hide::Place::Out | hide::Place::Up)
+        })
+    }
+
     /// Set the clock's words and ask to be woken when the minute turns. One wake-up a minute, and only while shown.
-    fn tick(&mut self) {
+    fn refresh_clock(&mut self) {
         log(|| "clock".into());
+        // Hover text is a snapshot of the clock's accessible name. Keep an
+        // already open tooltip in step without reopening any menu.
+        let clock_tip = self.popup.as_ref().is_some_and(|p| !p.card.active &&
+            self.shown.laid().and_then(|l| l.cell(CellId::Clock)).is_some_and(|c| c.name == p.card.title));
         let until_next = self.clock_words();
-        // Safety: a timer on our own hidden window. Setting it again replaces the old one.
-        unsafe { SetTimer(Some(self.heart), CLOCK, until_next, None) };
+        self.timer(CLOCK, Some(until_next));
         self.draw();
+        if clock_tip && let Some(anchor) = self.anchor(CellId::Clock)
+            && let Some(clock) = self.shown.laid().and_then(|l| l.cell(CellId::Clock))
+            && let Some(p) = self.popup.as_mut()
+        {
+            p.card.title.clone_from(&clock.name);
+            p.card.anchor = anchor;
+            self.draw_card();
+        }
+    }
+
+    fn tick(&mut self) {
+        self.refresh_clock();
         self.host(host::REFRESH_NETWORK);
+    }
+
+    /// Ask again after a wake, until the answer is a connection or the waits run out.
+    fn ask_network_again(&mut self) {
+        self.timer(NETWORK, None);
+        let seen = self.clock_visible();
+        // The first question here is always asked. What the dock shows can still be from before the sleep,
+        // because the tray says nothing when its answer hasn't changed.
+        if seen && self.network_asks > 0 && self.view.status.net != Net::None { return; }
+        // The tray answers only for a dock that shows. While it's hidden the waits still run, in case it comes back.
+        if seen { self.host(host::REFRESH_NETWORK); }
+        self.network_asks += 1;
+        if let Some(&ms) = NETWORK_WAITS.get(self.network_asks) { self.timer(NETWORK, Some(ms)); }
+    }
+
+    /// The tray's answer. A connection found by asking again ends the asking.
+    fn network_is(&mut self, net: Net) {
+        self.view.status.net = net;
+        if net != Net::None && self.network_asks > 0 { self.timer(NETWORK, None); }
     }
 
     fn timer(&self, which: usize, ms: Option<u32>) {
@@ -860,6 +912,12 @@ impl Dock {
     /// A setting or the screen changed: read the facts again, and see what has the screen.
     fn look_again(&mut self, screen_too: bool) {
         self.timer(if screen_too { SCREEN } else { LOOK }, None);
+        if screen_too && WOKE.take() {
+            self.network_asks = 0;
+            self.timer(NETWORK, Some(NETWORK_WAITS[0]));
+        }
+        let layout = (self.screen, self.view.scale, self.view.text);
+        let look = self.view.look;
         self.refresh();
         let strip = bar::strip(self.monitor, self.view.scale);
         if let Some(live) = self.live.as_mut() {
@@ -871,8 +929,17 @@ impl Dock {
                 self.edge(true);
             }
         }
-        self.close_card();
-        if self.shown.is_up() && self.cover() != Cover::Full { self.draw(); }
+        // A card uses pixel coordinates from its opening layout. A broadcast
+        // alone doesn't invalidate them (for example, a time-zone change).
+        if layout != (self.screen, self.view.scale, self.view.text) {
+            self.close_card();
+        }
+        if self.clock_visible() && self.cover() != Cover::Full {
+            // Read local time before drawing and realign the existing minute timer.
+            // Hidden docks already refresh on reveal through come and DOCK_VISIBLE.
+            if screen_too { self.tick(); } else { self.refresh_clock(); }
+            if look != self.view.look { self.draw_card(); }
+        }
         self.hear(News::Sized);
     }
 
@@ -924,6 +991,10 @@ fn place_of(window: HWND, lparam: LPARAM) -> (i32, i32) {
     (r.left + (lparam.0 & 0xFFFF) as i16 as i32, r.top + ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
+pub(crate) fn resumed(reason: usize) -> bool {
+    matches!(reason as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL | PBT_APMRESUMESTANDBY)
+}
+
 unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         host::REHIDDEN => {
@@ -938,11 +1009,32 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             });
             return LRESULT(0);
         }
-        host::PING | host::ARMED | host::HANDOVER | host::RETURN => {
+        host::PING | host::CHECK_BAR | host::ARMED | host::HANDOVER | host::RETURN => {
             let ok = with(|d| {
                 if window != d.heart || !d.sent_frame || d.options.host.is_none()
                     || watch::class_of(lparam.0) != "Rocker.Taskbar.Watcher" { return false; }
+                #[cfg(not(feature = "released"))]
+                if matches!(message, host::CHECK_BAR | host::PING) && d.options.made_up.is_some() {
+                    let count = unsafe { GetPropW(window, w!("Rocker.Fake.Probes")) }.0 as usize;
+                    if count != 0 {
+                        unsafe { let _ = SetPropW(window, w!("Rocker.Fake.Probes"), Some(HANDLE((count + 1) as _))); }
+                    }
+                    let delay = unsafe { GetPropW(window, w!("Rocker.Fake.SlowBar")) }.0 as u64;
+                    if (150..=250).contains(&delay) {
+                        std::thread::sleep(Duration::from_millis(delay));
+                    }
+                }
                 match message {
+                    // The thread must still answer while the bar is deliberately
+                    // withdrawn. Full screen has no edge, and a press on the
+                    // edge takes it away for two seconds. The made-up dock
+                    // reports cover directly and has no live window tracker.
+                    host::CHECK_BAR => d.handed_over && d.watcher.0 as isize == lparam.0
+                        && (d.shown.visible() || match &d.live {
+                            Some(live) => live.hide.withdrawn()
+                                || live.edge.is_some_and(|edge| unsafe { IsWindowVisible(edge.hwnd()).as_bool() }),
+                            None => matches!(d.last_presence, host::DOCK_FULLSCREEN | host::DOCK_HIDDEN),
+                        }),
                     host::PING if wparam.0 == 0 => true,
                     host::PING => d.watcher.0 as isize == lparam.0 && unsafe {
                         PostMessageW(Some(d.watcher), host::DOCK_PONG, wparam, LPARAM(window.0 as isize)).is_ok()
@@ -975,7 +1067,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             // Ignore a queued tick after hiding. The initial draw also calls tick,
             // before the apps and status windows exist.
             with(|dock| {
-                if dock.shown.is_up() { dock.tick(); }
+                if dock.clock_visible() { dock.tick(); }
             });
             return LRESULT(0);
         }
@@ -990,7 +1082,8 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             return LRESULT(0);
         }
         WM_TIMER => {
-            let took = with(|d| match wparam.0 {
+            // look_again stops its own timer. If DOCK was borrowed, the wait retries.
+            with(|d| match wparam.0 {
                 QUIET => d.settle(),
                 REST => d.done(Wait::Rest),
                 LEAVE => d.done(Wait::Leave),
@@ -998,6 +1091,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 SLIDE => d.slide_step(),
                 LOOK => d.look_again(false),
                 SCREEN => d.look_again(true),
+                NETWORK => d.ask_network_again(),
                 RECHECK => d.recheck(),
                 input::focus::CHECK => d.check_focus(true),
                 input::HOVER => d.hover_card(),
@@ -1009,12 +1103,6 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 }
                 _ => {}
             });
-            // These two run on whichever of our windows Windows told, and all of them hear about a setting. One that isn't
-            // stopped there goes off ten times a second for good. If the dock was in the middle of something, it's tried again.
-            if took.is_some() && matches!(wparam.0, LOOK | SCREEN) {
-                // Safety: stops a timer on our own window.
-                let _ = unsafe { KillTimer(Some(window), wparam.0) };
-            }
             return LRESULT(0);
         }
         // The shell's own news: a window was made, closed, came to the front, was renamed, or is flashing.
@@ -1072,9 +1160,14 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             return LRESULT(0);
         }
         // These come in bursts, and some arrive in the middle of other work. One short wait gathers them.
-        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => {
-            // Safety: one wait on our own window. Setting it again replaces it.
-            unsafe { SetTimer(Some(window), if message == WM_SETTINGCHANGE { LOOK } else { SCREEN }, 100, None) };
+        WM_POWERBROADCAST if !resumed(wparam.0) => {}
+        WM_TIMECHANGE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => {
+            if message == WM_POWERBROADCAST { WOKE.set(true); }
+            if let Some(heart) = HEART.get() {
+                let which = if matches!(message, WM_SETTINGCHANGE | WM_TIMECHANGE) { LOOK } else { SCREEN };
+                // Safety: one wait on our own window. Setting it again replaces it.
+                unsafe { SetTimer(Some(heart), which, 100, None) };
+            }
         }
         m if m != 0 && m == NUMBERS.get().1 => {
             // The watcher checks the Explorer PID and HWND before
@@ -1167,6 +1260,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                         host::STOP => unsafe { PostQuitMessage(0) },
                         host::SHOW_RETURN_ERROR | host::SHOW_SAVE_ERROR | host::SHOW_VISIBILITY_ERROR => d.switch_error(wparam.0),
                         host::THEME => d.look_again(false),
+                        host::UNLOCKED => { WOKE.set(true); d.timer(SCREEN, Some(100)); }
                         host::APPLY_ALWAYS_ON => d.apply_always(true),
                         host::APPLY_ALWAYS_OFF => d.apply_always(false),
                         _ => {}
@@ -1303,6 +1397,7 @@ pub fn run(options: Options) -> i32 {
         #[cfg(not(feature = "released"))]
         fixture_edge: None,
         last_presence: 0,
+        network_asks: 0,
     };
     if dock.options.host.is_some_and(|host| !watch_tray(host, heart)) {
         return 1;
@@ -1369,10 +1464,15 @@ pub fn run(options: Options) -> i32 {
         // Safety: a timer on our own window, only when a bench asked for it.
         unsafe { SetTimer(Some(heart), COME_BACK, 1000, None) };
     }
+    HEART.set(Some(heart));
     DOCK.with(|d| *d.borrow_mut() = Some(dock));
 
     let mut message = MSG::default();
     let mut recovering = false;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    const SHOWN: u8 = 1;
+    const FINISHED: u8 = 2;
+    let progress = std::sync::Arc::new(AtomicU8::new(0));
     loop {
         unsafe {
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -1381,20 +1481,35 @@ pub fn run(options: Options) -> i32 {
             }
         }
         let Some((home, marker)) = with(|d| d.options.data.clone().zip(d.marker)).flatten() else { break };
-        if crate::taskbar::given_back(&home, marker) { break; }
+        if marker.superseded(&home.join(host::MARKER)) { break; }
+        // Windows' taskbar is back. Step aside now, and let the worker
+        // finish with the setting and the record.
+        match progress.load(Ordering::Acquire) {
+            FINISHED => break,
+            SHOWN => { with(Dock::returned); }
+            _ => {}
+        }
         if recovering { continue; }
         // Both owners may have died. Keep pumping the usable bar while
         // a worker competes for the recovery lock, never for ownership.
         recovering = true;
         with(|d| { d.ask_watcher(host::SWITCH_OFF); });
+        let progress = progress.clone();
         std::thread::spawn(move || {
             let heart = HWND(to as _);
-            while !crate::taskbar::rescue_for(&home, Some(marker), 2000) {
+            let up = || {
+                if progress.swap(SHOWN, Ordering::AcqRel) == 0 {
+                    unsafe { let _ = PostMessageW(Some(heart), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+                }
+            };
+            while !crate::taskbar::rescue_for(&home, Some(marker), 2000, &up) {
                 std::thread::sleep(Duration::from_secs(1));
             }
+            progress.store(FINISHED, Ordering::Release);
             unsafe { let _ = PostMessageW(Some(heart), WM_CLOSE, WPARAM(0), LPARAM(0)); }
         });
     }
+    HEART.set(None);
     let ended = DOCK.with(|d| d.borrow_mut().take());
     if let Some(mut dock) = ended {
         dock.close_card();

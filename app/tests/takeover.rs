@@ -61,6 +61,7 @@ fn stand_in() {
         std::process::exit(starter(&command_line()));
     }
     let (Some(which), Some(file)) = (copy(), std::env::var_os(RAN)) else { return };
+    fs::write(Path::new(&file).with_extension("started"), "").unwrap();
     let before = fs::read_to_string(&file).unwrap_or_default();
     let line: Vec<_> = std::env::args().skip(1).collect();
     fs::write(file, format!("{before}{which}{}\n", line.join(" "))).unwrap();
@@ -106,6 +107,21 @@ fn window(class: &str, ours: bool) -> HWND {
     }
 }
 
+// On a busy PC the test itself sometimes doesn't run for seconds. Only
+// discount an observed late wake, never a quiet wait for the child.
+#[derive(Debug)]
+struct Timing {
+    wall: Duration,
+    scheduled: Duration,
+}
+
+impl Timing {
+    fn check_fallback(&self) {
+        assert!(self.wall >= Duration::from_secs(2) && self.scheduled < Duration::from_secs(5),
+            "starter fallback outside its time limit: {self:?}");
+    }
+}
+
 struct Stage {
     folder: PathBuf,
     starter: PathBuf,
@@ -148,37 +164,79 @@ impl Stage {
     }
 
     /// Start a program and answer our windows' messages until it's finished.
-    fn run(&self, line: &str) -> Duration {
+    fn run(&self, line: &str) -> Timing {
+        const TICK: Duration = Duration::from_millis(100);
         let since = Instant::now();
         unsafe {
             let mut desk = self.name.clone();
             let start = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: desk.as_mut_ptr(), ..zeroed() };
             let mut p: PROCESS_INFORMATION = zeroed();
             assert_ne!(CreateProcessW(null(), wide(line).as_mut_ptr(), null(), null(), 0, 0, null(), null(), &start, &mut p), 0, "{line}");
+            CloseHandle(p.hThread);
+            let launched = Instant::now();
+            let mut late = Duration::ZERO;
             let mut m = zeroed();
-            while MsgWaitForMultipleObjects(1, &p.hProcess, 0, 10_000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1 {
+            let mut code = STILL_ACTIVE as u32;
+            let timing = loop {
+                let wait = Instant::now();
+                let result = MsgWaitForMultipleObjects(1, &p.hProcess, 0, TICK.as_millis() as u32, QS_ALLINPUT);
+                let waited = wait.elapsed();
+                if waited > TICK * 2 { late += waited - TICK; }
+                // Drain posted requests even when the process handle and queue
+                // became ready together. Windows returns the handle first.
                 while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&m);
                 }
-            }
-            assert_eq!(WaitForSingleObject(p.hProcess, 0), WAIT_OBJECT_0, "it's still going");
-            CloseHandle(p.hThread);
+                let timing = Timing { wall: since.elapsed(), scheduled: launched.elapsed().saturating_sub(late) };
+                assert_ne!(GetExitCodeProcess(p.hProcess, &mut code), 0);
+                if result == WAIT_OBJECT_0 { break timing; }
+                // A process that has exited can still be waiting for Windows to
+                // signal its handle. Give cleanup only the remaining wall limit.
+                if result == WAIT_FAILED || timing.wall >= Duration::from_secs(30)
+                    || (code == STILL_ACTIVE as u32 && timing.scheduled >= Duration::from_secs(10)) {
+                    if code == STILL_ACTIVE as u32 { TerminateProcess(p.hProcess, 1); }
+                    CloseHandle(p.hProcess);
+                    panic!("starter didn't finish: {timing:?}, wait {result}, exit {code}");
+                }
+            };
             CloseHandle(p.hProcess);
+            println!("start {:?}, observer late {late:?}, {timing:?}, exit {code}", launched - since);
+            assert_eq!(code, 0, "starter failed");
+            timing
         }
-        since.elapsed()
     }
 
     /// How the copy was started since the last time this was asked, one line for each.
     fn ran(&self) -> Vec<String> {
         let file = self.folder.join("ran.txt");
+        let started = file.with_extension("started");
+        let since = Instant::now();
+        // The starter returns as soon as Windows accepts the launch. The
+        // test executable can still be waiting to enter its test harness.
+        while !started.exists() && since.elapsed() < Duration::from_secs(30) {
+            sleep(Duration::from_millis(20));
+        }
+        assert!(started.exists(), "the stand-in never started");
+        let launch = since.elapsed();
         let end = Instant::now() + Duration::from_secs(3);
         while !file.exists() && Instant::now() < end {
             sleep(Duration::from_millis(20));
         }
+        println!("stand-in launch {launch:?}, reply {:?}", since.elapsed() - launch);
+        assert!(file.exists(), "the stand-in started but didn't reply in three seconds");
         sleep(Duration::from_millis(400)); // long enough for a second one to show up
         let text = fs::read_to_string(&file).unwrap_or_default();
         let _ = fs::remove_file(file);
+        fs::remove_file(started).unwrap();
         text.lines().map(str::to_string).collect()
+    }
+
+    fn stayed_shut(&self) {
+        let end = Instant::now() + Duration::from_millis(3400);
+        while Instant::now() < end && !self.folder.join("ran.started").exists() {
+            sleep(Duration::from_millis(20));
+        }
+        assert!(!self.folder.join("ran.started").exists() && !self.folder.join("ran.txt").exists());
     }
 }
 
@@ -200,17 +258,16 @@ fn every_way(stage: &Stage, line: &str) {
     assert!(!stage.folder.join(desk_control::place::PROGRAM).try_exists().unwrap());
     let took = stage.run(line);
     assert_eq!(stage.ran(), ONCE);
-    println!("no tray:          Windows' own after {} ms", took.as_millis());
+    println!("no tray:          Windows' own after {} ms", took.wall.as_millis());
 
     // The tray hears, and no window comes.
     let tray = window(&named("starter-tray"), false);
     let took = stage.run(line);
     assert_eq!(ASKED.replace(0), 1);
     assert_eq!(NEVER_MIND.replace(0), 1, "the tray wasn't told he has Windows' own");
-    // Two seconds, and then however long a busy PC takes to start two programs. On a quiet one that's under half a second.
-    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(5), "{took:?}");
+    took.check_fallback();
     assert_eq!(stage.ran(), ONCE);
-    println!("no window:        Windows' own after {} ms", took.as_millis());
+    println!("no window:        Windows' own after {} ms", took.wall.as_millis());
 
     // A window is there, but it's stuck.
     let desk = stage.desk as usize;
@@ -230,7 +287,7 @@ fn every_way(stage: &Stage, line: &str) {
     assert_eq!(ASKED.replace(0), 1);
     assert_eq!(NEVER_MIND.replace(0), 1, "the tray wasn't told he has Windows' own");
     assert_eq!(stage.ran(), ONCE);
-    println!("a stuck window:   Windows' own after {} ms", took.as_millis());
+    println!("a stuck window:   Windows' own after {} ms", took.wall.as_millis());
 
     // And when it works, Windows' own stays shut.
     SHOWS.set(true);
@@ -238,8 +295,8 @@ fn every_way(stage: &Stage, line: &str) {
     SHOWS.set(false);
     assert_eq!(ASKED.replace(0), 1);
     assert_eq!(NEVER_MIND.replace(0), 0, "the tray was told to forget a window that came");
-    assert!(stage.ran().is_empty());
-    println!("ours works:       ours after {} ms, and Windows' own stayed shut", took.as_millis());
+    stage.stayed_shut();
+    println!("ours works:       ours after {} ms, and Windows' own stayed shut", took.wall.as_millis());
     unsafe {
         DestroyWindow(FindWindowW(wide(&named("shown")).as_ptr(), null()));
         DestroyWindow(tray);

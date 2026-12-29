@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use desk_control::engine::{Engine, Outcome};
-use desk_control::error::hex;
+use desk_control::error::{Error, hex};
 use desk_control::hid;
 use desk_control::look::{Colour, Light, LightId, Look};
 use desk_control::memory::{self, Memory, StoredProfile};
@@ -63,7 +63,7 @@ fn begin() -> (MutexGuard<'static, ()>, &'static PathBuf) {
         desk_control::fake::start(&dir);
         dir
     });
-    for left in ["gone.txt", "ghub-running.txt", "ram-fault.txt", "game.txt"] {
+    for left in ["ram-open-timeout", "ram-show.bin", "gone.txt", "ghub-running.txt", "ram-fault.txt", "game.txt"] {
         let _ = fs::remove_file(folder.join(left));
     }
     let _ = fs::remove_dir_all(folder.join("backup")); // another test's copies
@@ -303,6 +303,85 @@ fn a_failed_memory_command_stops_before_the_first_retry_and_is_logged() {
     }
 }
 
+/// A colour waits for a game. Then another one fails, and the waiting one mustn't go out by itself after that.
+#[test]
+fn a_failure_ends_what_was_waiting_too() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let (first, second) = (Light::solid(Colour(1, 2, 3)), Light::solid(Colour(4, 5, 6)));
+    let sent = || fs::read_to_string(folder.join("sent.log")).unwrap_or_default().matches(" ram ").count();
+    let failed: Result<(), Error> = Err(Error::Refused("the helper lost its reply".into()));
+    for in_the_window in [true, false] {
+        for fault in ["send", "read", "lost", "mismatch"] {
+            settings::save(folder, &Settings::default()).unwrap();
+            engine.settled(LightId::Ram, &first, &Err::<(), _>(Error::Waiting("a game".into()))).unwrap();
+            assert!(engine.settings().unwrap().ram_waits);
+            fs::write(folder.join("ram-fault.txt"), fault).unwrap();
+            if in_the_window {
+                engine.settled(LightId::Ram, &second, &failed).unwrap();
+            } else {
+                let done = engine.set_lights(&Look { ram: Some(second.clone()), ..Look::default() });
+                assert!(matches!(&done[..], [(LightId::Ram, Outcome::Failed(_))]), "{done:?}");
+            }
+            fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+            let before = sent();
+            engine.send_waiting();
+            assert_eq!(sent(), before, "{fault}, in the window: {in_the_window}");
+        }
+    }
+}
+
+/// These three never reached the helper's wires, so the tray sends the colour once it can, and only once.
+#[test]
+fn a_colour_that_never_went_out_waits_wherever_he_picked_it() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let picked = Light { brightness: Some(80), ..Light::solid(Colour(4, 5, 6)) };
+    let sent = || fs::read_to_string(folder.join("sent.log")).unwrap_or_default().matches(" ram ").count();
+    let never = [Error::Waiting("a game".into()), Error::RamBusy("busy".into()), Error::NotFound("no helper".into())];
+    for why in never {
+        settings::save(folder, &Settings::default()).unwrap();
+        engine.settled(LightId::Ram, &picked, &Err::<(), _>(why.clone())).unwrap();
+        fs::write(folder.join("gone.txt"), "ram").unwrap();
+        engine.send_waiting();
+        assert!(engine.settings().unwrap().ram_waits, "still waiting while there's no helper");
+        fs::remove_file(folder.join("gone.txt")).unwrap();
+        let before = sent();
+        engine.send_waiting();
+        engine.send_waiting();
+        assert_eq!(sent(), before + 1, "{why:?}");
+        assert_eq!(engine.settings().unwrap().last.ram, Some(picked.clone()));
+    }
+    settings::save(folder, &Settings::default()).unwrap();
+    fs::write(folder.join("ram-fault.txt"), "busy").unwrap();
+    engine.set_lights(&Look { ram: Some(picked), ..Look::default() });
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+    let before = sent();
+    engine.send_waiting();
+    engine.send_waiting();
+    assert_eq!(sent(), before + 1);
+}
+
+#[test]
+fn asking_how_the_lights_are_never_reaches_the_memory() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let mut s = Settings::default();
+    s.last.ram = Some(Light { brightness: Some(80), ..Light::solid(Colour(1, 2, 3)) });
+    settings::save(folder, &s).unwrap();
+    let lines = || {
+        let log = fs::read_to_string(folder.join("sent.log")).unwrap_or_default();
+        ["ram-look", "ram-check", " ram "].map(|what| log.matches(what).count())
+    };
+    let before = lines();
+    let ram = engine.devices().0.into_iter().find(|(id, _)| *id == LightId::Ram).unwrap().1.unwrap();
+    assert_eq!((ram.light, lines()), (s.last.ram.clone(), before));
+    // Dimming starts from the colour he picked. The one check is the one after it's sent.
+    engine.set_brightness(&[LightId::Ram], 40);
+    assert_eq!(lines(), [before[0], before[1] + 1, before[2] + 1]);
+    assert_eq!(engine.settings().unwrap().last.ram, Some(Light { brightness: Some(40), ..Light::solid(Colour(1, 2, 3)) }));
+}
+
 #[test]
 fn memory_failure_stays_failed_while_a_late_keyboard_recovers() {
     let (_turn, folder) = begin();
@@ -401,4 +480,552 @@ fn without_the_helper_there_is_no_memory_light_and_nothing_fails() {
     assert_eq!(done.len(), 3);
     assert!(done.iter().all(|(id, o)| *id != LightId::Ram && matches!(o, Outcome::Done(_))), "{done:?}");
     assert_eq!(engine.settings().unwrap().last.ram, None);
+}
+
+fn window_pick(light: &Light) -> Result<(), Error> {
+    use desk_control::live::{Event, Live};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let live = Live::start(std::array::from_fn(|_| (None, settings::Setup::default())), move |event| {
+        if let Event::Settled { id: LightId::Ram, result, .. } = event { tx.send(result.map(|_| ())).unwrap(); }
+    });
+    live.set(LightId::Ram, light);
+    live.finish();
+    rx.recv_timeout(Duration::from_secs(2)).unwrap()
+}
+
+fn waiting_colour(folder: &Path, engine: &Engine) {
+    settings::save(folder, &Settings::default()).unwrap();
+    fs::write(folder.join("ram-fault.txt"), "busy").unwrap();
+    engine.set_lights(&Look { ram: Some(Light::solid(Colour(1, 2, 3))), ..Look::default() });
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+}
+
+fn ram_count(folder: &Path) -> usize {
+    fs::read_to_string(folder.join("sent.log")).unwrap_or_default().matches(" ram ").count()
+}
+
+#[test]
+fn delivery_undo_cannot_revive_cancelled_colour() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let snap = engine.settings().unwrap().choices();
+    fs::write(folder.join("ram-fault.txt"), "send").unwrap();
+    engine.set_lights(&Look { ram: Some(Light::solid(Colour(2, 2, 3))), ..Look::default() });
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+    engine.edit_settings(|s| s.put_back_choices(&snap)).unwrap();
+    let before = ram_count(folder);
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before);
+}
+
+#[test]
+fn delivery_timeout_before_send_supersedes_pending() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    fs::write(folder.join("ram-open-timeout"), "").unwrap();
+    let done = engine.set_lights(&Look { ram: Some(Light::solid(Colour(2, 2, 3))), ..Look::default() });
+    fs::remove_file(folder.join("ram-open-timeout")).unwrap();
+    assert!(matches!(done[0].1, Outcome::Failed(_)));
+    let before = ram_count(folder);
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before);
+}
+
+#[test]
+fn delivery_tray_rechecks_after_window_cancel() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let (hold, at) = (folder.join("hold-offered"), folder.join("at-offered"));
+    let _ = fs::remove_file(&at);
+    fs::write(&hold, "").unwrap();
+    let before = ram_count(folder);
+    let tray = thread::Builder::new().name("test-tray".into()).spawn(|| Engine::new(None).send_waiting()).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !at.exists() && std::time::Instant::now() < end { thread::sleep(Duration::from_millis(5)); }
+    fs::write(folder.join("ram-open-timeout"), "").unwrap();
+    assert!(matches!(window_pick(&Light::solid(Colour(2, 2, 3))), Err(Error::Timeout(_))));
+    fs::remove_file(folder.join("ram-open-timeout")).unwrap();
+    fs::remove_file(hold).unwrap();
+    tray.join().unwrap();
+    assert!(at.exists());
+    assert_eq!(ram_count(folder), before);
+}
+
+#[test]
+fn delivery_sign_in_retry_cannot_replace_a_newer_pick() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let path = folder.join("ram-fault.txt");
+    fs::write(&path, "busy").unwrap();
+    let newer = Light::solid(Colour(7, 8, 9));
+    let before = ram_count(folder);
+    engine.put_back(&[LightId::Ram], Duration::from_secs(8), &|| {
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+            engine.set_lights(&Look { ram: Some(newer.clone()), ..Look::default() });
+        }
+        false
+    });
+    assert_eq!(ram_count(folder), before + 1);
+    assert_eq!(engine.settings().unwrap().last.ram.unwrap().effect, newer.effect);
+}
+
+#[test]
+fn delivery_two_trays_can_only_claim_once() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let before = ram_count(folder);
+    let (hold, at) = (folder.join("hold-offered"), folder.join("at-offered"));
+    let _ = fs::remove_file(&at);
+    fs::write(&hold, "").unwrap();
+    let trays = [0,1].map(|_|thread::Builder::new().name("test-tray".into()).spawn(|| Engine::new(None).send_waiting()).unwrap());
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !at.exists() && std::time::Instant::now() < end { thread::sleep(Duration::from_millis(5)); }
+    thread::sleep(Duration::from_millis(100));
+    fs::remove_file(hold).unwrap();
+    for tray in trays { tray.join().unwrap(); }
+    assert!(at.exists());
+    assert_eq!(ram_count(folder), before + 1);
+}
+
+#[test]
+fn delivery_off_replaces_waiting_even_while_absent() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    for lock in [false, true] {
+        waiting_colour(folder, &engine);
+        fs::write(folder.join("gone.txt"), "ram").unwrap();
+        if lock {
+            engine.edit_settings(|s| s.lock_off = true).unwrap();
+            engine.locked().unwrap();
+        } else {
+            engine.lights_off().unwrap();
+        }
+        fs::remove_file(folder.join("gone.txt")).unwrap();
+        let before = ram_count(folder);
+        engine.send_waiting();
+        assert_eq!(ram_count(folder), before + 1);
+        assert_eq!(engine.settings().unwrap().last.ram.unwrap().effect, desk_control::look::Effect::Off);
+    }
+}
+
+fn red(n: u8) -> Light { Light::solid(Colour(n, 2, 3)) }
+
+fn pick(engine: &Engine, n: u8) -> Outcome {
+    engine.set_lights(&Look { ram: Some(red(n)), ..Look::default() }).remove(0).1
+}
+
+fn last_red(folder: &Path) -> Option<u8> {
+    let bytes = fs::read(folder.join("ram-show.bin")).ok()?;
+    match desk_ram::wire::Ask::read(&bytes) {
+        Some(desk_ram::wire::Ask::Show(desk_ram::Show::Colours(c))) => Some(c[0][0][0]),
+        _ => None,
+    }
+}
+
+#[test]
+fn legacy_settings_still_supply_the_newest_choice() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    settings::save(folder, &Settings::default()).unwrap();
+    for pending in [false, true] {
+        for waits in [false, true] {
+            if pending { waiting_colour(folder, &engine); } else { pick(&engine, 60); }
+            let mut s = settings::load(folder).unwrap();
+            s.last.ram = Some(red(61));
+            s.ram_waits = waits;
+            settings::save(folder, &s).unwrap();
+            assert_eq!(engine.settings().unwrap().last.ram, Some(red(61)));
+            let before = ram_count(folder);
+            engine.send_waiting();
+            engine.send_waiting();
+            assert_eq!(ram_count(folder), before + usize::from(waits));
+            assert!(!settings::load(folder).unwrap().ram_waits);
+            assert!(engine.put_back(&[LightId::Ram], Duration::ZERO, &|| false));
+            assert_eq!(last_red(folder), Some(61));
+            let saved = settings::load(folder).unwrap().last.ram.unwrap();
+            assert_eq!(saved.effect, red(61).effect);
+            assert_eq!(saved.brightness.unwrap_or(100), 100);
+        }
+    }
+}
+
+#[test]
+fn recovery_read_after_lost_reply_never_sends_and_next_wake_sends_once() {
+    use desk_control::live::Live;
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    settings::save(folder, &Settings::default()).unwrap();
+    fs::write(folder.join("ram-fault.txt"), "lost").unwrap();
+    assert!(matches!(pick(&engine, 80), Outcome::Failed(_)));
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+    let before = ram_count(folder);
+    let live = Live::start(std::array::from_fn(|_| (Some(red(80)), settings::Setup::default())), |_| {});
+    live.lights_page(true);
+    thread::sleep(Duration::from_millis(800));
+    live.finish();
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before);
+    assert!(engine.put_back(&[LightId::Ram], Duration::ZERO, &|| false));
+    assert_eq!(ram_count(folder), before + 1);
+    assert_eq!(last_red(folder), Some(80));
+}
+
+#[test]
+fn recovery_unlock_supersedes_off_before_the_helper_returns() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    settings::save(folder, &Settings::default()).unwrap();
+    engine.edit_settings(|s| s.lock_off = true).unwrap();
+    pick(&engine, 35);
+    fs::write(folder.join("gone.txt"), "ram").unwrap();
+    let before = ram_count(folder);
+    engine.locked().unwrap();
+    assert!(engine.settings().unwrap().ram_waits);
+    engine.unlocked().unwrap();
+    assert_eq!(ram_count(folder), before);
+    fs::remove_file(folder.join("gone.txt")).unwrap();
+    engine.send_waiting();
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before + 1);
+    assert_eq!(last_red(folder), Some(35));
+}
+
+#[test]
+fn a_lost_window_reply_supersedes_a_busy_sign_in_retry() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let fault = folder.join("ram-fault.txt");
+    fs::write(&fault, "busy").unwrap();
+    let before = ram_count(folder);
+    engine.put_back(&[LightId::Ram], Duration::from_secs(6), &|| {
+        if fault.exists() {
+            fs::write(&fault, "lost").unwrap();
+            assert!(matches!(window_pick(&red(55)), Err(Error::Refused(_))));
+            fs::remove_file(&fault).unwrap();
+        }
+        false
+    });
+    for _ in 0..10 { engine.send_waiting(); }
+    assert_eq!(ram_count(folder), before + 1);
+    let s = engine.settings().unwrap();
+    assert!(!s.ram_waits);
+    assert_eq!(s.last.ram.unwrap().effect, red(55).effect);
+    assert!(engine.put_back(&[LightId::Ram], Duration::ZERO, &|| false));
+    assert_eq!(last_red(folder), Some(55));
+    assert_eq!(ram_count(folder), before + 2);
+}
+
+#[test]
+fn the_wait_is_cleared_before_a_tray_or_window_send_even_if_the_answer_is_lost() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    for window in [false, true] {
+        waiting_colour(folder, &engine);
+        let (hold, at) = (folder.join("hold-send"), folder.join("at-send"));
+        let _ = fs::remove_file(&at);
+        fs::write(&hold, "").unwrap();
+        fs::write(folder.join("ram-fault.txt"), "lost").unwrap();
+        let before = ram_count(folder);
+        let sender = thread::spawn(move || {
+            if window { assert!(window_pick(&red(43)).is_err()); }
+            else { Engine::new(None).send_waiting(); }
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !at.exists() && std::time::Instant::now() < end { thread::sleep(Duration::from_millis(5)); }
+        let saved = settings::load(folder).unwrap();
+        fs::remove_file(hold).unwrap();
+        sender.join().unwrap();
+        assert!(at.exists() && !saved.ram_waits);
+        assert_eq!(saved.last.ram.unwrap().effect, red(if window {43} else {1}).effect);
+        fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+        for _ in 0..10 { engine.send_waiting(); }
+        assert_eq!(ram_count(folder), before + 1);
+    }
+}
+
+#[test]
+fn a_held_settings_file_blocks_the_timer_but_never_leaves_the_desk_dark() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let hold = || fs::OpenOptions::new().read(true).share_mode(1).open(folder.join("settings.json")).unwrap();
+    waiting_colour(folder, &engine);
+    let before = ram_count(folder);
+    let held = hold();
+    engine.send_waiting();
+    drop(held);
+    assert_eq!(ram_count(folder), before);
+    assert!(engine.settings().unwrap().ram_waits);
+    engine.send_waiting();
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before + 1);
+    engine.set_lights(&Look::all(red(20)));
+    engine.edit_settings(|s| s.lock_off = true).unwrap();
+    engine.locked().unwrap();
+    let log = || fs::read_to_string(folder.join("sent.log")).unwrap();
+    let start = log().len();
+    let held = hold();
+    assert!(engine.unlocked().is_err());
+    drop(held);
+    let sends = &log()[start..];
+    for name in ["keyboard", "mousemat", "board", "ram"] {
+        assert!(sends.contains(&format!(" {name} ")), "{name} stayed dark");
+    }
+    assert_eq!(last_red(folder), Some(20));
+    engine.send_waiting();
+    assert_eq!(last_red(folder), Some(20));
+}
+
+#[test]
+fn unlock_only_restores_after_lock_switched_the_lights_off() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    settings::save(folder, &Settings::default()).unwrap();
+    pick(&engine, 21);
+    let before = ram_count(folder);
+    for _ in 0..3 { engine.locked().unwrap(); engine.unlocked().unwrap(); }
+    assert_eq!(ram_count(folder), before);
+    fs::write(folder.join("ram-fault.txt"), "lost").unwrap();
+    assert!(!engine.put_back(&[LightId::Ram], Duration::ZERO, &|| false));
+    engine.unlocked().unwrap();
+    assert_eq!(ram_count(folder), before + 1);
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+    engine.edit_settings(|s| s.lock_off = true).unwrap();
+    engine.locked().unwrap();
+    let before = ram_count(folder);
+    engine.unlocked().unwrap();
+    engine.restore(&LightId::ALL, Duration::ZERO, &|| false, true);
+    assert_eq!(ram_count(folder), before + 1);
+    assert_eq!(last_red(folder), Some(21));
+}
+
+#[test]
+fn undo_of_an_unrelated_choice_keeps_the_current_flag_and_colour() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let before = Settings::default().choices();
+    waiting_colour(folder, &engine);
+    engine.edit_settings(|s| s.put_back_choices(&before)).unwrap();
+    let waiting = engine.settings().unwrap();
+    assert!(waiting.ram_waits);
+    assert_eq!(waiting.last.ram.unwrap().effect, red(1).effect);
+    engine.send_waiting();
+    let before = ram_count(folder);
+    let mut snapshot = Settings::default();
+    snapshot.ram_waits = true;
+    engine.edit_settings(|s| s.put_back_choices(&snapshot)).unwrap();
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before);
+}
+
+#[test]
+fn old_test_files_are_ignored_and_a_busy_colour_never_changes_on_disk() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    fs::write(folder.join("memory-delivery.json"), "{").unwrap();
+    fs::write(folder.join("memory-delivery.stopped"), "").unwrap();
+    waiting_colour(folder, &engine);
+    let before = ram_count(folder);
+    fs::write(folder.join("ram-fault.txt"), "busy").unwrap();
+    for _ in 0..5 {
+        engine.send_waiting();
+        let s = settings::load(folder).unwrap();
+        assert!(s.ram_waits && s.last.ram.unwrap().effect == red(1).effect);
+    }
+    fs::remove_file(folder.join("ram-fault.txt")).unwrap();
+    engine.send_waiting();
+    assert_eq!(ram_count(folder), before + 1);
+    assert_eq!(last_red(folder), Some(1));
+    assert_eq!(fs::read_to_string(folder.join("memory-delivery.json")).unwrap(), "{");
+    assert!(folder.join("memory-delivery.stopped").exists());
+}
+
+#[test]
+fn a_held_file_never_brings_an_older_colour_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let file = folder.join("settings.json");
+    for window in [true, false] {
+        for share in [0, 1] {
+            waiting_colour(folder, &engine);
+            let before = ram_count(folder);
+            let held = fs::OpenOptions::new().read(true).share_mode(share).open(&file).unwrap();
+            if window { assert!(window_pick(&red(2)).is_err()); } else { let _ = pick(&engine, 2); }
+            drop(held);
+            engine.send_waiting();
+            let saved = fs::metadata(&file).unwrap().modified().unwrap();
+            engine.send_waiting();
+            let s = settings::load(folder).unwrap();
+            assert_eq!((last_red(folder), ram_count(folder) - before), (Some(2), 1));
+            assert_eq!((s.last.ram.unwrap().effect, s.ram_waits), (red(2).effect, false));
+            assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), saved);
+        }
+    }
+}
+
+// This test binary's child uses the parent's fake devices. It must never call begin(), which resets them.
+#[test]
+fn isolated_memory_worker() {
+    let Ok(action) = std::env::var("ROCKER_TEST_MEMORY_ACTION") else { return };
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desk-control-memory");
+    desk_control::fake::start(&folder);
+    assert!(desk_control::fake::on());
+    let engine = Engine::new(None);
+    match action.as_str() {
+        "tray" => engine.send_waiting(),
+        "panel" => {
+            // The parent controls sharing. Signal only when this process can read the same file.
+            let _settings = fs::File::open(folder.join("settings.json")).unwrap();
+            fs::write(folder.join("panel-ready"), "").unwrap();
+            let _ = window_pick(&red(31));
+        }
+        "window" => { let _ = window_pick(&red(43)); }
+        _ => panic!("unknown fixture"),
+    }
+}
+
+fn worker(action: &str) -> std::process::Child {
+    use std::os::windows::process::CommandExt;
+    if action == "panel" {
+        let _ = fs::remove_file(desk_control::fake::folder().unwrap().join("panel-ready"));
+    }
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "isolated_memory_worker", "--test-threads=1"])
+        .env("ROCKER_TEST_MEMORY_ACTION", action)
+        .creation_flags(0x0800_0000).spawn().unwrap()
+}
+
+fn wait_for_send(folder: &Path, child: &mut std::process::Child) {
+    for (marker, seconds) in [("panel-ready", 30), ("at-send", 7)] {
+        let start = std::time::Instant::now();
+        while !folder.join(marker).exists() {
+            if let Some(status) = child.try_wait().unwrap() { panic!("panel exited before {marker}: {status}"); }
+            if start.elapsed() >= Duration::from_secs(seconds) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("no {marker} within {seconds} seconds");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn two_processes_pick_while_held_and_a_restarted_tray_saves_only_the_later_one() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let file = folder.join("settings.json");
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+    let start = ram_count(folder);
+    let _ = fs::remove_file(folder.join("at-send"));
+    fs::write(folder.join("hold-send"), "").unwrap();
+    let mut first = worker("panel");
+    wait_for_send(folder, &mut first);
+    let mut last = worker("window");
+    thread::sleep(Duration::from_millis(350));
+    fs::remove_file(folder.join("hold-send")).unwrap();
+    assert!(first.wait().unwrap().success() && last.wait().unwrap().success());
+    assert!(worker("tray").wait().unwrap().success());
+    drop(held);
+    assert!(worker("tray").wait().unwrap().success());
+    let saved = fs::metadata(&file).unwrap().modified().unwrap();
+    assert!(worker("tray").wait().unwrap().success());
+    assert_eq!(ram_count(folder) - start, 2);
+    assert_eq!(last_red(folder), Some(43));
+    let s = settings::load(folder).unwrap();
+    assert_eq!((s.last.ram.unwrap().effect, s.ram_waits), (red(43).effect, false));
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), saved);
+    // Simulate a subsequent settings edit. An uncleared slot would put 43 back over it.
+    settings::save(folder, &Settings::default()).unwrap();
+    engine.send_waiting();
+    assert!(engine.settings().unwrap().last.ram.is_none());
+}
+
+#[test]
+fn a_killed_writer_leaves_a_whole_pick_and_no_automatic_repeat() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let _ = fs::remove_file(folder.join("at-send"));
+    fs::write(folder.join("hold-send"), "").unwrap();
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(folder.join("settings.json")).unwrap();
+    let mut child = worker("panel");
+    wait_for_send(folder, &mut child);
+    assert_eq!(engine.settings().unwrap().last.ram.unwrap().effect, red(1).effect);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(held);
+    fs::remove_file(folder.join("hold-send")).unwrap();
+    let before = ram_count(folder);
+    assert!(worker("tray").wait().unwrap().success());
+    let saved = engine.settings().unwrap();
+    assert_eq!((saved.last.ram.unwrap().effect, saved.ram_waits), (red(31).effect, false));
+    assert_eq!(ram_count(folder), before);
+    assert!(matches!(pick(&engine, 55), Outcome::Done(_)));
+    assert_eq!(last_red(folder), Some(55));
+}
+
+#[test]
+fn a_pick_that_cannot_take_delivery_replaces_the_waiting_one() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let before = ram_count(folder);
+    let hold = desk_control::session::Lock::take("ram-delivery").unwrap();
+    assert!(worker("window").wait().unwrap().success());
+    drop(hold);
+    engine.send_waiting();
+    engine.send_waiting();
+    assert_eq!((last_red(folder), ram_count(folder) - before), (Some(43), 1));
+}
+
+#[test]
+fn a_late_save_cannot_replace_a_newer_choice() {
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    waiting_colour(folder, &engine);
+    let _ = fs::remove_file(folder.join("at-send"));
+    fs::write(folder.join("hold-send"), "").unwrap();
+    let mut older = worker("panel");
+    wait_for_send(folder, &mut older);
+    assert!(worker("window").wait().unwrap().success());
+    fs::remove_file(folder.join("hold-send")).unwrap();
+    assert!(older.wait().unwrap().success());
+    engine.send_waiting();
+    assert_eq!(last_red(folder), Some(43));
+    assert!(matches!(pick(&engine, 69), Outcome::Done(_)));
+    assert!(worker("tray").wait().unwrap().success());
+    assert_eq!(last_red(folder), Some(69));
+    assert_eq!(engine.settings().unwrap().last.ram.unwrap().effect, red(69).effect);
+}
+
+#[test]
+fn every_memory_mode_survives_an_unsaved_pick() {
+    use desk_control::look::{Direction, Effect, Speed};
+    let (_turn, folder) = begin();
+    let engine = Engine::new(None);
+    let modes = [Effect::Off, Effect::Solid(Colour(0, 19, 255)), Effect::Spectrum].into_iter()
+        .chain([Direction::Left, Direction::Right].into_iter().flat_map(|d| Speed::ALL.map(|s| Effect::Wave(d, s))));
+    for effect in modes {
+        let light = Light { effect, brightness: Some(79) };
+        let hold = desk_control::session::Lock::take("ram-delivery").unwrap();
+        thread::scope(|s| { s.spawn(|| assert!(window_pick(&light).is_err())); });
+        drop(hold);
+        fs::write(folder.join("game.txt"), "FC27.exe").unwrap();
+        engine.send_waiting();
+        fs::remove_file(folder.join("game.txt")).unwrap();
+        let s = engine.settings().unwrap();
+        assert_eq!((s.last.ram, s.ram_waits), (Some(light), true));
+    }
 }

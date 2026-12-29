@@ -11,6 +11,8 @@ pub const SERVICE: &str = "DeskRam";
 pub const PIPE: &str = r"\\.\pipe\desk-ram";
 pub const ASK_SIZE: usize = 64;
 pub const ANSWER_SIZE: usize = 512;
+/// What the caller says back once it has read the answer. Without it the helper can't know the answer arrived.
+pub const GOT_IT: u8 = 6;
 const HEAD: [u8; 3] = [b'R', b'L', 1];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +35,13 @@ pub enum Show {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// Which sticks are there, and what they're showing.
+    /// What the sticks show, straight after they were sent something.
     Find,
+    /// The same, when he opens the page. It has a number of its own because the first helper moves sticks for a Find. That helper
+    /// doesn't know this one, so it says no and touches nothing.
+    Look,
+    /// Drop the last colour without opening the driver. A failed look may never have reached the helper.
+    Forget,
     Show(Show),
 }
 
@@ -65,6 +72,8 @@ impl Ask {
         m[..3].copy_from_slice(&HEAD);
         match self {
             Ask::Find => m[3] = 1,
+            Ask::Look => m[3] = 5,
+            Ask::Forget => m[3] = 6,
             Ask::Show(Show::Colours(sticks)) => {
                 m[3] = 2;
                 m[4..52].copy_from_slice(sticks.as_flattened().as_flattened());
@@ -88,6 +97,8 @@ impl Ask {
             (3, _) => Ask::Show(Show::Off),
             (4, 1) => Ask::Show(Show::Wave { back: m[6] == 1, speed: speed? }),
             (4, 2) => Ask::Show(Show::Spectrum(speed?)),
+            (5, _) => Ask::Look,
+            (6, _) => Ask::Forget,
             _ => return None,
         };
         // Packing it again has to give the same bytes, so nothing can be hidden in the ones that aren't used.
@@ -145,7 +156,7 @@ mod tests {
 
     fn every_kind() -> Vec<Ask> {
         let colours = std::array::from_fn(|s| std::array::from_fn(|l| std::array::from_fn(|c| (s * 100 + l * 3 + c) as u8)));
-        let mut all = vec![Ask::Find, Ask::Show(Show::Off), Ask::Show(Show::Colours(colours))];
+        let mut all = vec![Ask::Find, Ask::Look, Ask::Forget, Ask::Show(Show::Off), Ask::Show(Show::Colours(colours))];
         for speed in [Speed::Slow, Speed::Normal, Speed::Fast] {
             all.push(Ask::Show(Show::Spectrum(speed)));
             all.extend([true, false].map(|back| Ask::Show(Show::Wave { back, speed })));
@@ -177,7 +188,7 @@ mod tests {
                 assert!(Ask::read(&m).is_none_or(|a| a.pack() == m));
             }
         }
-        for command in (0..=255).filter(|c| !(1..=4).contains(c)) {
+        for command in (0..=255).filter(|c| !(1..=6).contains(c)) {
             let mut m = Ask::Find.pack();
             m[3] = command;
             assert_eq!(Ask::read(&m), None, "command {command}");

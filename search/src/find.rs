@@ -124,15 +124,17 @@ pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path,
     let preferred = used.preferred(typed);
     let boost = |key: &str| used.boost(key, now) + if Some(key) == preferred { 100.0 } else { 0.0 };
     let power = crate::start::Power::matching(typed);
+    let settings_home = typed.trim().eq_ignore_ascii_case("settings");
     let mut scored: Vec<(f32, Found)> = Vec::new();
     let mut add = |fit: f32, more: f32, found: Found| {
         if fit > 0.0 {
-            // A past visit to Windows Update mustn't put it ahead of "restart".
-            let setting = found.kind == Kind::Page && matches!(power, Some((_, true)));
+            // A past visit to a page mustn't put it ahead of "restart" or the Settings homes.
+            let setting = found.kind == Kind::Page && (matches!(power, Some((_, true))) || (settings_home && fit < score::EXACT));
             let history = if setting { 0.0 } else { boost(&found.key) };
             scored.push((fit + more + history, found));
         }
     };
+    let mut settings_app = false;
     for a in &items.apps {
         let open = if items.open.contains_key(&a.id) { 2.0 } else { 0.0 };
         // Installers leave these in the Start menu, often without saying what they'd remove. Never the best guess.
@@ -151,6 +153,7 @@ pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path,
         // Windows' own tools are in the list whether or not anybody ever opens them, unless he typed the very one. The
         // rest he chose to have.
         let tool = if comes_with_windows(&a.exe) && !program { -6.0 } else { 0.0 };
+        settings_app |= windows_settings(a);
         add(fit, 10.0 + open + tool + remover, app(a, items));
     }
     if let Some((action, exact)) = power {
@@ -171,6 +174,8 @@ pub fn find(typed: &str, names: &Names, items: &Items, used: &Used, home: &Path,
         add(q.fit("Recycle Bin", "trash deleted files", Care::Typos), 6.0, crate::start::recycle_bin());
     }
     for (i, p) in PAGES.iter().enumerate() {
+        // Keep the Start menu's Switch to action when it already found Windows Settings.
+        if p.link.is_empty() && settings_app { continue; }
         let fit = q.fit(p.name, &format!("{} settings", p.words), Care::Typos);
         if fit > 0.0 { add(fit, 5.0, page(i)); }
     }
@@ -248,8 +253,9 @@ fn files(q: &Query, names: &Names, used: &Used, now: u64, others: usize, boost: 
     let less = if q.dotted { 0.0 } else { 16.0 };
     let mut found = look(q, names, now, Care::Short);
     // Only when there's next to nothing, and none of it fits well, is it worth wondering whether he mistyped.
-    let good = found.0.iter().any(|f| f.0 >= score::WORD);
-    if found.1 + others < 4 && !good && q.could_be_mistyped() {
+    // A folder he's only typed part of so far says as little about that as one he's typed all of.
+    let good = |f: &(f32, u32)| f.0 >= score::WORD || alone(q, names, f.1, now, &NEAR) >= score::WORD;
+    if found.1 + others < 4 && !found.0.iter().any(good) && q.could_be_mistyped() {
         found = look(q, names, now, Care::Typos);
     }
     let (mut best, count) = found;
@@ -264,7 +270,7 @@ fn files(q: &Query, names: &Names, used: &Used, now: u64, others: usize, boost: 
     // What he's opened before may be too far down to have been kept.
     for path in used.files() {
         if let Some(id) = names.find(Path::new(path)).filter(|id| !have.contains(id)) {
-            let s = alone(q, names, id, now);
+            let s = alone(q, names, id, now, &PARTLY);
             if s > 0.0 {
                 have.insert(id);
                 best.push((s - less + boost(&format!("file:{path}")), id));
@@ -292,8 +298,27 @@ impl Ord for Kept {
     }
 }
 
-/// What a word in one of the folders above counts for.
+/// What a word that's the file's own folder counts for. A folder has to fit better than this to count at all.
 const ABOVE: f32 = 40.0;
+/// By how near the folder is: none, further up, the one above the file's own, and its own. A date can add 3 to a file, so
+/// one step has to be worth more than that among a few words. The rest go down, and its own doesn't go up, or a folder
+/// would beat a name that has every word in it.
+const NEAR: [f32; 4] = [0.0, 30.0, 32.0, ABOVE];
+/// The same for a folder he hasn't typed all of, such as Harborview for harbor. Its steps are as big, and its own is one step
+/// under the one above in [`NEAR`], so a file in Harbor\May comes before it.
+const PARTLY: [f32; 4] = [0.0, 14.0, 16.0, 24.0];
+
+/// The same folders, seen from one further down. Each word has two bits, an index into [`NEAR`], and two more in the upper half,
+/// one into [`PARTLY`].
+fn further(up: u32) -> u32 {
+    let (low, high) = (up & 0x5555_5555, up >> 1 & 0x5555_5555);
+    (low & high) << 1 | (low ^ high)
+}
+
+fn near(up: u32, word: usize) -> f32 {
+    NEAR[(up >> (2 * word) & 3) as usize].max(PARTLY[(up >> (16 + 2 * word) & 3) as usize])
+}
+
 /// The most `bonus` can add.
 const BONUS: f32 = 5.0;
 
@@ -319,18 +344,21 @@ fn look(q: &Query, names: &Names, now: u64, care: Care) -> (Vec<(f32, u32)>, usi
         return Keep::together(split(&parts, &part));
     }
     // With several words, some can be in the name and the rest in the folders above it. So first which words each folder
-    // answers, down from the top, since a folder always comes before what's in it.
+    // answers, and how near, down from the top, since a folder always comes before what's in it.
     let words = &q.words[..q.words.len().min(8)];
     let every = ((1u16 << words.len()) - 1) as u8;
-    let mut above = vec![0u8; end as usize];
+    let mut above = vec![0u32; end as usize];
     std::thread::scope(|s| {
         for (t, chunk) in above.chunks_mut(each as usize).enumerate() {
             s.spawn(move || {
                 for (id, bits) in (t as u32 * each..).zip(chunk).filter(|(id, _)| names.is_dir(*id)) {
                     for (i, w) in words.iter().enumerate().filter(|(_, w)| w.could_fit(names.letters(id), care)) {
                         if names.get(id).is_some_and(|n| score::word(n.text, n.wide, w, care) > ABOVE) {
-                            *bits |= 1 << i;
+                            *bits |= 3 << (2 * i);
                         }
+                    }
+                    if *bits != 0 && names.get(id).is_some_and(|n| !score::all_typed(n.text, n.wide, words)) {
+                        *bits <<= 16;
                     }
                 }
             });
@@ -338,7 +366,7 @@ fn look(q: &Query, names: &Names, now: u64, care: Care) -> (Vec<(f32, u32)>, usi
     });
     for id in 0..end {
         if let Some(p) = names.parent(id).filter(|_| names.is_dir(id)) {
-            above[id as usize] |= above[p as usize];
+            above[id as usize] |= further(above[p as usize]);
         }
     }
     // Then the names. One has to hold every word its folders don't, which rules out nearly all of them unread.
@@ -347,20 +375,23 @@ fn look(q: &Query, names: &Names, now: u64, care: Care) -> (Vec<(f32, u32)>, usi
         for id in from..to {
             let up = names.parent(id).map_or(0, |p| above[p as usize]);
             let letters = names.letters(id);
-            if words.iter().enumerate().any(|(i, w)| up & 1 << i == 0 && !w.could_fit(letters, care)) {
+            if words.iter().enumerate().any(|(i, w)| near(up, i) == 0.0 && !w.could_fit(letters, care)) {
                 continue;
             }
             let Some(n) = names.get(id) else { continue };
             let (mut sum, mut own) = (0.0, 0u8);
             for (i, w) in words.iter().enumerate() {
-                let s = if w.could_fit(letters, care) { score::word(n.text, n.wide, w, care) } else { 0.0 };
+                let mut s = if w.could_fit(letters, care) { score::word(n.text, n.wide, w, care) } else { 0.0 };
                 if s > 0.0 {
                     own |= 1 << i;
-                } else if up & 1 << i == 0 {
-                    own = 0;
-                    break;
+                } else {
+                    s = near(up, i);
+                    if s == 0.0 {
+                        own = 0;
+                        break;
+                    }
                 }
-                sum += if s > 0.0 { s } else { ABOVE };
+                sum += s;
             }
             if own != 0 {
                 let whole = if own == every { q.whole_fit(n.text, n.wide) } else { 0.0 };
@@ -457,28 +488,32 @@ fn bonus(names: &Names, id: u32, now: u64) -> Option<f32> {
     Some(more - deep as f32 * 0.4 - (deep - 5).clamp(0, 8) as f32 * 3.0)
 }
 
-fn alone(q: &Query, names: &Names, id: u32, now: u64) -> f32 {
+/// The score one file gets in [`look`], without looking at the rest. `partly` is what a folder he hasn't typed all of counts for.
+fn alone(q: &Query, names: &Names, id: u32, now: u64, partly: &[f32; 4]) -> f32 {
     let Some(n) = names.get(id) else { return 0.0 };
     let mut sum = 0.0;
-    let mut any = false;
-    for w in &q.words {
+    let mut own = 0;
+    let words = &q.words[..q.words.len().min(8)];
+    for w in words {
         let s = score::word(n.text, n.wide, w, Care::Short);
-        any |= s > 0.0;
+        own += (s > 0.0) as usize;
         sum += if s > 0.0 {
             s
         } else {
-            let mut at = n.parent;
-            loop {
-                let Some(p) = at else { return 0.0 };
-                let Some(f) = names.get(p) else { return 0.0 };
+            let (mut at, mut far, mut best) = (n.parent, NEAR.len() - 1, 0.0f32);
+            while let Some(f) = at.and_then(|p| names.get(p)) {
                 if score::word(f.text, f.wide, w, Care::Short) > ABOVE {
-                    break ABOVE;
+                    best = best.max(if score::all_typed(f.text, f.wide, words) { NEAR[far] } else { partly[far] });
                 }
-                at = f.parent;
+                (at, far) = (f.parent, (far - 1).max(1));
             }
+            if best == 0.0 { return 0.0; }
+            best
         };
     }
-    if any { bonus(names, id, now).map_or(0.0, |b| q.for_file(sum / q.words.len() as f32) + b) } else { 0.0 }
+    if own == 0 { return 0.0; }
+    let whole = if own == words.len() { q.whole_fit(n.text, n.wide) } else { 0.0 };
+    bonus(names, id, now).map_or(0.0, |b| q.for_file((sum / words.len() as f32).max(whole)) + b)
 }
 
 pub(crate) fn key(path: &Path) -> String {
@@ -554,29 +589,37 @@ fn plain(kind: Kind, name: &str, near: &str, verb: &str, icon: Icon, does: Does,
     Found { kind, name: name.into(), near: near.into(), verb: verb.into(), icon, does, key, place: String::new(), when: 0, memory: false }
 }
 
+fn windows_settings(a: &App) -> bool {
+    const ID: &str = "windows.immersivecontrolpanel";
+    a.id.get(..ID.len()).is_some_and(|start| start.eq_ignore_ascii_case(ID))
+}
+
 pub(crate) fn app(a: &App, items: &Items) -> Found {
     let (verb, does) = match items.open.get(&a.id) {
         Some(&w) => ("Switch to", Does::Switch(w, a.id.clone())),
         None => ("Open", Does::Deed(Deed::App(a.id.clone()))),
     };
     let lower = a.id.to_ascii_lowercase();
+    let settings = windows_settings(a);
     let exe = Path::new(&a.exe).file_name().unwrap_or_default();
     let icon = if lower == "microsoft.windows.explorer" || exe.eq_ignore_ascii_case("explorer.exe") {
         Icon::Basic(Basic::Explorer)
-    } else if lower.starts_with("windows.immersivecontrolpanel") {
+    } else if settings {
         Icon::Basic(Basic::Settings)
     } else if lower.starts_with("microsoft.windowsterminal") || exe.eq_ignore_ascii_case("windowsterminal.exe") {
         Icon::Basic(Basic::Terminal)
     } else {
         Icon::App(a.id.clone())
     };
-    plain(Kind::App, &a.name, "App", verb, icon, does, format!("app:{}", a.id))
+    let near = if settings { "Windows" } else { "App" };
+    plain(Kind::App, &a.name, near, verb, icon, does, format!("app:{}", a.id))
 }
 
 fn page(i: usize) -> Found {
     let p = &PAGES[i];
     let link = Deed::Link(format!("ms-settings:{}", p.link));
-    plain(Kind::Page, p.name, "Windows settings", "Open", Icon::Shape(icons::shape(p.icon), None), Does::Deed(link), format!("page:{}", p.link))
+    let near = if p.link.is_empty() { "Windows" } else { "Windows settings" };
+    plain(Kind::Page, p.name, near, "Open", Icon::Shape(icons::shape(p.icon), None), Does::Deed(link), format!("page:{}", p.link))
 }
 
 fn thing(t: &Thing) -> Found {
@@ -591,7 +634,7 @@ fn project(p: &Project, items: &Items) -> Found {
         _ => ("Open in T3", Deed::Link(p.link.clone())),
     };
     let icon = items.t3.clone().map_or(Icon::Shape(icons::shape("code"), None), Icon::App);
-    plain(Kind::T3, &p.name, "T3 project", verb, icon, Does::Deed(does), format!("t3:{}", p.name))
+    plain(Kind::T3, &p.name, "T3 project", verb, icon, Does::Deed(does), format!("t3:{}", p.id))
 }
 
 fn forget() -> Found {
@@ -677,8 +720,337 @@ fn by_key(key: &str, names: &Names, items: &Items, home: &Path) -> Option<Found>
         "app" => items.apps.iter().find(|a| a.id == rest).map(|a| app(a, items)),
         "page" => PAGES.iter().position(|p| p.link == rest).map(page),
         "own" => items.things.iter().find(|t| t.id == rest).map(thing),
-        "t3" => items.projects.iter().find(|p| p.name == rest).map(|p| project(p, items)),
+        "t3" => items.projects.iter().find(|p| p.id == rest).map(|p| project(p, items)),
         "file" => names.find(&PathBuf::from(rest)).filter(|&id| names.is_here(names.root_of(id))).map(|id| file(names, id, home)),
         _ => None,
+    }
+}
+
+#[test]
+fn a_project_pick_survives_undo_and_another_upgrade_once() {
+    let folder = std::env::temp_dir().join(format!("search-undo-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let saved = folder.join(crate::used::FILE);
+    let projects = [Project { id: "one".into(), name: "Garden".into(), link: "first".into() }];
+    let at = 1_800_000_000;
+    let mut used = Used::load(saved.clone());
+    used.picked("garden", "t3:Garden", at).unwrap();
+    used.project_ids(&projects).unwrap();
+    used.picked("plans", "t3:one", at).unwrap();
+    let weight = used.boost("t3:one", at);
+    // 487e9a4 reads the first two score fields and looks up the title.
+    let mut old = Used::read_titles(saved.clone());
+    let legacy = |key: &str| projects.iter().find(|p| p.name == key.strip_prefix("t3:").unwrap());
+    assert_eq!(old.recent(), [("t3:Garden", at)]);
+    assert_eq!(old.boost("t3:Garden", at), weight);
+    for word in ["garden", "plans"] {
+        assert_eq!(legacy(old.preferred(word).unwrap()).unwrap().id, "one");
+    }
+    // An older writer drops the extra field on its next save.
+    old.opened("app:Notebook", at).unwrap();
+    let mut back = Used::load(saved);
+    back.project_ids(&projects).unwrap();
+    back.project_ids(&projects).unwrap();
+    assert_eq!(back.boost("t3:one", at), weight);
+    assert_eq!(back.boost("t3:Garden", at), 0.0);
+    assert_eq!(back.preferred("plans"), Some("t3:one"));
+    assert_eq!(back.preferred("garden"), Some("t3:one"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn same_title_projects_keep_their_history_when_they_swap_places() {
+    use std::fs;
+    let folder = std::env::temp_dir().join(format!("search-project-swap-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let saved = folder.join(crate::used::FILE);
+    let names = Names::new(&[]);
+    let mut items = Items::default();
+    items.projects = vec![
+        Project { id: "one".into(), name: "Garden".into(), link: "first".into() },
+        Project { id: "two".into(), name: "Garden".into(), link: "second".into() },
+    ];
+    let keys = |i: &Items| i.projects.iter().map(|p| project(p, i).key).collect::<Vec<_>>();
+    assert_eq!(keys(&items), ["t3:one", "t3:two"]);
+    let selected = crate::window::Target::from(&project(&items.projects[0], &items));
+    let mut used = Used::load(saved.clone());
+    let at = 1_800_000_000;
+    used.picked("garden", "t3:Garden", at).unwrap();
+    let weight = used.boost("t3:Garden", at);
+    used.project_ids(&items.projects).unwrap();
+    items.projects.swap(0, 1);
+    items.projects[1].link = "newer".into();
+    let current = |i: &Items| i.projects.iter().map(|p| project(p, i)).collect::<Vec<_>>();
+    assert_eq!(selected.position(&current(&items)), Some(1));
+    items.projects[1].name = "Garden plans".into();
+    assert_eq!(keys(&items), ["t3:two", "t3:one"]);
+    let mut back = Used::load(saved);
+    back.project_ids(&items.projects).unwrap();
+    assert_eq!(back.boost("t3:one", at), weight);
+    assert_eq!(back.preferred("garden"), Some("t3:one"));
+    assert_eq!(back.recent(), [("t3:one", at)]);
+    let rows = recent(&names, &items, &back, &folder).rows;
+    assert_eq!(rows[0].name, "Garden plans");
+    assert_eq!(rows[0].does, Does::Deed(Deed::Link("newer".into())));
+    items.t3 = Some("fixture".into());
+    for p in &mut items.projects { p.link.clear(); }
+    let rows = current(&items);
+    assert_eq!(rows[0].does, rows[1].does);
+    let picked = crate::window::Target::from(&rows[1]);
+    assert_eq!(picked.position(&rows), Some(1));
+    assert_eq!(picked.position(&rows[..1]), None);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::names::Entry;
+
+    const NOW: u64 = 1_800_000_000;
+    const DAY: u64 = 86_400;
+
+    struct Made {
+        names: Names,
+        folders: HashMap<String, u32>,
+    }
+
+    impl Made {
+        fn new() -> Made {
+            Made { names: Names::new(&[PathBuf::from(r"C:\Made")]), folders: HashMap::from([(String::new(), 0)]) }
+        }
+
+        /// This file, last changed that many days ago, and the folders above it.
+        fn file(&mut self, path: &str, days: u64) -> &mut Made {
+            let (folder, name) = path.rsplit_once('\\').unwrap_or(("", path));
+            let at = self.folder(folder);
+            self.names.put(at, &Entry { name: name.into(), dir: false, when: (NOW - days * DAY) as u32 });
+            self
+        }
+
+        fn folder(&mut self, path: &str) -> u32 {
+            if let Some(id) = self.folders.get(path) { return *id; }
+            let (up, name) = path.rsplit_once('\\').unwrap_or(("", path));
+            let up = self.folder(up);
+            let id = self.names.put(up, &Entry { name: name.into(), dir: true, when: (NOW - 200 * DAY) as u32 }).0;
+            self.folders.insert(path.into(), id);
+            id
+        }
+
+        fn find(&self, typed: &str) -> Vec<String> {
+            let none = Used::load(PathBuf::new());
+            let rows = super::find(typed, &self.names, &Items::default(), &none, Path::new(r"C:\Made"), NOW).rows;
+            rows.iter().filter_map(|r| Some(r.path()?.strip_prefix(r"C:\Made").ok()?.display().to_string())).collect()
+        }
+    }
+
+    /// The same names at every depth. The one in the folder he names is the oldest, and the rest are from today.
+    fn copies() -> Made {
+        let mut made = Made::new();
+        for name in ["AGENTS.md", "packing list.txt", "budget.xlsx"] {
+            made.file(&format!(r"Projects\{name}"), 400).file(&format!(r"Life\{name}"), 0).file(name, 0);
+            for (i, project) in ["trestle", "harbor-map", "quarry", "lantern"].iter().enumerate() {
+                made.file(&format!(r"Projects\{project}\{name}"), 40);
+                let mut at = format!(r"Projects\{project}");
+                for deeper in ["app", "docs", "old", "copy"] {
+                    at = format!(r"{at}\{deeper}");
+                    made.file(&format!(r"{at}\{name}"), i as u64 % 2);
+                }
+            }
+        }
+        made
+    }
+
+    #[test]
+    fn a_file_right_in_the_folder_he_names_comes_before_ones_far_beneath_it() {
+        let made = copies();
+        for (typed, wanted) in [
+            ("AGENTS.md Projects", r"Projects\AGENTS.md"),
+            ("projects agents.md", r"Projects\AGENTS.md"),
+            ("projects/agents.md", r"Projects\AGENTS.md"),
+            ("agents proj", r"Projects\AGENTS.md"),
+            ("budget projects", r"Projects\budget.xlsx"),
+            ("packing list projects", r"Projects\packing list.txt"),
+            ("AGENTS.md trestle", r"Projects\trestle\AGENTS.md"),
+            ("AGENTS.md trestle projects", r"Projects\trestle\AGENTS.md"),
+            ("budget harbor-map", r"Projects\harbor-map\budget.xlsx"),
+            ("AGENTS.md trestle app", r"Projects\trestle\app\AGENTS.md"),
+        ] {
+            let found = made.find(typed);
+            assert_eq!(found.first().map(String::as_str), Some(wanted), "{typed}: {:?}", &found[..found.len().min(4)]);
+        }
+    }
+
+    /// Harborview only starts with harbor. The folder that's called that comes first, also one further up, and whichever is newer.
+    #[test]
+    fn a_folder_he_typed_all_of_comes_before_one_that_only_starts_with_it() {
+        for (view, harbor) in [(400, 0), (0, 400), (0, 0)] {
+            let mut made = Made::new();
+            made.file(r"Other\Harborview\budget.xlsx", view).file(r"Harbor\May\budget.xlsx", harbor);
+            for typed in ["budget.xlsx harbor", "harbor budget", "Harbor/budget.xlsx"] {
+                assert_eq!(made.find(typed), [r"Harbor\May\budget.xlsx", r"Other\Harborview\budget.xlsx"], "{typed}, {view} and {harbor} days old");
+            }
+            // He's still typing, and neither is all of it yet. So it's the nearer one.
+            assert_eq!(made.find("budget.xlsx harb")[0], r"Other\Harborview\budget.xlsx");
+        }
+        // All of a name with two words in it is all of it too, however he writes it.
+        let mut made = Made::new();
+        made.file(r"Life\Harbor Plans\budget.xlsx", 400).file(r"Harbor\Plans for May\budget.xlsx", 0).file(r"Café-Harbor\May\budget.xlsx", 400);
+        for typed in ["budget harbor plans", "plans harbor budget.xlsx"] {
+            assert_eq!(made.find(typed)[0], r"Life\Harbor Plans\budget.xlsx", "{typed}");
+        }
+        made.file(r"Café-Harbors\budget.xlsx", 0);
+        assert_eq!(made.find("budget cafe harbor")[0], r"Café-Harbor\May\budget.xlsx");
+        // Its marks are his to type, to leave out, or to put a space for. The other file is older, in folders with the same words.
+        for (folder, typed, apart) in [
+            ("Studio 3.1", ["studio 3.1", "studio 3 1", "3.1 studio"], r"Studio\3.1"),
+            ("Harbor-Plans 2026", ["harbor-plans 2026", "harbor plans 2026", "2026 harbor-plans"], r"Harbor-Plans\2026"),
+            ("Studio_3.1 (old)", ["studio 3.1 old", "studio_3.1 old", "old 3.1 studio"], r"Studio\old\3.1"),
+            ("#harbor 3.1", ["#harbor 3.1", "harbor 3.1", "harbor 3 1"], r"harbor\3.1"),
+        ] {
+            let mut made = Made::new();
+            made.file(&format!(r"{folder}\plan.txt"), 0).file(&format!(r"{apart}\plan.txt"), 400);
+            for typed in typed {
+                assert_eq!(made.find(&format!("plan.txt {typed}"))[0], format!(r"{folder}\plan.txt"), "{typed}");
+            }
+        }
+        // A folder above that he typed all of counts, also when a nearer one only starts with it.
+        let mut made = Made::new();
+        made.file(r"Harbor\Harborview\budget.xlsx", 400).file(r"Other\Harborview\budget.xlsx", 0);
+        assert_eq!(made.find("budget harbor")[0], r"Harbor\Harborview\budget.xlsx");
+    }
+
+    /// Few files, and one fits: then he hasn't mistyped, also while he's still typing the folder.
+    #[test]
+    fn half_a_folder_isnt_taken_for_a_slip() {
+        let mut made = Made::new();
+        made.file(r"Life\Harborview\budget.txt", 0).file(r"Life\budget harp.txt", 0);
+        assert_eq!(made.find("budget harb"), [r"Life\Harborview\budget.txt"]);
+    }
+
+    /// A word in the file's own name still beats one in its folder, however new the other file is.
+    #[test]
+    fn a_word_in_the_name_beats_one_in_the_folder() {
+        let mut made = Made::new();
+        made.file(r"Life\plan garden.txt", 400).file(r"Life\garden\plan harbor.txt", 0);
+        assert_eq!(made.find("plan garden"), [r"Life\plan garden.txt", r"Life\garden\plan harbor.txt"]);
+        made.file(r"Life\harbor-sketch.txt", 400).file(r"Life\panel-sketch\harbor.txt", 0);
+        assert_eq!(made.find("harbor sketch"), [r"Life\harbor-sketch.txt", r"Life\panel-sketch\harbor.txt"]);
+    }
+
+    /// What he's opened before is scored by itself, and it has to get the very same.
+    #[test]
+    fn one_file_by_itself_gets_what_it_gets_among_all_of_them() {
+        let made = copies();
+        for typed in ["AGENTS.md Projects", "agents trestle projects", "budget app harbor", "list copy docs projects", "packing proj trestle old", "packing list", "list packing", "agents", "agents md trestle app docs old copy projects made budget", "budget harbor", "list harbor map", "agents trest project app"] {
+            let q = Query::new(typed).unwrap();
+            let all = look(&q, &made.names, NOW, Care::Short).0;
+            assert!(!all.is_empty(), "{typed}");
+            for (s, id) in all {
+                let by_itself = alone(&q, &made.names, id, NOW, &PARTLY);
+                assert!((s - by_itself).abs() < 0.001, "{typed}: {s} and {by_itself} for {}", made.names.path(id).display());
+            }
+        }
+    }
+
+    /// Made-up names only: the words, the folders, and the dates all come from a fixed run of numbers.
+    fn many(count: usize) -> (Made, Vec<String>) {
+        const WORDS: [&str; 48] = [
+            "app", "source", "design", "notes", "report", "budget", "garden", "harbor", "lantern", "trestle", "quarry", "paper", "tides", "assets",
+            "images", "sounds", "tests", "tools", "drafts", "old", "copy", "backup", "release", "build", "config", "data", "index", "main", "window",
+            "theme", "travel", "recipes", "letters", "invoices", "photos", "summer", "winter", "meeting", "minutes", "plan", "sketch", "logo",
+            "poster", "music", "script", "module", "panel", "archive",
+        ];
+        const USUAL: [&str; 8] = ["README.md", "AGENTS.md", "index.js", "package.json", "main.rs", "notes.txt", "config.toml", "LICENSE"];
+        const ENDS: [&str; 8] = ["md", "txt", "rs", "png", "pdf", "json", "xlsx", "js"];
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut roll = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut made = Made::new();
+        let mut folders: Vec<String> = ["Projects", "Letters", "Documents", "Downloads", "Workshop"].map(String::from).into();
+        let mut files = Vec::new();
+        while made.names.len() < count {
+            // Mostly under what's there already, so some of it goes a long way down.
+            let up = if roll(3) == 0 { roll(folders.len().min(200)) } else { roll(folders.len()) };
+            let mut name = WORDS[roll(48)].to_owned();
+            if roll(3) == 0 { name = format!("{name}-{}", WORDS[roll(48)]); }
+            let folder = format!(r"{}\{name}", folders[up]);
+            if made.folders.contains_key(&folder) || folder.matches('\\').count() > 11 { continue; }
+            made.folder(&folder);
+            for _ in 0..3 + roll(14) {
+                let name = match roll(5) {
+                    0 => USUAL[roll(8)].into(),
+                    1 => format!("{} {}.{}", WORDS[roll(48)], roll(400), ENDS[roll(8)]),
+                    2 => format!("{}-{}.{}", WORDS[roll(48)], WORDS[roll(48)], ENDS[roll(8)]),
+                    _ => format!("{}.{}", WORDS[roll(48)], ENDS[roll(8)]),
+                };
+                let days = if roll(5) == 0 { roll(4) } else { roll(900) };
+                made.file(&format!(r"{folder}\{name}"), days as u64);
+                files.push(format!(r"{folder}\{name}"));
+            }
+            folders.push(folder);
+        }
+        // Some of the usual names right in the top folders too, as old as anything.
+        for (i, top) in folders[..60].iter().enumerate() {
+            made.file(&format!(r"{top}\{}", USUAL[i % 8]), 300);
+            files.push(format!(r"{top}\{}", USUAL[i % 8]));
+        }
+        (made, files)
+    }
+
+    /// SEARCH_ORDER_TO=FILE cargo test ... -- --ignored what_a_folder. Compare the file with one from other code.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn what_a_folder_word_moves_and_costs() {
+        use std::fmt::Write;
+        let (made, files) = many(600_000);
+        // As it's really kept: saved, and read back.
+        let saved = std::env::temp_dir().join(format!("desk-search-order-{}.bin", std::process::id()));
+        made.names.save(&saved).unwrap();
+        let made = Made { names: Names::load(&saved, &[PathBuf::from(r"C:\Made")]).unwrap(), folders: HashMap::new() };
+        let mut out = String::new();
+        let mut asks: Vec<(&str, String, &str)> = Vec::new();
+        for f in files[files.len() - 60..].iter().chain(files.iter().step_by(files.len() / 90)) {
+            let parts: Vec<&str> = f.rsplit('\\').collect();
+            asks.push(("name", parts[0].into(), f));
+            asks.push(("name and its folder", format!("{} {}", parts[0], parts[1]), f));
+            asks.push(("stem and its folder", format!("{} {}", parts[0].split('.').next().unwrap(), parts[1]), f));
+            if parts.len() > 2 {
+                asks.push(("name and the folder above", format!("{} {}", parts[0], parts[2]), f));
+                asks.push(("name and two folders", format!("{} {} {}", parts[0], parts[1], parts[2]), f));
+            }
+        }
+        // Two or three words that are all in one name, the way most searches go.
+        for f in files.iter().filter(|f| f.rsplit('\\').next().unwrap().contains(['-', ' '])).step_by(files.len() / 400) {
+            let name = f.rsplit('\\').next().unwrap();
+            asks.push(("words in one name", name.split(['-', ' ', '.']).take(2).collect::<Vec<_>>().join(" "), f));
+            asks.push(("and its ending", name.replace(['-', '.'], " "), f));
+        }
+        let mut times: HashMap<&str, Vec<f64>> = HashMap::new();
+        for (kind, typed, wanted) in &asks {
+            let from = std::time::Instant::now();
+            let mut found = made.find(typed);
+            let mut least = from.elapsed().as_secs_f64() * 1000.0;
+            for _ in 0..2 {
+                let from = std::time::Instant::now();
+                found = made.find(typed);
+                least = least.min(from.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.entry(kind).or_default().push(least);
+            let at = found.iter().position(|f| f == wanted).map_or(0, |i| i + 1);
+            writeln!(out, "{kind}\t{typed}\t{wanted}\t{at}\t{}", found[..found.len().min(9)].join("|")).unwrap();
+        }
+        let names = made.names.len();
+        drop(made);
+        std::fs::remove_file(saved).unwrap();
+        if let Some(to) = std::env::var_os("SEARCH_ORDER_TO") { std::fs::write(to, out).unwrap(); }
+        for (kind, mut t) in times {
+            t.sort_by(f64::total_cmp);
+            println!("{names} names, {kind}: middle {:.1} ms, slowest {:.1} ms, of {}", t[t.len() / 2], t[t.len() - 1], t.len());
+        }
     }
 }

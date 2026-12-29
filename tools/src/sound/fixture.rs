@@ -21,6 +21,13 @@ pub(super) fn start(with_apps: bool, changed: impl FnMut(Now) + Send + 'static) 
 }
 
 fn run(inbox: Receiver<Msg>, with_apps: bool, mut changed: impl FnMut(Now)) {
+    if std::env::var_os("DESK_TEST_SLOW_SOUND").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    if std::env::var_os("DESK_TEST_SLOW_SOUND").as_deref() == Some(std::ffi::OsStr::new("fail")) {
+        changed(Now { wrong: Some("Windows' sound service isn't answering.".into()), ..Default::default() });
+        return;
+    }
     let mut now = initial(with_apps);
     changed(now.clone());
     for msg in inbox {

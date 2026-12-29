@@ -6,11 +6,14 @@
 
 mod app_icon;
 mod background_priority;
+mod brightness;
 mod changes;
+mod edge_bar;
 mod editor;
 mod files;
 mod frame;
 mod helpers;
+mod last_word;
 mod launchers;
 mod mouse_tab;
 mod panel;
@@ -24,8 +27,10 @@ mod pc_paint;
 mod priority_process;
 mod priority_rules;
 mod radios;
+mod remember;
 mod rows;
 mod scene;
+mod screens;
 mod single;
 mod startup;
 mod taskbar;
@@ -51,10 +56,11 @@ use std::time::Duration;
 use desk_control::PRIVATE_BUILD;
 use desk_control::aura::Order;
 use desk_control::engine::{Engine, Outcome};
-use desk_control::error::{Error, Result};
+use desk_control::error::Result;
 use desk_control::live::{Done, Event, Live};
 use desk_control::look::{Light, LightId, LookFile};
 use desk_control::onboard::Choices;
+use desk_control::session::only_looking;
 use desk_control::settings::{self, Settings};
 use desk_control::takeover::{self, Takeover};
 use desk_control::win_v::WinV;
@@ -103,6 +109,32 @@ fn clock_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
 }
 
+/// Where the time before the first picture goes. Only in a stand-in run, and written once the window is there to see.
+#[cfg(not(feature = "released"))]
+mod steps {
+    use std::cell::RefCell;
+    thread_local!(static SEEN: RefCell<Vec<(String, u128)>> = const { RefCell::new(Vec::new()) });
+    fn now() -> u128 {
+        std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros()
+    }
+    pub fn at(what: &str) {
+        SEEN.with_borrow_mut(|s| if s.len() < 60 { s.push((what.into(), now())) });
+    }
+    pub fn event(e: &slint::winit_030::winit::event::WindowEvent) {
+        if SEEN.with_borrow(|s| s.len() < 60) {
+            at(&format!("{e:?}").split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_lowercase());
+        }
+    }
+    pub fn said() -> String {
+        SEEN.with_borrow(|s| s.iter().map(|(what, at)| format!("{what}={at}")).collect::<Vec<_>>().join(" "))
+    }
+}
+#[cfg(feature = "released")]
+mod steps {
+    pub fn at(_: &str) {}
+    pub fn event(_: &slint::winit_030::winit::event::WindowEvent) {}
+}
+
 fn main() {
     let main_ms = clock_ms();
     desk_control::place::guard_dlls();
@@ -115,17 +147,17 @@ fn main() {
                 None => wrong_use(&format!("--open {word}")),
             },
         },
-        Some("--window") => window(None, match std::env::args().nth(2).as_deref() {
-            Some("pc") => 1,
-            Some("jobs") if PRIVATE_BUILD => tray::JOBS_TAB,
-            Some("jobs") => wrong_use("--window jobs"),
+        // The tray also says when he asked, and then "last" is no page in particular.
+        Some("--window") => window(None, std::env::args().nth(2).filter(|page| page != "last").map(|page| match page.as_str() {
+            "pc" => 1,
+            "jobs" if PRIVATE_BUILD => tray::JOBS_TAB,
+            "jobs" => wrong_use("--window jobs"),
             // From the tray, any other page by its number.
-            Some(page) => page.parse().unwrap_or(0),
-            None => 0,
-        }, main_ms),
+            page => page.parse().unwrap_or(0),
+        }), std::env::args().nth(3).and_then(|at| at.parse().ok()), main_ms),
         Some("--panel") => {
             let mut at = std::env::args().skip(2).map(|n| n.parse().unwrap_or(0));
-            window(Some((at.next().unwrap_or(0), at.next().unwrap_or(0))), 0, main_ms)
+            window(Some((at.next().unwrap_or(0), at.next().unwrap_or(0))), Some(0), None, main_ms)
         }
         // From the page's own button, as administrator.
         Some(this_pc::END) => {
@@ -160,7 +192,7 @@ fn main() {
             let [what, to] = [2, 3].map(|n| std::env::args().nth(n).unwrap_or_default());
             assert!(desk_control::fake::folder().is_some(), "only on stand-in lights");
             try_it::begin(&what, std::path::Path::new(&to));
-            window(matches!(what.as_str(), "panel" | "quick-tray").then_some((1200, 900)), 0, main_ms)
+            window(matches!(what.as_str(), "panel" | "quick-tray").then_some((1200, 900)), Some(0), None, main_ms)
         }
         // For install.ps1: put these settings in with his, and with "clips" after the file, turn clipboard history on.
         Some("--set") => {
@@ -235,7 +267,7 @@ fn main() {
 
 /// Every way this program is started, by a person, by Windows, by `install.ps1`, or by itself.
 #[cfg(not(feature = "jobs"))]
-const USAGE: &str = "Rocker.exe                     open the window, on Running now
+const USAGE: &str = "Rocker.exe                     open the window, on the page it was on last
 Rocker.exe --open <tool>       open one tool: pc, disk, apps, search, clipboard, volume, or mic
 Rocker.exe --tray              start by the clock, with no window
 Rocker.exe --sign-in           start by the clock if enabled
@@ -283,8 +315,17 @@ fn known_scans() -> Option<desk_tools::disk::Kept> {
 /// Whether one tool still works on this PC: 0 when it does, 1 when something it needs is missing, and 2 for a tool there
 /// isn't. It says what it found, for whoever started it with somewhere to read that. No window, no lights, and nothing saved.
 fn check(tool: &str) -> i32 {
-    // The search reads every name there is, which can take a while on a busy PC.
-    let most = if tool == "search" { 120 } else { 20 };
+    if tool == "search" {
+        return desk_search::check::timed(|progress| {
+            #[cfg(not(feature = "released"))]
+            if let Some(folder) = desk_control::fake::folder() {
+                return helpers::search_fixture::check(folder);
+            }
+            let config = desk_search::Config::standard(Engine::new(None).home());
+            progress.run(&config, |line| println!("{line}")).code() as i32
+        });
+    }
+    let most = 20;
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(most));
         println!("FAILED  it took more than {most} seconds");
@@ -326,15 +367,6 @@ fn check(tool: &str) -> i32 {
         "clipboard" => desk_clipboard::check::all(),
         // It reads who has one open, and never opens one.
         "mic" => desk_mic::check(),
-        // It has an answer of its own, 75, for a PC that was too busy to time it on.
-        "search" => {
-            #[cfg(not(feature = "released"))]
-            if let Some(folder) = desk_control::fake::folder() {
-                return helpers::search_fixture::check(folder);
-            }
-            let config = desk_search::Config::standard(Engine::new(None).home());
-            return desk_search::check::run(&config, |line| println!("{line}")).code() as i32;
-        }
         _ => {
             println!("--check needs one of these after it: pc, search, clipboard, mic, volume, disk, or apps");
             return 2;
@@ -415,29 +447,73 @@ fn public_navigation_defaults_to_this_pc_and_rejects_private_tabs() {
     }
 }
 
+/// Each page's name in window.txt.
+const PAGES: [(&str, i32); 9] = [
+    ("lights and mouse", 0),
+    ("running now", 1),
+    ("storage", 2),
+    ("installed apps", 3),
+    ("theme", 4),
+    ("jobs", tray::JOBS_TAB),
+    ("quick controls", QUICK),
+    ("search", FIND),
+    ("clipboard history", HISTORY),
+];
+
+/// The page he's on. Settings opens over a page, so then it's the one under it.
+fn page_name(ui: &DeskWindow) -> &'static str {
+    let top = ui.global::<Desk>().get_top();
+    let tab = if top == 1 && ui.global::<Pc>().get_page() == "jobs" { tray::JOBS_TAB } else { top };
+    PAGES.iter().find(|page| page.1 == tab).map_or("", |page| page.0)
+}
+
+/// The page he was on last, or the usual first one when it isn't in his list now.
+fn last_page(name: Option<&str>, jobs: bool, apps: bool) -> i32 {
+    let last = PAGES.iter().find(|page| Some(page.0) == name).map(|page| page.1);
+    tab_for_build(last.filter(|&tab| (tab != tray::JOBS_TAB || jobs) && (tab != 3 || apps)).unwrap_or(0))
+}
+
 /// The window, or the small panel over the tray icon at `panel`. They're one program with one set of lights
 /// behind it, so a switch or a slider does exactly the same thing in both.
-fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
+/// `asked` is the page something named. Without one it's the page he was on last. `at` is when he asked, if that was before this
+/// program began.
+fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_ms: u128) {
     let created = clock_ms().saturating_sub(desk_control::pc::check::age_ms() as u128);
     // A practice run must be able to distinguish a process that never got
     // through the loader from one that reached main but never drew a window.
     if panel.is_none() && let Some(home) = desk_control::fake::folder() {
         desk_control::log::Log::new(&home).line(&format!("window created={created} main={main_ms}"));
     }
-    let first_tab = tab_for_build(first_tab);
-    let on_pc = starts_on_pc(first_tab);
+    let asked = asked.map(tab_for_build);
     let waiting = std::time::Instant::now();
-    // Tab 0 is what comes without a page, so it leaves the open window on its own.
-    let Some(_only) = single::claim(if panel.is_some() { "panel" } else { "window" }, Some(first_tab).filter(|&tab| tab != 0)) else {
+    let at = at.unwrap_or_else(single::began_at);
+    let Some(_only) = single::claim(if panel.is_some() { "panel" } else { "window" }, asked, at) else {
         if panel.is_some() && tray::running().is_some() && !tray::panel_shows() {
             Engine::new(None).log().line("FAILED to open the panel: the last one never ended");
         }
         return;
     };
+    if let Some(page) = asked {
+        single::opens_on_page(page, at);
+    }
     let lock_ms = waiting.elapsed().as_millis();
+    steps::at("claimed");
     let engine = Engine::new(None);
     let settings = engine.settings();
     rocker_theme::set(&settings.as_ref().map(|s| s.theme.clone()).unwrap_or_default());
+    steps::at("settings");
+    // Settings and its search switch open over a page, and that's the one he was on too.
+    let over = asked.filter(|tab| matches!(*tab, tray::SEARCH_TAB | tray::SETTINGS_TAB));
+    let first_tab = asked.filter(|_| over.is_none()).unwrap_or_else(|| {
+        // Only his own build has the setting.
+        #[cfg(feature = "jobs")]
+        let jobs = settings.as_ref().is_ok_and(|s| !s.jobs_command.is_empty());
+        #[cfg(not(feature = "jobs"))]
+        let jobs = false;
+        let apps = settings.as_ref().is_ok_and(|s| s.show_apps());
+        last_page(remember::Kept::read(engine.home()).page.as_deref(), jobs, apps)
+    });
+    let on_pc = starts_on_pc(first_tab);
     let page = panel.is_none().then(|| {
         let known = settings.as_ref().ok();
         #[cfg(feature = "jobs")]
@@ -447,6 +523,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         let watch = known.filter(|_| PRIVATE_BUILD).and_then(|s| s.watch_file.clone());
         ThisPc::start(engine.home().to_path_buf(), watch, jobs, on_pc)
     });
+    steps::at("reader");
     let ui = match panel::dress(panel.is_some()).and_then(|_| DeskWindow::new()) {
         Ok(ui) => ui,
         Err(e) => {
@@ -454,7 +531,23 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
             std::process::exit(1);
         }
     };
+    steps::at("component");
+    // A practice build can show the pages of the wide layout that aren't switched on yet, so one build draws them all.
+    #[cfg(not(feature = "released"))]
+    if desk_control::fake::folder().is_some() && let Ok(pages) = std::env::var("DESK_WIDE_PAGES") {
+        let (built, asked) = (ui.global::<crate::Built>(), |page: &str| pages.split(',').any(|one| one == page));
+        built.set_lights(built.get_lights() || asked("lights"));
+        built.set_running(built.get_running() || asked("running"));
+        built.set_jobs(built.get_jobs() || asked("jobs"));
+        built.set_storage(built.get_storage() || asked("storage"));
+        built.set_search(built.get_search() || asked("search"));
+        built.set_clipboard(built.get_clipboard() || asked("clipboard"));
+        built.set_settings(built.get_settings() || asked("settings"));
+        built.set_apps(built.get_apps() || asked("apps"));
+        built.set_theme(built.get_theme() || asked("theme"));
+    }
     panel::follow_theme(&ui, panel.is_some());
+    steps::at("theme");
     let known = settings.clone().unwrap_or_default();
     #[cfg(feature = "jobs")]
     ui.global::<Pc>().set_has_jobs(!known.jobs_command.is_empty());
@@ -467,11 +560,14 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         Arc::new(move |line| file.line(line))
     };
     let (jobs, inbox) = changes::channel();
+    let closed = desk_control::session::closer();
     let live = {
-        let (ui, jobs) = (ui.as_weak(), jobs.clone());
+        let (ui, jobs, log) = (ui.as_weak(), jobs.clone(), log.clone());
         Live::for_window(LightId::ALL.map(|id| (known.last.get(id).cloned(), known.setup(id))), move |event| {
-            if let Event::Settled { id, light, result } = &event {
-                let _ = jobs.send(Job::Settled(*id, light.clone(), result.clone()));
+            match &event {
+                Event::Settled { id, light, result } => drop(jobs.send(Job::Settled(*id, light.clone(), result.clone()))),
+                Event::Unread { why } => log(&format!("the memory lights weren't read: {why}")),
+                _ => {}
             }
             tell(&ui, move |ui, editor| editor.heard(ui, event));
         })
@@ -497,7 +593,10 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         #[cfg(not(feature = "try"))]
         taskbar(&ui, tray::set_dock, tray::dock_row);
     }
+    steps::at("editor");
     let radios = radios::connect(&ui);
+    screens::connect(&ui);
+    steps::at("radios");
     if panel.is_none() {
         background_priority::connect(&ui, &home);
     }
@@ -514,6 +613,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
             desk_control::pc::act::open(folder, "", None, false).map_err(|e| capital(&e.to_string()))
         }))
     });
+    steps::at("tools");
     // Until it's marked, the tray and a second start take the window for one that's still opening.
     let marked = Rc::new(Cell::new(false));
     let mark = {
@@ -529,12 +629,16 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
                 let visible = clock_ms();
                 tray::ask("shown");
                 timing(&format!("window created={created} main={main_ms} lock_ms={lock_ms} visible={visible}"));
+                #[cfg(not(feature = "released"))]
+                if desk_control::fake::on() { timing(&format!("window steps {}", steps::said())); }
             }
         }
     };
     if let Some(page) = &page {
         if !cfg!(feature = "try") {
-            panel::first_size(&ui);
+            steps::at("connected");
+            panel::remember(&ui, &home, log.clone());
+            steps::at("sized");
         }
         set_page(&desk, on_pc as i32);
         let (window, pc, tools, theme) = (ui.as_weak(), page.clone(), pages.clone(), editor.clone());
@@ -550,6 +654,10 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
                 }
                 Err(e) => message(&ui, &format!("Couldn't open the {}. {e}", if library { "library" } else { "map" }), true),
             }
+        });
+        desk.on_window_do(|what| {
+            if what == "quit" && tray::running().is_some() { return tray::ask("quit"); }
+            if let Some(w) = single::ours() { frame::window_do(w, &what); }
         });
         let picker = pickers::connect(&ui);
         desk.on_top_picked(move |n| {
@@ -604,11 +712,14 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
             if n == 1 && !jobs {
                 ui.global::<Pc>().invoke_page_picked("apps".into());
             }
-            pc.seen(n == 1 && !ui.window().is_minimized());
+            let quick = n == QUICK && ui.global::<Wide>().get_on();
+            pc.on_quick(quick);
+            pc.seen((n == 1 || quick) && !ui.window().is_minimized());
             if jobs {
                 pc.show_jobs();
             }
             tools.iter().for_each(|t| t.seen(n, true));
+            panel::changed();
             if !matches!(n, FIND | HISTORY) { ui.invoke_regain(); }
         });
         if let Some(share) = known_share {
@@ -625,13 +736,24 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         let mut keys = slint::winit_030::winit::keyboard::ModifiersState::empty();
         // Before the first picture, so Windows' own bar never shows.
         let shown = mark.clone();
-        ui.window().on_winit_window_event(move |_, event| {
+        let mut presses = desk_search::stage::Presses::default();
+        ui.window().on_winit_window_event(move |surface, event| {
+            presses.event(surface, event);
             let Some(ui) = window.upgrade() else { return EventResult::Propagate };
             if let Some(w) = single::ours() && !ui.global::<Desk>().get_own_title() {
                 frame::attach(&ui, w);
+                panel::full_again(w);
             }
+            steps::event(event);
             shown();
             use slint::winit_030::winit::event::WindowEvent;
+            if matches!(event, WindowEvent::RedrawRequested) {
+                pickers::drawing();
+                desk_search::stage::clear_frame(ui.global::<Desk>().get_top() == FIND && ui.global::<Finder>().get_asking_clear());
+            }
+            if desk_search::stage::pointer_press(event) && ui.global::<Desk>().get_top() == HISTORY {
+                ui.global::<History>().set_waiting(false);
+            }
             if let WindowEvent::ModifiersChanged(modifiers) = event { keys = modifiers.state(); }
             if matches!(event, WindowEvent::Focused(false)) { keys = Default::default(); }
             if matches!(event, WindowEvent::Focused(true)) {
@@ -643,16 +765,17 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
                 if desk.get_top() == HISTORY && !desk.get_panel_only() { ui.global::<History>().invoke_refresh(); }
             }
             // A full-size window keeps its pixels when the scaling changes, so Windows doesn't say its size again. Slint would go on
-            // with its old one and take the picture for bigger than it is, which ended Rocker, or smaller.
-            if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
+            // with its old one and take the picture for bigger than it is, which ended Rocker, or smaller. With a scaling of
+            // its own, Slint doesn't take the new one, so its size is still right.
+            if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event && std::env::var("SLINT_SCALE_FACTOR").is_err() {
                 let size = ui.window().size().to_logical(*scale_factor as f32);
                 ui.window().dispatch_event(slint::platform::WindowEvent::Resized { size });
             }
-            if matches!(event, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) { panel::keep_to_screen(&ui); }
-            if matches!(event, WindowEvent::CloseRequested) { single::unmark(); }
+            panel::keep_to_screen(&ui, event);
             if clicks.repeat(&ui, event) { return EventResult::PreventDefault; }
             if mouse.mouse_test_event(&ui, event, keys) { return EventResult::PreventDefault; }
             panel::note_press(event);
+            if matches!(event, WindowEvent::RedrawRequested) { pickers::drawn(&ui); }
             EventResult::Propagate
         });
     }
@@ -670,8 +793,10 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
             message(&ui, &capital(&e.to_string()), true);
         }
     });
+    steps::at("wired");
     editor.settings_read(&ui, settings, 0);
     editor.show(&ui);
+    steps::at("shown");
     // Only an open Quick controls page or tray panel subscribes to live readings.
     let _sound = panel.map(|at| {
         desk.set_search_words(std::env::args().nth(4).unwrap_or_default().into());
@@ -738,15 +863,19 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         // Search also runs for Rocker's taskbar, so its page needs to know before Quick controls has been opened.
         desk.invoke_check_dock();
     }
+    steps::at("dock");
     // No reading from the devices while nobody can see the window.
     let watch = slint::Timer::default();
     let mut cover = frame::Cover::default();
+    let mut on_lights = false;
     let (window, pause, pc, tools) = (ui.as_weak(), editor.clone(), page.clone(), pages.clone());
     desk.on_observe_window(move || {
         mark();
         if let Some(ui) = window.upgrade() {
             let d = ui.global::<Desk>();
             let top = d.get_top();
+            // The layout asks for this too, when it changes.
+            if let Some(w) = single::ours() { frame::look_at_bar(w); }
             // WM_SIZE precedes the toolkit's own minimized flag.
             let minimized = single::ours().map_or_else(|| ui.window().is_minimized(), |w| {
                 #[cfg(not(feature = "released"))]
@@ -759,14 +888,22 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
             let gone = minimized || panel.is_none() && !front && single::covered();
             let resumed = d.get_asleep() && !gone;
             d.set_asleep(gone);
-            let on_pc = top == 1;
+            // Quick in the wide layout has the memory on it.
+            let quick = panel.is_none() && top == QUICK && ui.global::<Wide>().get_on();
+            let on_pc = top == 1 || quick;
             let away = gone || !matches!(top, 0 | QUICK);
             ui.global::<Desk>().invoke_read_quick(!gone && (top == QUICK || panel.is_some()));
+            // Covering or minimizing the window isn't leaving the page, so uncovering it doesn't read the memory again.
+            if !gone && on_lights != (panel.is_none() && top == 0) {
+                on_lights = !on_lights;
+                pause.live.lights_page(on_lights);
+            }
             if paused.swap(away, Ordering::Relaxed) != away {
                 pause.live.pause(away);
                 if !away { pause.send(Job::LookAtMouse); }
             }
             if let Some(pc) = &pc {
+                pc.on_quick(quick);
                 pc.seen(on_pc && !gone);
             }
             tools.iter().for_each(|t| t.seen(top, front));
@@ -817,14 +954,23 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         // Before the first picture. It used to come up on the lights and change a quarter of a second later, under his pointer.
         desk.invoke_top_picked(first_tab);
     }
+    if let Some(over) = over {
+        desk.invoke_top_picked(over);
+    }
+    steps::at("run");
     // The panel shows itself, once it knows how tall it is.
     let _ = if panel.is_some() { slint::run_event_loop() } else { ui.run() };
+    edge_bar::leave();
+    // Nobody sees what a device still has to answer, and the next window waits for this program to end.
+    closed();
     pages.iter().for_each(|p| p.finish());
     page.iter().for_each(|p| p.finish());
     // Send and check what's still waiting, then let the other thread write it down and end.
     editor.live.finish();
     editor.send(Job::Stop);
     let _ = worker.join();
+    // An old colour can still be saved right up to the join. Only now may a new panel read and change settings.
+    if panel.is_some() { _only.panel_finished(); }
 }
 
 fn choose_win_v(choice: &WinV, on: bool) -> desk_control::error::Result<()> {
@@ -1136,9 +1282,9 @@ fn work(engine: Engine, inbox: changes::Inbox<Job>, ui: Weak<DeskWindow>, paused
     let (mut shown, mut edits, mut mouse_known, mut menu) = (None, 0, false, vec![]);
     loop {
         if PRIVATE_BUILD && whole && !quick && !paused.load(Ordering::Relaxed) {
-            let mouse = engine.mouse();
+            let mouse = only_looking(|| engine.mouse());
             // Its memory only changes from here, so it's read once each time it's plugged in.
-            let memory = (mouse.is_ok() && !mouse_known).then(|| engine.mouse_choices());
+            let memory = (mouse.is_ok() && !mouse_known).then(|| only_looking(|| engine.mouse_choices()));
             mouse_known = mouse.is_ok() && memory.as_ref().is_none_or(Result::is_ok);
             tell(&ui, move |ui, editor| editor.mouse_read(ui, mouse, memory));
         }
@@ -1198,7 +1344,7 @@ fn store(engine: &Engine, ui: &Weak<DeskWindow>, put_back: bool, how: impl FnOnc
     if let Ok(s) = &done {
         let _ = engine.remember_mouse(s.dpi, s.rate);
     }
-    let memory = engine.mouse_choices().ok();
+    let memory = only_looking(|| engine.mouse_choices()).ok();
     tell(ui, move |ui, editor| editor.mouse_stored(ui, put_back, done, memory));
 }
 
@@ -1216,11 +1362,8 @@ fn run(engine: &Engine, job: Job) -> Option<(String, bool)> {
                 }
                 Err(e) => Outcome::Failed(e.to_string()),
             });
-            match result {
-                Ok(_) => engine.ram_waits(id, false).and_then(|_| engine.remember(id, &light)).map(|_| None),
-                Err(Error::Waiting(_)) => engine.ram_waits(id, true).and_then(|_| engine.remember(id, &light)).map(|_| None),
-                Err(_) => return None, // the window says so itself
-            }
+            if id == LightId::Ram { return None; } // already saved by the worker under the lock
+            engine.settled(id, &light, &result).map(|_| None)
         }
         Job::Edit(edit, note) => engine.edit_settings(edit).map(|_| {
             if let Some(note) = note {
@@ -1300,11 +1443,6 @@ fn on_top<'a>(ui: &DeskWindow, launcher: &'a str) -> Layer<'a> {
         else { Layer::Page(d.get_top()) }
 }
 
-/// Esc would close the small panel itself, and not something that's open in it.
-fn esc_closes(ui: &DeskWindow) -> bool {
-    on_top(ui, "") == Layer::Tray
-}
-
 fn navigate(ui: &DeskWindow, request: Option<Layer<'_>>) -> bool {
     let d = ui.global::<Desk>();
     let volume = ui.global::<Volume>();
@@ -1374,8 +1512,8 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
         d.set_selected(n);
         e.show(w)
     });
-    on!(on_unblock, |w, e, _d| e.unblock(w));
-    on!(on_undo, |w, e, _d| e.undo(w));
+    on!(on_unblock, |w, e, _d| { decided(w); e.unblock(w) });
+    on!(on_undo, |w, e, _d| { decided(w); e.undo(w) });
     on!(on_held, |_w, e, _d| e.take_hold());
     on!(on_let_go, |w, e, _d, what| e.let_go(w, &what));
 
@@ -1392,16 +1530,16 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
     on!(on_colour_picked, |w, e, _d, hue, sat| e.colour_moved(w, hue, sat));
     on!(on_colour_used, |w, e, _d, hex| e.colour_used(w, &hex));
     on!(on_hex_entered, |w, e, _d, text| e.hex_entered(w, &text));
-    on!(on_keep, |w, e, _d| e.keep(w));
+    on!(on_keep, |w, e, _d| { decided(w); e.keep(w) });
     on!(on_brightness_moved, |w, e, _d, place| e.brightness_moved(w, place));
     on!(on_speed_picked, |w, e, _d, n| e.speed_picked(w, n));
     on!(on_direction_picked, |w, e, _d, n| e.direction_picked(w, n));
 
     on!(on_look_use, |w, e, _d, name| e.use_look(w, &name));
-    on!(on_look_save, |w, e, _d| e.save_look(w));
+    on!(on_look_save, |w, e, _d| { decided(w); e.save_look(w) });
     on!(on_look_rename, |w, e, _d, old, new| e.rename_look(w, &old, &new));
     on!(on_look_copy, |w, e, _d, name| e.copy_look(w, &name));
-    on!(on_look_forget, |w, e, _d, name| e.forget_look(w, &name));
+    on!(on_look_forget, |w, e, _d, name| { decided(w); e.forget_look(w, &name) });
     on!(on_look_export, |_w, e, _d, name| if let Some(look) = e.look_file(&name) {
         let ui = e.ui.clone();
         files::ask(Some(&name), move |path| {
@@ -1428,7 +1566,7 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
         e.show(w)
     });
     on!(on_tune_moved, |w, e, _d, which, place| e.tune_moved(w, which, place));
-    on!(on_tune_reset, |w, e, _d| e.tune_reset(w));
+    on!(on_tune_reset, |w, e, _d| { decided(w); e.tune_reset(w) });
     on!(on_order_picked, |w, e, _d, header, n| e.order_picked(w, header as usize, Order::ALL[n as usize]));
     on!(on_try_colour, |w, e, _d, hex| e.try_colour(w, &hex));
     on!(on_flip, |w, e, d, which| {
@@ -1450,7 +1588,12 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
         }
     });
     desk.on_show_icon(files::open_taskbar_settings);
+    let weak = ui.as_weak();
+    let taps = ui.global::<Taps>();
+    taps.on_decided(move || if let Some(ui) = weak.upgrade() { decided(&ui) });
+    taps.on_let_go_early(desk_search::stage::let_go_early);
     on!(on_ask_tray, |w, _e, _d, what| {
+        if what == "forget" { decided(w); }
         ask_tray(w, &what);
     });
     on!(on_drag, |w, _e, _d| panel::drag(w));
@@ -1477,6 +1620,7 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
     on!(on_job_picked, |w, e, _d, words| e.job_picked(w, &words));
     on!(on_key_heard, |w, e, _d, text, ctrl, shift, alt| e.key_heard(w, &text, [ctrl, shift, alt]));
     on!(on_keys_used, |w, e, _d| {
+        decided(w);
         e.keys_used(w);
         w.invoke_regain()
     });
@@ -1492,8 +1636,8 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
     on!(on_start_here, |w, e, _d| e.start_here(w));
     on!(on_shift_here, |w, e, _d| e.shift_here(w));
     on!(on_rate_picked, |w, e, _d, n| e.rate_picked(w, n));
-    on!(on_mouse_save, |w, e, _d| e.mouse_save(w));
-    on!(on_mouse_put_back, |w, e, _d| e.mouse_put_back(w));
+    on!(on_mouse_save, |w, e, _d| { decided(w); e.mouse_save(w) });
+    on!(on_mouse_put_back, |w, e, _d| { decided(w); e.mouse_put_back(w) });
     on!(on_mouse_test_run, |w, e, _d, on| e.mouse_test(w, on));
     on!(on_mouse_test_retry, |w, e, _d| e.mouse_test_retry(w));
     on!(on_mouse_test_pointer, |w, e, _d, action| e.mouse_test_pointer(w, &action));
@@ -1507,6 +1651,13 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
     desk.on_picture(move |w, h, wide, _version| painter.paint(size(w), size(h), wide));
     let (size, painter) = (pixels.clone(), editor.clone());
     desk.on_keys_picture(move |w, h, wide, _version| painter.paint_close(size(w), size(h), wide));
+    #[cfg(feature = "jobs")]
+    {
+        let (size, painter) = (pixels.clone(), editor.clone());
+        desk.on_flat_picture(move |w, h, wide, _version| painter.paint_flat(size(w), size(h), wide));
+        let (size, painter) = (pixels.clone(), editor.clone());
+        desk.on_flat_glass(move |edge, w| painter.paint_glass(edge, size(w)));
+    }
     desk.on_key_box(|at| {
         let all = desk_control::keys::keys();
         let k = &all[(at.max(0) as usize).min(all.len() - 1)];
@@ -1569,6 +1720,11 @@ fn once_there(ui: slint::Weak<DeskWindow>, what: String, left: u32, mut child: s
         Engine::new(None).log().line(&format!("FAILED tray not ready requested={requested} pid={} status={status:?}", child.id()));
         if let Some(ui) = ui.upgrade() { message(&ui, "Rocker couldn’t open that. Close Rocker and open it again.", true); }
     });
+}
+
+/// Something was just deleted, ended, or confirmed, so the next tap waits until he could have seen it.
+fn decided(ui: &DeskWindow) {
+    desk_search::stage::decided(ui.global::<Wide>().get_on());
 }
 
 fn message(ui: &DeskWindow, text: &str, bad: bool) {

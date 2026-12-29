@@ -29,6 +29,31 @@ export struct SearchRow {
 
 export struct RecentFile { name: string, when: string }
 
+// Where Trouble goes, for something that's only slow.
+component Working inherits Rectangle {
+    in property <string> text;
+    out property <length> tall: root.text == "" ? 0px : says.preferred-height + T.rem * 1.2;
+    height: root.tall;
+    visible: root.text != "";
+    background: T.strip;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-live-region: polite;
+    // Not Soft: a screen reader would say that one too.
+    says := Text {
+        accessible-role: none;
+        x: T.rem * 1.3;
+        y: T.rem * 0.6;
+        width: parent.width - T.rem * 2.6;
+        color: T.soft;
+        font-size: T.rem;
+        wrap: word-wrap;
+        max-lines: 2;
+        overflow: elide;
+        text: root.text;
+    }
+}
+
 // How wide a name can be, with this much room left between the icon and what Enter does.
 global Columns {
     pure public function name(room: length) -> length {
@@ -144,9 +169,14 @@ component Pinned inherits Slot {
 }
 
 export component SearchBody inherits Rectangle {
+    in property <string> connecting;
+    out property <string> shown-status: field.shown-status;
     background: T.panel;
     in-out property <string> typed <=> field.text;
     in property <bool> reading;
+    in property <string> looking;
+    in property <string> detail-wait;
+    in property <int> selection;
     in property <[SearchRow]> rows;
     in property <[SearchRow]> pinned;
     in property <bool> home;
@@ -172,6 +202,8 @@ export component SearchBody inherits Rectangle {
     in property <int> left;
     in property <string> note;
     in property <string> trouble;
+    // The words in trouble are only about something slow.
+    in property <bool> working;
 
     // Beside the list.
     in property <bool> two;
@@ -199,15 +231,19 @@ export component SearchBody inherits Rectangle {
     callback app-action(string);
     callback recent-action(int);
     // Trouble takes room, so the window grows for it.
-    out property <length> trouble-tall: trouble.tall;
+    out property <length> trouble-tall: trouble.tall + slow.tall;
 
     public function start() { field.start(); }
     public function choose-all() { field.choose-all(); }
 
+    in property <bool> asking-clear;
+    callback clear-press() -> bool;
+    property <bool> clear-selected;
+    changed asking-clear => { root.clear-selected = false; }
     property <length> list-wide: root.two || root.home ? root.width * 1.4 / 2.4 : root.width;
     property <length> pinned-tall: !root.home ? 0px : root.pinned.length > 4 ? T.rem * 9.5 : T.rem * 6.1;
     property <length> foot-tall: T.rem * 3.2;
-    property <length> body-tall: max(0px, root.height - field.height - root.pinned-tall - root.foot-tall - trouble.tall);
+    property <length> body-tall: max(0px, root.height - field.height - root.pinned-tall - root.foot-tall - root.trouble-tall);
     // A name or a folder that's cut short beside the list, and where it is.
     out property <string> whole;
     property <length> whole-under;
@@ -216,14 +252,22 @@ export component SearchBody inherits Rectangle {
         accessible-role: list;
         accessible-label: "Rocker Start and search";
         // The keyboard is in the box, but what a screen reader should say is the chosen row.
-        accessible-delegate-focus: root.key-target == 0 && !root.power-open ? root.chosen : -1;
+        accessible-delegate-focus: root.key-target == 0 && !root.power-open && !root.asking-clear ? root.chosen : -1;
         field := Field {
             y: 0;
             hint: "Apps, files, settings, or a sum";
-            status: root.reading ? "Still reading file names" : "";
+            answering: root.asking-clear;
+            pending: root.connecting != "" ? root.connecting : root.detail-wait != "" ? root.detail-wait : root.reading ? root.looking : "";
+            selection: root.detail-wait != "" && root.connecting == "" ? root.selection : 0;
             edited => { root.edited(); }
             moved(by, page) => { root.move(by, page); }
-            pressed(what) => { root.key(what); }
+            pressed(what) => {
+                if (root.asking-clear && (what == "tab" || what == "backtab")) {
+                    root.clear-selected = !root.clear-selected;
+                } else if (root.asking-clear && what == "run") {
+                    root.key(root.clear-selected ? "clear-history" : "cancel-clear");
+                } else { root.key(what); }
+            }
             escaped => { root.escape(); }
         }
         if root.home: Rectangle {
@@ -250,12 +294,7 @@ export component SearchBody inherits Rectangle {
             width: root.list-wide;
             height: root.body-tall;
             clip: true;
-            Blank {
-                scroll-event(e) => {
-                    if (e.delta-y != 0) { root.move(e.delta-y > 0 ? -1 : 1, false); }
-                    accept
-                }
-            }
+            Blank { notch: 1; rolled(by) => { root.move(by, false); } }
             if root.home: Soft { x: T.rem * 1.25; y: T.rem * 0.65; text: "Recent"; }
             for one[i] in root.rows: Line {
                 x: T.rem * 0.7;
@@ -263,11 +302,47 @@ export component SearchBody inherits Rectangle {
                 width: parent.width - T.rem * 1.4;
                 it: one;
                 recent: root.home;
+                visible: !root.asking-clear || root.from + i != root.chosen;
                 on: root.from + i == root.chosen;
                 number: root.from + i;
                 count: root.count;
                 picked => { root.pick(root.from + i); }
                 run => { root.do("run"); }
+            }
+            if root.asking-clear: Rectangle {
+                x: T.rem * 0.7;
+                y: T.rem * (0.7 + (root.chosen - root.from) * 2.6);
+                width: parent.width - T.rem * 1.4;
+                height: T.rem * 2.6;
+                border-radius: T.rem * 0.45;
+                background: T.strip;
+                // Keep the keys in the field so typing goes straight back to editing.
+                Txt {
+                    x: T.rem * 0.6;
+                    width: clear.x - self.x - T.rem * 0.4;
+                    text: "Clear Search history? You can’t undo this.";
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text + (root.clear-selected ? " Clear" : " Cancel");
+                    accessible-live-region: polite;
+                }
+                cancel := KeyBtn {
+                    x: parent.width - self.width - T.rem * 0.6;
+                    text: "Cancel";
+                    keys: "Esc";
+                    border-width: !root.clear-selected ? 2px : 0px;
+                    border-color: T.ink;
+                    clicked => { root.key("cancel-clear"); }
+                }
+                clear := KeyBtn {
+                    check-press: true;
+                    allow-press => { return root.clear-press(); }
+                    x: cancel.x - self.width - T.rem * 0.8;
+                    text: "Clear";
+                    border-width: root.clear-selected ? 2px : 0px;
+                    border-color: T.ink;
+                    clicked => { root.key("clear-history"); }
+                }
             }
             if root.note != "": Text {
                 x: T.rem * 1.3;
@@ -277,6 +352,8 @@ export component SearchBody inherits Rectangle {
                 font-size: T.rem;
                 wrap: word-wrap;
                 text: root.note;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
             }
             if root.left > 0: Soft {
                 x: T.rem * 1.3;
@@ -415,7 +492,11 @@ export component SearchBody inherits Rectangle {
         }
         trouble := Trouble {
             y: parent.height - root.foot-tall - self.height;
-            text: root.trouble;
+            text: root.working ? "" : root.trouble;
+        }
+        slow := Working {
+            y: parent.height - root.foot-tall - self.height;
+            text: root.working ? root.trouble : "";
         }
         Rectangle {
             y: parent.height - root.foot-tall;
@@ -458,6 +539,8 @@ export component SearchBody inherits Rectangle {
 
 export component SearchWindow inherits Window {
     title: "Rocker search";
+    callback clear-press() -> bool;
+    in property <bool> asking-clear;
     no-frame: true;
     always-on-top: true;
     background: T.panel;
@@ -466,6 +549,9 @@ export component SearchWindow inherits Window {
 
     in-out property <string> typed <=> body.typed;
     in property <bool> reading;
+    in property <string> looking;
+    in property <string> detail-wait;
+    in property <int> selection;
     in property <[SearchRow]> rows;
     in property <[SearchRow]> pinned;
     in property <bool> home;
@@ -489,6 +575,8 @@ export component SearchWindow inherits Window {
     in property <int> left;
     in property <string> note;
     in property <string> trouble;
+    // The words in trouble are only about something slow.
+    in property <bool> working;
     in property <bool> two;
     in property <string> name;
     in property <string> verb;
@@ -503,6 +591,7 @@ export component SearchWindow inherits Window {
     in property <[Use]> uses;
     out property <length> trouble-tall: body.trouble-tall;
     out property <string> whole: body.whole;
+    out property <string> shown-status: body.shown-status;
     callback edited();
     callback move(int, bool);
     callback pick(int);
@@ -518,10 +607,15 @@ export component SearchWindow inherits Window {
     public function choose-all() { body.choose-all(); }
     body := SearchBody {
         reading: root.reading;
+        looking: root.looking;
+        detail-wait: root.detail-wait;
+        selection: root.selection;
         rows: root.rows;
         pinned: root.pinned;
         home: root.home;
         all-apps: root.all-apps;
+        clear-press => { return root.clear-press(); }
+        asking-clear: root.asking-clear;
         power-open: root.power-open;
         confirm-power: root.confirm-power;
         power-choice: root.power-choice;
@@ -541,6 +635,7 @@ export component SearchWindow inherits Window {
         left: root.left;
         note: root.note;
         trouble: root.trouble;
+        working: root.working;
         two: root.two;
         name: root.name;
         verb: root.verb;
