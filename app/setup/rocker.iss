@@ -35,7 +35,8 @@ Compression=lzma2/max
 SolidCompression=yes
 
 [Messages]
-ReadyLabel1=Ready to install Rocker {#Version}
+WizardReady=Install Rocker {#Version}
+ReadyLabel1=Free and open source.
 ReadyLabel2b=Click Install. Windows will ask if Windows PowerShell can make changes. Choose Yes. If you have Rocker already, this updates it and keeps your settings.
 FinishedHeadingLabel=Rocker is installed
 FinishedLabelNoIcons=Rocker is by the clock and in the Start menu. To remove it, use Installed apps in Windows Settings.

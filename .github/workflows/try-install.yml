@@ -73,15 +73,19 @@ jobs:
               $all | Where-Object { $_.Current.Name -match $Name -and $_.Current.BoundingRectangle.Width -gt 100 } | Select-Object -First 1
           }
           function Push-Button($Window, $Name) {
-              $are = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
+              # A link's words have the link's name too, and only one of the two can be pressed.
+              $are = [Windows.Automation.AndCondition]::new(
+                  [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name),
+                  [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty, $true))
               $one = Until { (Find-Window $Window)?.FindFirst('Descendants', $are) } 20
               if (-not $one) { Say $false "there's a $Name button in $Window"; return }
               $one.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
           }
-          function Show-Rocker { Until { Get-Process Rocker -ErrorAction SilentlyContinue | Where-Object MainWindowHandle } 45 }
+          # The icon by the clock has a hidden window of its own, so this goes by what's on the screen.
+          function Show-Rocker { Until { Find-Window '^Rocker$' } 45 }
           function Close-Rocker {
-              Get-Process Rocker -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | ForEach-Object { [void]$_.CloseMainWindow() }
-              Say (Until { -not (Get-Process Rocker -ErrorAction SilentlyContinue | Where-Object MainWindowHandle) } 20) "Rocker's window closed"
+              (Find-Window '^Rocker$')?.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+              Say (Until { -not (Find-Window '^Rocker$') } 20) "Rocker's window closed"
           }
           function Test-Installed($When) {
               Say (Test-Path -LiteralPath $program) "$($When): the program is in Program Files"
