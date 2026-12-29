@@ -23,6 +23,7 @@ OutputBaseFilename=Rocker-Setup
 SetupIconFile=..\brand\icon.ico
 WizardStyle=modern dynamic
 WizardSmallImageFile=..\brand\icon-256.png
+WizardImageFile=side.png
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
