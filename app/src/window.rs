@@ -396,6 +396,14 @@ fn tab_for_build(tab: i32) -> i32 {
     if matches!(tab, 1..=3 | QUICK | FIND | HISTORY | tray::SEARCH_TAB | tray::SETTINGS_TAB) || PRIVATE_BUILD && matches!(tab, 0 | 4 | tray::JOBS_TAB) { tab } else { 1 }
 }
 
+/// The page the window is on. Every change of it goes through here, so the public build never comes up on a private one.
+fn set_page(desk: &Desk, page: i32) { desk.set_top(tab_for_build(page)); }
+
+/// Whether a new window comes up on Running now. In the public build that's also the page under Settings, so it has to be running.
+fn starts_on_pc(tab: i32) -> bool {
+    matches!(tab, 1 | tray::JOBS_TAB) || !PRIVATE_BUILD && matches!(tab, tray::SEARCH_TAB | tray::SETTINGS_TAB)
+}
+
 #[cfg(all(test, not(feature = "jobs")))]
 #[test]
 fn public_navigation_defaults_to_this_pc_and_rejects_private_tabs() {
@@ -417,7 +425,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         desk_control::log::Log::new(&home).line(&format!("window created={created} main={main_ms}"));
     }
     let first_tab = tab_for_build(first_tab);
-    let on_pc = matches!(first_tab, 1 | tray::JOBS_TAB);
+    let on_pc = starts_on_pc(first_tab);
     let waiting = std::time::Instant::now();
     // Tab 0 is what comes without a page, so it leaves the open window on its own.
     let Some(_only) = single::claim(if panel.is_some() { "panel" } else { "window" }, Some(first_tab).filter(|&tab| tab != 0)) else {
@@ -528,7 +536,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
         if !cfg!(feature = "try") {
             panel::first_size(&ui);
         }
-        desk.set_top(on_pc as i32);
+        set_page(&desk, on_pc as i32);
         let (window, pc, tools, theme) = (ui.as_weak(), page.clone(), pages.clone(), editor.clone());
         desk.set_has_pc_map(files::pc_map().is_some());
         desk.set_has_library(files::library());
@@ -584,7 +592,7 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
                 ui.global::<Volume>().set_page(true);
             }
             picker(&ui, n);
-            desk.set_top(n);
+            set_page(&desk, n);
             if n == 1 && !jobs && ui.global::<Pc>().get_page() == "jobs" {
                 ui.global::<Pc>().invoke_page_picked("apps".into());
             }
@@ -804,7 +812,8 @@ fn window(panel: Option<(i32, i32)>, first_tab: i32, main_ms: u128) {
     });
     if let (true, Some(page)) = (on_pc, &page) {
         page.first(&ui);
-    } else if panel.is_none() && first_tab != 0 {
+    }
+    if panel.is_none() && !matches!(first_tab, 0 | 1 | tray::JOBS_TAB) {
         // Before the first picture. It used to come up on the lights and change a quarter of a second later, under his pointer.
         desk.invoke_top_picked(first_tab);
     }

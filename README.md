@@ -2,6 +2,8 @@
 
 **Rocker is free.** It brings eight tools together in one Windows app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
 
+For the Windows x64 download, [install from the ZIP](#install-from-the-zip). You won't need Rust or the Windows SDK.
+
 ![Running now: an hour of memory use, and the list of apps under it](docs/running-now.png)
 
 The pictures here use made-up readings.
@@ -32,6 +34,29 @@ In **Settings > Shortcuts**, you can also turn on **Clipboard history with Win+V
 The same page lets you set a shortcut to switch sound outputs and turn on file previews. With previews on, select a file in File Explorer or on the desktop. Press Space to preview it and Space again to close it.
 
 The public build leaves out lights, mouse controls, Jobs, and the Theme page. The installer skips the dock and starter. It leaves Ctrl+Shift+Esc alone. No personal profiles ship with the source.
+
+## Install from the ZIP
+
+Download `rocker-windows-0.2.0-x64.zip` and `SHA256SUMS` from the same release. In PowerShell, open the download folder and run this command.
+
+```powershell
+Get-FileHash .\rocker-windows-0.2.0-x64.zip -Algorithm SHA256
+```
+
+Compare the hash with the line for the x64 ZIP in `SHA256SUMS`. If they differ, stop.
+
+1. If you trust the download, right-click the ZIP, choose **Properties**, tick **Unblock** if it's there, and choose **OK**. Rocker isn't signed, so Windows may warn you when you start it.
+2. Right-click the ZIP again and choose **Extract All**.
+3. Open the extracted folder that contains `app` and `README.txt`. Open PowerShell in that folder.
+4. Run this command.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\app\install.ps1 -NoBuild
+```
+
+The programs and installer aren't signed. Windows may ask for administrator approval to install under `%ProgramFiles%\Rocker`. When the installer finishes, look for Rocker by the clock or in the Start menu.
+
+To update a public build, close Rocker's window and run the same command from the new download. Leave the tray icon running. To restore the previous build, add `-Undo` to the command. To remove Rocker, add `-Uninstall` instead. Removal deletes history and Storage scans but keeps your settings and log.
 
 ## Build and install from source
 
