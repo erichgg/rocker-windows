@@ -178,6 +178,9 @@ jobs:
               winget settings --enable LocalManifestFiles | Out-Host
               winget validate --manifest manifest | Tee-Object -Variable said | Out-Host
               Say ("$said" -match 'validation succeeded') "winget's own check passed"
+              # winget marks what comes from Microsoft's own list as trusted, and what comes from a file as downloaded. So Windows warns
+              # about an unsigned Setup here and not there. This throwaway machine goes without the warning, to try what's after it.
+              New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Force | New-ItemProperty -Name EnableSmartScreen -Value 0 -PropertyType DWord -Force | Out-Null
               # With a limit, because winget waits for as long as Setup does.
               $asked = 'install', '--manifest', "$PWD\manifest", '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--log', "$PWD\setup.log", '--verbose-logs'
               $ran = Start-Process winget $asked -PassThru -NoNewWindow
