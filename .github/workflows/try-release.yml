@@ -202,6 +202,9 @@ jobs:
                               f"page {n}: Running now is under Settings, with its list")
                   u.PostMessageW(windows()[0][0], 0x10, None, None)
                   say(until(lambda: not windows(), 20), f"page {n}: it closed")
+              # The Search and Clipboard history pages start the icon by the clock when it isn't there, because they need it.
+              done = subprocess.run([exe, "--quit"], timeout=60)
+              say(done.returncode == 0, f"--quit ended with {done.returncode}")
               say(until(lambda: not rockers(), 20), "at the end, nothing of Rocker is left")
               for p in started:
                   if p.poll() not in (0, None):
