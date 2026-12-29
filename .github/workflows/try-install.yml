@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [setup, line in Windows PowerShell, line in PowerShell 7]
+        way: [setup, line in Windows PowerShell, line in PowerShell 7, winget]
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -163,6 +163,24 @@ jobs:
               Say ($now -ne $old -and $now -eq $first) "it went from $old to $now"
               Remove-Rocker
               Say (-not (Get-ChildItem $env:TEMP -Directory -Filter 'is-*.tmp')) 'Setup left nothing in the temporary folder'
+          } elseif ($env:WAY -eq 'winget') {
+              # The files that go to microsoft/winget-pkgs, from the branch they're sent from.
+              $version = $env:TAG.TrimStart('v')
+              $from = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY_OWNER/winget-pkgs/Rocker.Rocker-$version/manifests/r/Rocker/Rocker/$version"
+              New-Item -ItemType Directory manifest | Out-Null
+              foreach ($one in '', '.installer', '.locale.en-US') { Invoke-WebRequest "$from/Rocker.Rocker$one.yaml" -OutFile "manifest/Rocker.Rocker$one.yaml" }
+              winget --version
+              winget settings --enable LocalManifestFiles | Out-Host
+              winget validate --manifest manifest | Out-Host
+              Say ($LASTEXITCODE -eq 0) "winget's own check ended with $LASTEXITCODE"
+              winget install --manifest manifest --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
+              Say ($LASTEXITCODE -eq 0) "winget install ended with $LASTEXITCODE"
+              $first = Test-Installed 'winget'
+              winget list --name Rocker --accept-source-agreements | Out-Host
+              winget uninstall --manifest manifest --accept-source-agreements --disable-interactivity | Out-Host
+              Say ($LASTEXITCODE -eq 0) "winget uninstall ended with $LASTEXITCODE"
+              Say (-not (Test-Path -LiteralPath $program)) 'the program is gone'
+              Say (-not (Test-Path $entry)) "Installed apps doesn't list it"
           } else {
               $shell = if ($env:WAY -match 'Windows') { 'powershell' } else { 'pwsh' }
               $line = "irm https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/main/get.ps1 | iex"
