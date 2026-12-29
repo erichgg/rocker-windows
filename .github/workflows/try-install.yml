@@ -16,6 +16,11 @@ on:
       older:
         description: The release to update from
         default: v0.2.0
+      way:
+        description: One way to install, or all of them
+        default: all
+        type: choice
+        options: [all, setup, line in Windows PowerShell, line in PowerShell 7, winget]
 permissions:
   contents: write # GitHub shows a draft release only to somebody who can write. Only the download step gets the token.
 jobs:
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [setup, line in Windows PowerShell, line in PowerShell 7, winget]
+        way: ${{ fromJSON(inputs.way == 'all' && '["setup", "line in Windows PowerShell", "line in PowerShell 7", "winget"]' || format('["{0}"]', inputs.way)) }}
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -171,10 +176,19 @@ jobs:
               foreach ($one in '', '.installer', '.locale.en-US') { Invoke-WebRequest "$from/Rocker.Rocker$one.yaml" -OutFile "manifest/Rocker.Rocker$one.yaml" }
               winget --version
               winget settings --enable LocalManifestFiles | Out-Host
-              winget validate --manifest manifest | Out-Host
-              Say ($LASTEXITCODE -eq 0) "winget's own check ended with $LASTEXITCODE"
-              winget install --manifest manifest --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
-              Say ($LASTEXITCODE -eq 0) "winget install ended with $LASTEXITCODE"
+              winget validate --manifest manifest | Tee-Object -Variable said | Out-Host
+              Say ("$said" -match 'validation succeeded') "winget's own check passed"
+              # With a limit, because winget waits for as long as Setup does.
+              $asked = 'install', '--manifest', "$PWD\manifest", '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--log', "$PWD\setup.log", '--verbose-logs'
+              $ran = Start-Process winget $asked -PassThru -NoNewWindow
+              if (-not $ran.WaitForExit(120000)) {
+                  Save-Picture '1-stuck'
+                  Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'winget|Rocker|powershell|AppInstaller|Setup|conhost|cmd' } | Sort-Object CreationDate |
+                      ForEach-Object { "$($_.ProcessId) from $($_.ParentProcessId) $($_.Name): $(($_.CommandLine -replace '-EncodedCommand \S+', '-EncodedCommand ...'))" } | Out-Host
+                  Get-ChildItem "$env:LOCALAPPDATA\Rocker\desk.log" -ErrorAction SilentlyContinue | Get-Content -Tail 15 | Out-Host
+                  throw 'winget install was still going after two minutes'
+              }
+              Say ($ran.ExitCode -eq 0) "winget install ended with $($ran.ExitCode)"
               $first = Test-Installed 'winget'
               winget list --name Rocker --accept-source-agreements | Out-Host
               winget uninstall --manifest manifest --accept-source-agreements --disable-interactivity | Out-Host
@@ -201,7 +215,7 @@ jobs:
           if ($wrong.Count) { Save-Picture 'at-the-end'; throw "FAILED: $($wrong -join '; ')" }
           'All of it passed'
       - name: Setup's log
-        if: always() && matrix.way == 'setup'
+        if: always() && (matrix.way == 'setup' || matrix.way == 'winget')
         shell: pwsh
         run: if (Test-Path setup.log) { Get-Content setup.log -Tail 60 }
       - name: Keep the pictures for a day
