@@ -147,7 +147,10 @@ jobs:
               Close-Rocker
               Push-Button '^Setup' 'Retry'
               Say (Until { (Find-Window '^Setup')?.FindFirst('Descendants', $are) } 60) 'after Retry, Setup got to the end'
-              Get-Process Rocker-Setup* | Stop-Process
+              Push-Button '^Setup' 'Finish'
+              [void]$setup.WaitForExit(30000)
+              Say (Show-Rocker) "Rocker's window opened again"
+              Close-Rocker
               $code = Start-Quietly
               Say ($code -eq 0) "a second silent run ended with $code"
               Remove-Rocker

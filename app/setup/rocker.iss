@@ -157,6 +157,10 @@ begin
       repeat
         Code := Install(Said);
         if Said = '' then Said := 'The installer stopped with ' + IntToStr(Code) + '.';
+        if Code = 3 then begin
+          StringChangeEx(Said, 'then run this again', 'then choose Retry', True);
+          StringChangeEx(Said, 'Run this again and', 'Choose Retry and', True);
+        end;
       { 3 is something a person can put right: a window to close, or a No to Windows' question. }
       until (Code <> 3) or (SuppressibleMsgBox(Said, mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY);
       if Code = 4 then SuppressibleMsgBox('Rocker is installed, but one part didn''t go in.' + #13#10#13#10 + Said, mbInformation, MB_OK, IDOK)
