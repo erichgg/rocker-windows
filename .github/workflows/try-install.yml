@@ -1,0 +1,182 @@
+# Installs Rocker on clean Windows machines from GitHub the ways the front page says to, and removes it again. Started by hand only.
+#   gh workflow run try-install.yml -f setup_tag=v0.3.0 -f sha256=<Rocker-Setup.exe's hash>
+# setup_tag is the release, or the draft, that Rocker-Setup.exe is in. The one line always takes the newest release. Setup is
+# tried by hand, silently, with Rocker's window open, and as an update from an older release. These machines run everything as an
+# administrator, so Windows' own question never comes up here. The pictures are kept for one day.
+name: Try the installers
+on:
+  workflow_dispatch:
+    inputs:
+      setup_tag:
+        description: The release or draft with Rocker-Setup.exe in it
+        required: true
+      sha256:
+        description: Rocker-Setup.exe's SHA-256
+        required: true
+      older:
+        description: The release to update from
+        default: v0.2.0
+permissions:
+  contents: write # GitHub shows a draft release only to somebody who can write. Only the download step gets the token.
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [setup, line in Windows PowerShell, line in PowerShell 7]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.setup_tag }}
+      SHA: ${{ inputs.sha256 }}
+      OLDER: ${{ inputs.older }}
+      WAY: ${{ matrix.way }}
+    steps:
+      - name: Download Setup and the older release
+        if: matrix.way == 'setup'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:SHA -cnotmatch '^[0-9a-f]{64}$') { throw 'The SHA-256 is 64 characters, 0 to 9 and a to f' }
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern Rocker-Setup.exe --dir new
+          if ($LASTEXITCODE) { throw 'No Rocker-Setup.exe there' }
+          $got = (Get-FileHash new/Rocker-Setup.exe).Hash.ToLower()
+          if ($got -cne $env:SHA) { throw "That isn't the file that was asked for: $got" }
+          gh release download $env:OLDER --repo $env:GITHUB_REPOSITORY --pattern '*-x64.zip' --dir old
+          if ($LASTEXITCODE) { throw 'No older release' }
+          Expand-Archive (Get-Item old/*.zip) old/rocker
+      - name: Install, open, update, and remove
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+          New-Item -ItemType Directory -Force pictures | Out-Null
+          $wrong = [Collections.Generic.List[string]]::new()
+          $program = "$env:ProgramFiles\Rocker\Rocker.exe"
+          $entry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Rocker'
+          $start = [Environment]::GetFolderPath('Programs') + '\Rocker'
+          function Say($Good, $What) { Write-Host "$(if ($Good) { 'ok  ' } else { 'FAIL' }) $What"; if (-not $Good) { $wrong.Add($What) } }
+          function Until([scriptblock]$What, $Seconds) {
+              $end = [DateTime]::Now.AddSeconds($Seconds)
+              do { $got = & $What; if ($got) { return $got }; Start-Sleep -Milliseconds 200 } while ([DateTime]::Now -lt $end)
+          }
+          function Save-Picture($Name) {
+              $size = [Windows.Forms.SystemInformation]::VirtualScreen
+              $picture = [Drawing.Bitmap]::new($size.Width, $size.Height)
+              $draw = [Drawing.Graphics]::FromImage($picture)
+              $draw.CopyFromScreen($size.Location, [Drawing.Point]::Empty, $size.Size)
+              $picture.Save("$PWD\pictures\$Name.png"); $draw.Dispose(); $picture.Dispose()
+          }
+          # Setup's windows, or Rocker's, and a button in one of them.
+          function Find-Window($Name) {
+              $all = [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)
+              $all | Where-Object { $_.Current.Name -match $Name -and $_.Current.BoundingRectangle.Width -gt 100 } | Select-Object -First 1
+          }
+          function Push-Button($Window, $Name) {
+              $are = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
+              $one = Until { (Find-Window $Window)?.FindFirst('Descendants', $are) } 20
+              if (-not $one) { Say $false "there's a $Name button in $Window"; return }
+              $one.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+          }
+          function Show-Rocker { Until { Get-Process Rocker -ErrorAction SilentlyContinue | Where-Object MainWindowHandle } 45 }
+          function Close-Rocker {
+              Get-Process Rocker -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | ForEach-Object { [void]$_.CloseMainWindow() }
+              Say (Until { -not (Get-Process Rocker -ErrorAction SilentlyContinue | Where-Object MainWindowHandle) } 20) "Rocker's window closed"
+          }
+          function Test-Installed($When) {
+              Say (Test-Path -LiteralPath $program) "$($When): the program is in Program Files"
+              $version = (& "$env:ProgramFiles\Rocker\rocker-cli.exe" --version) -join ' '
+              Say ($version -match '\d+\.\d+\.\d+') "$($When): it says it's $version"
+              $listed = Get-ItemProperty $entry -ErrorAction SilentlyContinue
+              Say ($listed.DisplayName -eq 'Rocker') "$($When): Installed apps lists $($listed.DisplayName) $($listed.DisplayVersion)"
+              Say (Get-ScheduledTask Rocker -ErrorAction SilentlyContinue) "$($When): it starts at sign-in"
+              Say ((Get-ChildItem $start -Filter *.lnk -ErrorAction SilentlyContinue).Count -ge 7) "$($When): it's in the Start menu"
+              Say (Until { Get-Process Rocker -ErrorAction SilentlyContinue } 20) "$($When): it's running"
+              $version
+          }
+          function Remove-Rocker {
+              $line = (Get-ItemProperty $entry).UninstallString
+              Write-Host "Removing it with: $line"
+              cmd /c $line | Out-Host
+              Say ($LASTEXITCODE -eq 0) "removing it ended with $LASTEXITCODE"
+              Say (-not (Test-Path -LiteralPath $program)) 'the program is gone'
+              Say (-not (Test-Path $entry)) "Installed apps doesn't list it"
+              Say (-not (Get-ScheduledTask Rocker -ErrorAction SilentlyContinue)) 'the sign-in task is gone'
+              Say (-not (Test-Path $start)) "it's gone from the Start menu"
+              Say (-not (Get-Process Rocker* -ErrorAction SilentlyContinue)) 'nothing of it is running'
+          }
+          function Start-Quietly {
+              $ran = Start-Process new/Rocker-Setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES', "/LOG=$PWD\setup.log" -PassThru
+              if (-not $ran.WaitForExit(300000)) { Say $false 'Setup ended within five minutes'; return -1 }
+              $ran.ExitCode
+          }
+
+          Say (-not (Test-Path -LiteralPath $program)) "Rocker isn't here at the start"
+          if ($env:WAY -eq 'setup') {
+              # By hand: Install, then Finish, which opens it.
+              $setup = Start-Process new/Rocker-Setup.exe -PassThru
+              Say (Until { Find-Window '^Setup' } 30) 'Setup came up'
+              Start-Sleep 2; Save-Picture '1-ready'
+              Push-Button '^Setup' 'License'
+              Say (Until { Get-Process notepad -ErrorAction SilentlyContinue | Where-Object MainWindowHandle } 20) 'License opens the license'
+              Start-Sleep 2; Save-Picture '2-license'
+              Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process
+              Push-Button '^Setup' 'Install'
+              Start-Sleep 2; Save-Picture '3-installing'
+              Say (Until { Test-Path -LiteralPath $program } 90) 'it was copied'
+              $are = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Finish')
+              Say (Until { (Find-Window '^Setup')?.FindFirst('Descendants', $are) } 90) 'Setup got to the end'
+              Start-Sleep 1; Save-Picture '4-finished'
+              Push-Button '^Setup' 'Finish'
+              Say ($setup.WaitForExit(30000) -and $setup.ExitCode -eq 0) "Setup ended with $($setup.ExitCode)"
+              Say (Show-Rocker) "Rocker's window opened from the last page"
+              Start-Sleep 5; Save-Picture '5-rocker'
+              $first = Test-Installed 'by hand'
+              # With its window open, a silent run has to say no and change nothing.
+              $code = Start-Quietly
+              Say ($code -notin 0, -1) "with Rocker's window open, a silent run ended with $code"
+              Say (Select-String -Path setup.log -Pattern 'Close its window' -Quiet) 'its log says why'
+              Close-Rocker
+              $code = Start-Quietly
+              Say ($code -eq 0) "a second silent run ended with $code"
+              Remove-Rocker
+              # The update people will do: an older release, then this one.
+              powershell -NoProfile -ExecutionPolicy Bypass -File old\rocker\app\install.ps1 -NoBuild | Out-Host
+              $old = Test-Installed 'the older release'
+              $code = Start-Quietly
+              Say ($code -eq 0) "the update ended with $code"
+              $now = Test-Installed 'the update'
+              Say ($now -ne $old -and $now -eq $first) "it went from $old to $now"
+              Remove-Rocker
+              Say (-not (Get-ChildItem $env:TEMP -Directory -Filter 'is-*.tmp')) 'Setup left nothing in the temporary folder'
+          } else {
+              $shell = if ($env:WAY -match 'Windows') { 'powershell' } else { 'pwsh' }
+              $line = "irm https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/main/get.ps1 | iex"
+              & $shell -NoProfile -Command $line | Tee-Object -Variable said | Out-Host
+              Say ("$said" -match 'Rocker is ready') "the line ended with $LASTEXITCODE and said it's ready"
+              $first = Test-Installed 'the line'
+              Start-Process $program
+              Say (Show-Rocker) "Rocker's window opened"
+              Start-Sleep 5; Save-Picture '1-rocker'
+              & $shell -NoProfile -Command $line | Tee-Object -Variable said | Out-Host
+              Say ("$said" -match 'Close its window' -and "$said" -notmatch 'is ready') 'with the window open, it says to close it'
+              Close-Rocker
+              & $shell -NoProfile -Command $line | Tee-Object -Variable said | Out-Host
+              Say ("$said" -match 'Rocker is ready') 'the same line again is fine'
+              Remove-Rocker
+              Say (-not (Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'rocker-*')) 'the download was deleted'
+          }
+          if ($wrong.Count) { Save-Picture 'at-the-end'; throw "FAILED: $($wrong -join '; ')" }
+          'All of it passed'
+      - name: Setup's log
+        if: always() && matrix.way == 'setup'
+        shell: pwsh
+        run: if (Test-Path setup.log) { Get-Content setup.log -Tail 60 }
+      - name: Keep the pictures for a day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures from ${{ matrix.way }}
+          path: pictures
+          retention-days: 1
+          if-no-files-found: ignore
