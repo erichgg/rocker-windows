@@ -1688,11 +1688,14 @@ if ($DryRun) {
     if ($needsMachine) { [void]$would.Add('program') }
     if ($carry.Count) { [void]$would.Add('data-moved') }
     if ($takesOverShortcut) { [void]$would.Add('ctrl-shift-esc') }
+    # First install creates settings unless the migration already brings them along.
+    $newSettings = -not (Test-Path -LiteralPath $kept) -and @($carry | ForEach-Object Name) -notcontains 'settings.json'
+    if ($newSettings -or $Settings -or $Clipboard -or $EnableMic) { [void]$would.Add('settings') }
     $would.AddRange(@('shortcuts', 'sign-in-task'))
-    if ($Settings -or $Clipboard -or $EnableMic) { [void]$would.Add('settings') }
+    $create = if ($newSettings) { ' It would also create settings.json.' } else { '' }
     $ask = if ($needsMachine) { "Windows would ask once, to put the program and its shortcuts in place." } else { "Windows wouldn't ask anything, because this version is already in $programs." }
     $move = if ($carry.Count) { " Then $($carry.Count) things of his move from $($at.Was) to $data ($(@($carry | ForEach-Object { $_.Name }) -join ', ')), and $was's sign-in task, shortcuts, and Ctrl+Shift+Esc are taken over." } else { '' }
-    Set-Plan "It would install $Exe. $ask$move Then the sign-in task $name and the shortcuts are written$(if (-not $NoStart) { ", and $name starts in the tray" })."
+    Set-Plan "It would install $Exe. $ask$move$create Then the sign-in task $name and the shortcuts are written$(if (-not $NoStart) { ", and $name starts in the tray" })."
 }
 if ($needsMachine) { Assert-CanBeAdministrator "put $name in Program Files" }
 if ($DryRun) { Done 0 'Nothing was changed.' }
