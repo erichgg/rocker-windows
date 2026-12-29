@@ -1,0 +1,188 @@
+# Starts Rocker on a clean Windows machine from GitHub, takes a picture of each page, and closes it. Started by hand only.
+#   gh workflow run try-release.yml -f tag=v0.2.0 -f sha256=<the x64 ZIP's hash>     tries the ZIP in that release, or in a draft
+#   gh workflow run try-release.yml -f tag=v0.1.0                                    builds that tag's source and tries that
+# It fails if a page doesn't open or close, or if a Rocker process is left. A pass doesn't say the pages look right, so look at
+# the pictures. They're kept for one day.
+name: Try a release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.2.0
+        required: true
+      sha256:
+        description: The x64 ZIP's SHA-256. Leave it empty to build the tag's source instead
+        required: false
+        default: ''
+permissions:
+  contents: write # GitHub shows a draft release only to somebody who can write. Only the download step gets the token.
+jobs:
+  try:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      TAG: ${{ inputs.tag }}
+      SHA: ${{ inputs.sha256 }}
+    steps:
+      - name: Check what was asked for
+        shell: pwsh
+        run: |
+          if ($env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'The tag looks like v0.2.0' }
+          if ($env:SHA -and $env:SHA -cnotmatch '^[0-9a-f]{64}$') { throw 'The SHA-256 is 64 characters, 0 to 9 and a to f' }
+      - name: Download the ZIP, check it, and unzip it
+        if: inputs.sha256 != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "rocker-windows-$($env:TAG.Substring(1))-x64.zip"
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern $zip --dir download
+          if ($LASTEXITCODE) { throw "No $zip in that release" }
+          $got = (Get-FileHash "download/$zip" -Algorithm SHA256).Hash.ToLower()
+          "SHA-256 $got"
+          if ($got -cne $env:SHA) { throw "That isn't the ZIP that was asked for" }
+          Expand-Archive "download/$zip" rocker
+      - name: Build the tag's source
+        if: inputs.sha256 == ''
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch $env:TAG "https://github.com/$env:GITHUB_REPOSITORY" rocker
+          if ($LASTEXITCODE) { throw 'No such tag' }
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File rocker/app/build.ps1 -Public
+          if ($LASTEXITCODE) { throw 'It did not build' }
+      - name: Open each page, take its picture, and close it
+        shell: python
+        run: |
+          import ctypes as c, os, struct, subprocess, sys, time, zlib
+          from ctypes import wintypes as w
+          u, g, k = c.WinDLL("user32"), c.WinDLL("gdi32"), c.WinDLL("kernel32")
+          P = c.c_void_p
+          for f, kinds in ((u.GetDC, [P]), (g.CreateCompatibleDC, [P]), (g.CreateCompatibleBitmap, [P, c.c_int, c.c_int]), (g.SelectObject, [P, P]),
+                           (u.CreateWindowExW, [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD] + [c.c_int] * 4 + [P] * 4)):
+              f.restype, f.argtypes = P, kinds
+          g.BitBlt.argtypes = [P] + [c.c_int] * 4 + [P, c.c_int, c.c_int, w.DWORD]
+          g.GetDIBits.argtypes = [P, P, w.UINT, w.UINT, P, P, w.UINT]
+          g.DeleteObject.argtypes = g.DeleteDC.argtypes = [P]
+          u.ReleaseDC.argtypes = [P, P]
+          u.PrintWindow.argtypes = [P, P, w.UINT]
+          u.PostMessageW.argtypes = [P, w.UINT, P, P]
+          u.GetWindowRect.argtypes = [P, P]
+          u.GetWindowThreadProcessId.argtypes = [P, P]
+          u.IsWindowVisible.argtypes = u.UpdateWindow.argtypes = u.DestroyWindow.argtypes = [P]
+          u.GetWindowTextW.argtypes = [P, w.LPWSTR, c.c_int]
+          u.SetProcessDPIAware()
+          exe = os.path.abspath("rocker/app/target/release/rocker.exe")
+          os.makedirs("pictures", exist_ok=True)
+          wrong = []
+
+          def say(good, what):
+              print("ok  " if good else "FAIL", what, flush=True)
+              good or wrong.append(what)
+              return good
+
+          def until(what, seconds):
+              end = time.monotonic() + seconds
+              while True:
+                  got = what()
+                  if got or time.monotonic() > end:
+                      return got
+                  time.sleep(0.05)
+
+          def rockers():
+              rows = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace").stdout.splitlines()
+              return {int(r.split('","')[1]): r.split('","')[0].strip('"') for r in rows if r.lower().startswith('"rocker')}
+
+          def windows():
+              ours, found = rockers(), []
+              @c.WINFUNCTYPE(w.BOOL, P, w.LPARAM)
+              def each(x, _):
+                  pid, r, text = w.DWORD(), w.RECT(), c.create_unicode_buffer(99)
+                  u.GetWindowThreadProcessId(x, c.byref(pid))
+                  u.GetWindowRect(x, c.byref(r))
+                  u.GetWindowTextW(x, text, 99)
+                  if pid.value in ours and u.IsWindowVisible(x) and r.right - r.left > 100 and r.bottom - r.top > 100:
+                      found.append((x, text.value, r.right - r.left, r.bottom - r.top))
+                  return True
+              u.EnumWindows(each, 0)
+              return found
+
+          def picture(name, window=None, wide=0, high=0):
+              """The window, or the whole screen without one. It's how many different colours were in it."""
+              wide, high = wide or u.GetSystemMetrics(0), high or u.GetSystemMetrics(1)
+              screen = u.GetDC(None)
+              dc, bits = g.CreateCompatibleDC(screen), g.CreateCompatibleBitmap(screen, wide, high)
+              g.SelectObject(dc, bits)
+              u.PrintWindow(window, dc, 2) if window else g.BitBlt(dc, 0, 0, wide, high, screen, 0, 0, 0xCC0020)
+              raw = c.create_string_buffer(wide * high * 4)
+              g.GetDIBits(dc, bits, 0, high, raw, struct.pack("<IiiHHIIiiII", 40, wide, -high, 1, 32, 0, 0, 0, 0, 0, 0), 0)
+              g.DeleteDC(dc), g.DeleteObject(bits), u.ReleaseDC(None, screen)
+              b = raw.raw
+              rgb = bytearray(wide * high * 3)
+              rgb[0::3], rgb[1::3], rgb[2::3] = b[2::4], b[1::4], b[0::4]
+              lines = b"".join(b"\0" + rgb[y * wide * 3:(y + 1) * wide * 3] for y in range(high))
+              part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+              with open(f"pictures/{name}.png", "wb") as f:
+                  f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(lines)) + part(b"IEND", b""))
+              return len({b[i:i + 4] for i in range(0, len(b), 4)})
+
+          # A plain window of Windows' own, to know whether this machine can show one at all.
+          plain = u.CreateWindowExW(8, "STATIC", "plain", 0x90000000, 20, 20, 300, 200, None, None, None, None)
+          u.UpdateWindow(plain)
+          time.sleep(1)
+          seen = picture("0-this-machine")
+          u.DestroyWindow(plain)
+          print(f"This machine's screen is {u.GetSystemMetrics(0)} by {u.GetSystemMetrics(1)}, with {seen} colours in its picture", flush=True)
+          if seen < 2:
+              print("This machine can't show a window, so this says nothing about Rocker")
+              sys.exit(3)
+
+          print(subprocess.run([os.path.join(os.path.dirname(exe), "rocker-cli.exe"), "--version"], capture_output=True, text=True).stdout.strip())
+          say(not rockers(), "no Rocker is running before the start")
+          started = []
+          try:
+              for n, tool in enumerate(("pc", "disk", "apps", "search", "clipboard", "volume", "settings"), 1):
+                  if tool == "settings":  # it has no --open of its own, so it's opened by its number, with the icon by the clock ended
+                      done = subprocess.run([exe, "--quit"], timeout=60)
+                      say(done.returncode == 0, f"--quit ended with {done.returncode}")
+                      if not say(until(lambda: not rockers(), 20), "turned off, nothing of Rocker is left"):
+                          print("    left:", rockers())
+                          break
+                  began = time.monotonic()
+                  started.append(subprocess.Popen([exe, "--window", "8"] if tool == "settings" else [exe, "--open", tool]))
+                  open_now = until(windows, 45)
+                  if not say(open_now, f"{tool}: a window came up after {time.monotonic() - began:.1f} s"):
+                      picture(f"{n}-{tool}-nothing")
+                      continue
+                  time.sleep(6)
+                  picture(f"{n}-{tool}-screen")
+                  open_now = windows()
+                  say(open_now, f"{tool}: it's still up 6 s later")
+                  for i, (x, title, wide, high) in enumerate(open_now):
+                      colours = picture(f"{n}-{tool}" + (f"-{i + 1}" if i else ""), x, wide, high)
+                      say(colours > 20, f"{tool}: '{title}' is {wide} by {high}, with {colours} colours in it")
+                  for x, *_ in open_now:
+                      u.PostMessageW(x, 0x10, None, None)
+                  say(until(lambda: not windows(), 20), f"{tool}: it closed")
+                  time.sleep(1)
+              say(until(lambda: not rockers(), 20), "at the end, nothing of Rocker is left")
+              for p in started:
+                  if p.poll() not in (0, None):
+                      say(False, f"a start ended with {p.returncode & 0xFFFFFFFF:#x}")
+          finally:
+              left = rockers()
+              print("Left:", left or "nothing")
+              for pid in left:
+                  subprocess.run(["taskkill", "/f", "/pid", str(pid)], capture_output=True)
+              for folder, _, names in os.walk("rocker"):
+                  if "desk.log" in names and "src" not in folder:
+                      print("---- Rocker's own log\n" + open(os.path.join(folder, "desk.log"), encoding="utf-8", errors="replace").read()[-6000:])
+          print("FAILED: " + "; ".join(wrong) if wrong else "All of it passed")
+          sys.exit(bool(wrong))
+      - name: Keep the pictures for a day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 1
+          if-no-files-found: ignore
