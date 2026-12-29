@@ -179,12 +179,12 @@ jobs:
               winget validate --manifest manifest | Tee-Object -Variable said | Out-Host
               Say ("$said" -match 'validation succeeded') "winget's own check passed"
               # winget marks what comes from Microsoft's own list as trusted, and what comes from a file as downloaded. So Windows warns
-              # about an unsigned Setup here and not there. This throwaway machine goes without the big warning, to try what's after it.
+              # about an unsigned Setup here and not there. This throwaway machine goes without both warnings, to try what's after them.
               New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Force | New-ItemProperty -Name EnableSmartScreen -Value 0 -PropertyType DWord -Force | Out-Null
+              New-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Force | New-ItemProperty -Name LowRiskFileTypes -Value '.exe' -Force | Out-Null
               # With a limit, because winget waits for as long as Setup does.
               $asked = 'install', '--manifest', "$PWD\manifest", '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--log', "$PWD\setup.log", '--verbose-logs'
               $ran = Start-Process winget $asked -PassThru -NoNewWindow
-              Push-Button '^Open File' 'Run' # the smaller warning that's left, for the same reason
               if (-not $ran.WaitForExit(120000)) {
                   Save-Picture '1-stuck'
                   Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'winget|Rocker|powershell|AppInstaller|Setup|conhost|cmd' } | Sort-Object CreationDate |
