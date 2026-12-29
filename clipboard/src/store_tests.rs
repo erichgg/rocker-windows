@@ -231,11 +231,52 @@ fn forgetting_is_finished_when_it_was_cut_off() {
     fs::write(f.file(LISTS[1]), &old[1]).unwrap();
     assert!(f.has(&sealed));
     // And a picture whose copy never got into a list.
-    fs::write(f.file("777.clip"), b"left behind").unwrap();
+    let id = *s_ids(&f).last().unwrap();
+    fs::copy(f.file(&format!("{id}.clip")), f.file("777.clip")).unwrap();
     let s = f.open();
     assert_eq!(s.len(), 3);
     assert!(!f.has(&sealed), "it wasn't cleared");
     assert_eq!(f.sides(), 1);
+}
+
+/// The numbers of the files beside the list, in order.
+fn s_ids(f: &Folder) -> Vec<u64> {
+    let mut ids: Vec<u64> = fs::read_dir(&f.0).unwrap().flatten().filter_map(|f| number(&f.path())).collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn what_we_wrote_always_goes_and_what_somebody_else_did_never_does() {
+    let f = Folder::new("strangers");
+    let mut s = f.open();
+    let big = |n| (head(n), vec![(Part::Html, vec![7; 9000])]);
+    let (one, side) = big(1);
+    let id = s.add(one, side, T0).unwrap();
+    drop(s);
+    let whole = fs::read(f.file(&format!("{id}.clip"))).unwrap();
+    // Not in any list, however much of it got onto the disk, or was cleared before the power went.
+    for (n, len) in [(900, whole.len()), (901, 4096), (902, 40), (903, 5), (904, 3), (905, 1), (906, 0)] {
+        fs::write(f.file(&format!("{n}.clip")), &whole[..len]).unwrap();
+    }
+    let mut cleared = whole.clone();
+    cleared[..5000].fill(0);
+    fs::write(f.file("907.clip"), cleared).unwrap();
+    let his = [("3.clip", "his own"), ("1000.clip", "\u{89}PNG"), ("notes.clip", "his"), ("5-notes.locked", "his"), ("letter.locked", "his")];
+    let there = || his.iter().all(|(name, text)| fs::read_to_string(f.file(name)).is_ok_and(|t| t == *text));
+    his.iter().for_each(|(name, text)| fs::write(f.file(name), text).unwrap());
+    let mut s = f.open();
+    assert_eq!(s_ids(&f), [id, 3, 1000]);
+    // A new one never takes the number, and so the place, of a file of his.
+    let (two, side) = big(2);
+    assert_eq!(s.add(two, side, T0).unwrap(), 1001);
+    s.expire(T0 + WEEK, WEEK).unwrap();
+    assert!(there() && s.is_empty());
+    let (three, side) = big(3);
+    s.add(three, side, T0).unwrap();
+    s.wipe().unwrap();
+    assert!(there());
+    assert_eq!(s_ids(&f), [3, 1000]);
 }
 
 #[test]

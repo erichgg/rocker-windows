@@ -81,8 +81,14 @@ pub fn words(now: &Now, at: SystemTime, clock: &dyn Fn(SystemTime) -> String) ->
     } else {
         match hear.len() {
             0 if now.apps.iter().any(|a| now.hears(a) == Hears::DiscordUnknown) => {
-                (Tone::Good, "Discord has the mic open".into(), "Can’t tell if you’re muted in Discord".into())
+                let sub = match now.discord_was {
+                    Some(true) => "Open its window to see if you still are",
+                    Some(false) => "Open its window to see if you are now",
+                    None => "Open its window to see if you're muted",
+                };
+                (Tone::Good, now.about_discord().unwrap_or_default().into(), sub.into())
             }
+            0 if now.apps.iter().any(|a| now.hears(a) == Hears::MutedInDiscord) => (Tone::Good, "You're muted in Discord".into(), on(now)),
             0 => (Tone::Good, "Nobody's listening".into(), on(now)),
             1 => (Tone::Bad, "1 app is listening".into(), on(now)),
             n => (Tone::Bad, format!("{n} apps are listening"), on(now)),
@@ -118,7 +124,15 @@ fn line(now: &Now, app: &App, at: SystemTime) -> Line {
     let (says, dot) = match (app.state, now.hears(app)) {
         (State::Closed, _) => ("Mic closed".into(), Dot::Closed),
         (State::Open, _) => ("Open, not listening".into(), Dot::Open),
-        (State::Listening, Hears::DiscordUnknown) => ("Open, mute unknown".into(), Dot::Open),
+        (State::Listening, Hears::MutedInDiscord) => ("Muted in Discord".into(), Dot::Open),
+        (State::Listening, Hears::DiscordUnknown) => {
+            let was = match now.discord_was {
+                Some(true) => "Was muted in Discord",
+                Some(false) => "Wasn't muted in Discord",
+                None => "Mic open",
+            };
+            (was.into(), Dot::Open)
+        }
         (State::Listening, Hears::Silence) => ("Gets silence".into(), Dot::Open),
         (State::Listening, Hears::ProbablySilence) => ("Should get silence".into(), Dot::Open),
         (State::Listening, _) => (app.since.and_then(|s| at.duration_since(s).ok()).and_then(long).map_or("Listening".into(), |l| format!("Listening, {l}")), Dot::Listening),
@@ -188,7 +202,23 @@ mod tests {
         let w = say(&n);
         assert_eq!((w.face, w.tone, w.lines[0].dot), (Face::On, Tone::Good, Dot::Open));
         assert_eq!(w.head, "Discord has the mic open");
-        assert!(w.sub.contains("Can’t tell"));
+        assert!(w.sub.contains("Open its window"));
+        n.discord = Some(true);
+        let w = say(&n);
+        assert_eq!((w.face, w.tone, w.head.as_str(), w.lines[0].says.as_str(), w.lines[0].dot), (Face::On, Tone::Good, "You're muted in Discord", "Muted in Discord", Dot::Open));
+        n.discord = Some(false);
+        let w = say(&n);
+        assert_eq!((w.face, w.tone, w.head.as_str(), w.lines[0].dot), (Face::Live, Tone::Bad, "1 app is listening", Dot::Listening));
+        n.discord = None;
+        for (was, head, line) in [(true, "You were muted in Discord", "Was muted in Discord"), (false, "You weren't muted in Discord", "Wasn't muted in Discord")] {
+            n.discord_was = Some(was);
+            let w = say(&n);
+            assert_eq!((w.face, w.tone, w.head.as_str(), w.lines[0].says.as_str(), w.lines[0].dot), (Face::On, Tone::Good, head, line, Dot::Open));
+        }
+        // Two of them, and either could be the one that's muted.
+        n.apps.push(n.apps[0].clone());
+        assert!(n.discord_listening().is_none());
+        n.apps.pop();
         n.apps.push(app("Recorder", State::Listening));
         let w = say(&n);
         assert_eq!((w.face, w.head.as_str()), (Face::Live, "1 app is listening"));

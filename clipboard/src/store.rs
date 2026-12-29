@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::lock::Key;
+use crate::lock::{EXTRA, Key};
 
 /// The most text kept in the list itself, which is also how far a search looks.
 pub const HEAD: usize = 64 << 10;
@@ -445,10 +445,12 @@ impl Store {
     fn tidy(&mut self) {
         for f in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let path = f.path();
-            let end = path.extension().unwrap_or_default().to_string_lossy().into_owned();
-            let id = path.file_stem().and_then(|s| s.to_str()?.parse::<u64>().ok());
-            if end == "clip" && id.is_some_and(|id| !self.all.contains_key(&id)) {
+            let Some(id) = number(&path).filter(|id| !self.all.contains_key(id)) else { continue };
+            if ours(&path).unwrap_or(false) {
                 let _ = shred(&path);
+            } else if id < u64::MAX / 2 {
+                // Somebody else's file has this number, so nothing of ours is ever written over it.
+                self.next = self.next.max(id + 1);
             }
         }
     }
@@ -619,8 +621,7 @@ impl Store {
         // Nobody can open what was set aside. It only waits this long in case Windows can again.
         for f in fs::read_dir(&self.folder)?.flatten() {
             let path = f.path();
-            let since = path.file_name().and_then(|n| n.to_str()?.strip_suffix(".locked")?.split('-').next()?.parse::<u64>().ok());
-            if since.is_some_and(|s| s + keep <= now) {
+            if aside(&path).is_some_and(|s| s + keep <= now) {
                 shred(&path)?;
             }
         }
@@ -698,6 +699,10 @@ impl Store {
         self.all.iter().map(|(&id, e)| (id, e.state)).collect()
     }
 
+    pub(crate) fn state(&self, id: u64) -> Option<State> {
+        self.all.get(&id).map(|entry| entry.state)
+    }
+
     /// Read just one row, trying the second list if the first is damaged.
     pub(crate) fn one(&mut self, id: u64) -> Option<Head> {
         let entry = self.all.get(&id)?;
@@ -735,6 +740,7 @@ impl Store {
 
     /// Delete every file there is and start again with a new key, so nothing that was here can ever be read.
     pub fn wipe(&mut self) -> io::Result<()> {
+        let listed: Vec<u64> = self.all.keys().copied().collect();
         // What this can't clear is tried again below, and said if it still can't be.
         let _ = self.clear(true);
         self.all.clear();
@@ -749,7 +755,7 @@ impl Store {
         for f in fs::read_dir(&self.folder)?.flatten() {
             let path = f.path();
             // settings.new belongs to a concurrent preference save.
-            if (path.extension().is_some_and(|e| e == "clip" || e == "locked")
+            if (number(&path).is_some_and(|id| listed.contains(&id) || ours(&path).unwrap_or(true)) || aside(&path).is_some()
                 || LISTS.iter().any(|name| path == self.folder.join(name).with_extension("new")))
                 && let Err(e) = shred(&path)
             {
@@ -789,6 +795,28 @@ fn read_part(path: &Path, key: &Key, id: u64, want: Part) -> Option<Vec<u8>> {
     }
 }
 
+/// The number in the name of a file beside the list: "12.clip".
+fn number(path: &Path) -> Option<u64> {
+    path.file_name()?.to_str()?.strip_suffix(".clip")?.parse().ok()
+}
+
+/// When a file was set aside, by the name `set_aside` gives it: "1800000000-a.clips.locked".
+fn aside(path: &Path) -> Option<u64> {
+    let (since, name) = path.file_name()?.to_str()?.strip_suffix(".locked")?.split_once('-')?;
+    (LISTS.contains(&name) || number(Path::new(name)).is_some()).then(|| since.parse().ok())?
+}
+
+/// Whether we wrote this file beside the list, by how it starts: which part comes first, and how long that is. One that was
+/// cut off or partly cleared counts too, so nothing that was ever copied stays behind. app\install.ps1 goes by the same.
+fn ours(path: &Path) -> io::Result<bool> {
+    if path.is_dir() {
+        return Ok(false);
+    }
+    let mut head = Vec::new();
+    patiently(|| File::open(path))?.take(4096).read_to_end(&mut head)?;
+    Ok(head.iter().all(|b| *b == 0) || matches!(head[0], 1..=5) && u32_at(&head, 1).is_none_or(|len| len as usize >= EXTRA))
+}
+
 /// Zeros over all of it, and then it's deleted.
 fn shred(path: &Path) -> io::Result<()> {
     let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
@@ -811,7 +839,7 @@ fn shred(path: &Path) -> io::Result<()> {
 fn set_aside(folder: &Path, now: u64) -> io::Result<()> {
     for f in fs::read_dir(folder)?.flatten() {
         let path = f.path();
-        if path.extension().is_some_and(|e| e == "clips" || e == "clip") {
+        if LISTS.iter().any(|l| path.ends_with(l)) || number(&path).is_some() && ours(&path)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             patiently(|| fs::rename(&path, folder.join(format!("{now}-{name}.locked"))))?;
         }

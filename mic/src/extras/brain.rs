@@ -211,8 +211,9 @@ impl Brain {
         let (tone, sub) = match hear[..] {
             _ if now.mics.is_empty() => (Tone::Good, "No mic plugged in. The next one starts on".to_string()),
             [] if now.apps.iter().any(|a| now.hears(a) == Hears::DiscordUnknown) => {
-                (Tone::Good, "Discord has the mic open. Mute unknown".into())
+                (Tone::Good, if now.discord_was == Some(true) { "You were muted in Discord" } else { "Open Discord to see if you're muted there" }.into())
             }
+            [] if now.apps.iter().any(|a| now.hears(a) == Hears::MutedInDiscord) => (Tone::Good, "You're muted in Discord".into()),
             [] => (Tone::Good, "Nobody's listening".into()),
             [one] => (Tone::Bad, format!("{one} is listening")),
             _ => (Tone::Bad, format!("{} apps are listening", hear.len())),

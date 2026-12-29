@@ -45,11 +45,47 @@ pub fn ask(save_as: Option<&str>, then: impl FnOnce(PathBuf) + Send + 'static) {
     });
 }
 
+/// The optional PC map lives beside the other per-user programs. Tests
+/// only check their own folder, even when PC map really is installed.
+pub fn pc_map() -> Option<PathBuf> {
+    let root = fake::folder().or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
+    let exe = root.join(r"Programs\PC map\PC map.exe");
+    (exe.is_absolute() && exe.is_file()).then_some(exe)
+}
+
+/// Whether the installed map can open on its library. Its installer leaves this file once it can.
+pub fn library() -> bool {
+    pc_map().is_some_and(|exe| exe.with_file_name("library.ready").is_file())
+}
+
+/// Check again at the click in case it's been removed since the window opened.
+/// A second start brings its own window back to the front, on the view it was asked for.
+pub fn open_pc_map(library: bool) -> std::io::Result<bool> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Some(exe) = pc_map() else { return Ok(false) };
+    if let Some(folder) = fake::folder() {
+        fake::note(&folder, if library { "open Library" } else { "open PC map" });
+        return Ok(true);
+    }
+    match Command::new(exe).args(library.then_some("--library")).creation_flags(0x0800_0000)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The page of Windows settings with the switch for each icon by the clock.
 pub fn open_taskbar_settings() {
+    open_settings("ms-settings:taskbar");
+}
+
+/// A page of Windows settings, by its own name.
+pub fn open_settings(page: &str) {
     if let Some(folder) = fake::folder() {
-        let _ = std::fs::write(folder.join("opened.txt"), "ms-settings:taskbar");
+        let _ = std::fs::write(folder.join("opened.txt"), page);
         return;
     }
-    unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide("ms-settings:taskbar").as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(page).as_ptr(), null(), null(), SW_SHOWNORMAL) };
 }

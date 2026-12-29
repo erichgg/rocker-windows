@@ -13,6 +13,9 @@ pub const USE_WINDOWS: usize = 4;
 pub const FRAME: usize = 5;
 pub const DEFER: usize = 18;
 pub const RUNNING_NOW: usize = 19;
+pub const STORAGE: usize = 26;
+pub const INSTALLED_APPS: usize = 27;
+pub const SETTINGS: usize = 28;
 pub const TRAY_LOSS: &str = "taskbar-tray-loss.txt";
 
 // The watcher confirms that both owners are responding before taking the bar.

@@ -73,12 +73,15 @@ fn dock_process(h: Host) -> Option<HANDLE> {
 }
 
 thread_local! {
+    static ENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SIGNING_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 const CHANGE: u32 = WM_APP + 90;
 unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     unsafe {
         match m {
+            WM_QUERYENDSESSION => ENDING.set(true),
+            WM_ENDSESSION if a.0 == 0 => ENDING.set(false),
             WM_ENDSESSION if a.0 != 0 => {
                 SIGNING_OUT.set(true);
                 PostQuitMessage(1);
@@ -215,7 +218,7 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
         use windows::Win32::UI::HiDpi::*;
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let lock = Lock::take(fake)?;
+    let mut lock = Some(Lock::take(fake)?);
     let path = home.join(host::MARKER);
     let mut shell = Shell::new(&path, fake);
     let mut policy = Recovery::default();
@@ -245,7 +248,7 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
             .ok()?,
             RegisterWindowMessageW(w!("TaskbarCreated")),
             [
-                OpenProcess(PROCESS_SYNCHRONIZE, false, tray.pid).ok()?,
+                OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, tray.pid).ok()?,
                 dock_process(dock)?,
             ],
         )
@@ -458,17 +461,29 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 }
                 match m.message {
                     host::PEEK if m.lParam.0 == dock.window => {
-                        // Explorer may already have slid away on its own.
-                        // A second press always brings it back.
-                        drop(peek.take());
-                        peek = shell
-                            .unclip()
-                            .then(|| crate::peek::Peek::begin(window, fake != 0, shell.current()))
-                            .flatten();
-                        if peek.is_none() {
+                        if peek.take().is_some() {
+                            if shell.unchanged() && !shell.hide(None) { busy.get_or_insert(started.elapsed()); }
+                            continue;
+                        }
+                        let result = if !shell.unchanged() {
+                            Err("Explorer changed".to_string())
+                        } else {
+                            crate::peek::Peek::open(window, fake != 0, shell.current(), m.wParam.0)
+                        };
+                        if let Ok(watch) = result {
+                            peek = Some(watch);
+                        } else if let Err(reason) = result {
+                            crate::run::failed(home, "hidden icons", &reason);
                             unsafe {
                                 let _ = PostMessageW(Some(crate::watcher::window(dock)), host::PEEK_FAILED,
                                     WPARAM(0), LPARAM(window.0 as isize));
+                            }
+                            // Last resort only. Never lend a replacement shell or
+                            // put a bar over a game that started during discovery.
+                            if alive() && shell.unchanged() && (fake != 0 || !crate::run::game_in_front())
+                                && shell.unclip() {
+                                peek = crate::peek::Peek::fallback(window, fake != 0, shell.current());
+                                if peek.is_some() { continue; }
                             }
                             // hide() retries a slow Explorer for up to a second.
                             if shell.unchanged() && !shell.hide(None) {
@@ -569,10 +584,15 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
         policy.on(Event::Shutdown, 0);
         shutdown = true;
     }
+    let mut crash = None;
     if !shutdown && seconds == 0 && unsafe { WaitForSingleObject(handles[0], 0) } == WAIT_OBJECT_0 {
         // When the tray next starts it needs the time of loss, even if
         // the user waited hours before starting it again.
         policy.on(Event::TrayLost, started.elapsed().as_secs());
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(handles[0], &mut code) }.is_ok() && crashed(code) {
+            crash = Some(code);
+        }
         if let Ok(time) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             let _ = std::fs::write(home.join(host::TRAY_LOSS), time.as_secs().to_string());
         }
@@ -614,7 +634,7 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                 Some(HANDLE(1 as _)),
             );
         }
-        drop(lock);
+        drop(lock.take());
         if acknowledged { return_failed(tray, window); }
         if !shutdown && !SIGNING_OUT.get() && !taskbar::shutting_down() {
             restored = wait_for_shell(home, created, window, tray, marker);
@@ -661,6 +681,19 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
             "restored":restored,"restore_ms":began.elapsed().as_millis(),"elapsed_ms":started.elapsed().as_millis()});
         let _ = std::fs::write(home.join("dock-trial.json"), report.to_string());
     }
+    if let Some(code) = crash && restored && !chosen && !shutdown {
+        // A replacement watcher may already own a later handover if the
+        // old one had to wait for Explorer. Never compete with it.
+        if lock.is_none() { lock = Lock::take(fake); }
+        if lock.is_some() && !path.exists() && !ending() {
+            let result = reserve_restart(home);
+            // Let the new tray start its own watcher straight away.
+            drop(lock.take());
+            if !ending() {
+                restart_tray(home, tray.pid, code, result);
+            }
+        }
+    }
     Some(if chosen && restored && seconds == 0 {
         host::CHOSEN_WINDOWS
     } else if multiple {
@@ -676,6 +709,74 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
     } else {
         0
     })
+}
+
+fn ending() -> bool {
+    ENDING.get() || SIGNING_OUT.get() || taskbar::shutting_down()
+}
+
+fn crashed(code: u32) -> bool {
+    code == 101 || code >= 0x8000_0000
+}
+
+// Separate from the dock's own crash budget. Persist before starting a
+// replacement so even a crashing replacement can't form a restart loop.
+fn reserve_restart(home: &Path) -> std::io::Result<bool> {
+    use std::{fs, io::{Error, ErrorKind, Write}, time::{SystemTime, UNIX_EPOCH}};
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(Error::other)?.as_secs();
+    let stamp = home.join("taskbar-tray-restart.txt");
+    match fs::read_to_string(&stamp) {
+        Ok(last) => {
+            let last = last.parse::<u64>().map_err(Error::other)?;
+            if now.saturating_sub(last) < 600 { return Ok(false); }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = fs::File::create(stamp)?;
+    write!(f, "{now}")?;
+    f.sync_all()?;
+    Ok(true)
+}
+
+fn restart_tray(home: &Path, pid: u32, code: u32, reserved: std::io::Result<bool>) {
+    use std::os::windows::process::CommandExt;
+    let started = reserved.and_then(|allowed| {
+        if !allowed { return Ok(None); }
+        let app = std::env::current_exe()?.with_file_name("rocker.exe");
+        Command::new(app).arg("--tray").creation_flags(CREATE_NO_WINDOW.0)
+            .spawn().map(|child| Some(child.id()))
+    });
+    let result = match started {
+        Ok(Some(id)) => format!("restarted as {id}"),
+        Ok(None) => "restart skipped within ten minutes".into(),
+        Err(e) => format!("restart failed, Windows error {}", e.raw_os_error().unwrap_or_default()),
+    };
+    crate::run::record(home, &format!("tray {pid} crashed ({code:#010x}), {result}"));
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    #[test]
+    fn only_crash_codes_can_start_another_tray() {
+        for code in [0, 1, 32, 100, 102, 0x7fff_ffff] { assert!(!crashed(code)); }
+        for code in [101, 0x8000_0000, 0xc000_0409, u32::MAX] { assert!(crashed(code)); }
+    }
+
+    #[test]
+    fn restart_budget_outlives_the_watcher() {
+        let dir = std::env::temp_dir().join(format!("rocker-tray-budget-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(reserve_restart(&dir).unwrap());
+        assert!(!reserve_restart(&dir).unwrap());
+        let stamp = dir.join("taskbar-tray-restart.txt");
+        std::fs::write(&stamp, "0").unwrap();
+        assert!(reserve_restart(&dir).unwrap());
+        std::fs::remove_file(stamp).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
 
 pub fn command(args: &[String]) -> Option<i32> {

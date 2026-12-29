@@ -36,6 +36,11 @@ impl Day {
 
     /// The day a moment fell on here, from seconds since 1970. None for 0, which is "Windows didn't say".
     pub fn of_seconds(seconds: u32) -> Option<Day> {
+        Day::moment(seconds).map(|(day, _)| day)
+    }
+
+    /// The same, with the time as "19:20".
+    pub fn moment(seconds: u32) -> Option<(Day, String)> {
         if seconds == 0 {
             return None;
         }
@@ -44,7 +49,7 @@ impl Day {
         let (mut world, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
         // SAFETY: all three are plain values of ours that live through both calls. No time zone given means his own.
         unsafe { FileTimeToSystemTime(&time, &mut world).and_then(|()| SystemTimeToTzSpecificLocalTime(None, &world, &mut here)) }.ok()?;
-        Some(Day { year: here.wYear as i32, month: here.wMonth as u32, day: here.wDay as u32 })
+        Some((Day { year: here.wYear as i32, month: here.wMonth as u32, day: here.wDay as u32 }, format!("{:02}:{:02}", here.wHour, here.wMinute)))
     }
 
     /// "2026-12-26"

@@ -1,7 +1,7 @@
 // The Apps tab: how big each one is, when it was last opened, and whether it starts itself. After the approved
 // design/tools/tools.html?s=apps. The Rust side only fills and reads the global below.
 
-import { T, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
+import { T, I, Tip, Blank, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
 import { Pager, StripTab, Find, Line, Title, ToolIcons } from "shared.slint";
 
 export struct InstalledRow {
@@ -161,7 +161,7 @@ component List inherits Columns {
     }
     accessible-role: AccessibleRole.list;
     accessible-label: "Apps";
-    TouchArea {
+    Blank {
         scroll-event(e) => {
             Apps.first = clamp(Apps.first + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, root.all - root.fits));
             accept

@@ -1,0 +1,221 @@
+// The same components as the shortcut windows. Each page exists only while selected.
+import { T } from "parts.slint";
+import { ClipBody, ClipRow } from "../../clipboard/ui/clipboard.slint";
+import { SearchBody, SearchRow, Kid, Use, RecentFile } from "../../search/ui/search.slint";
+export { SearchRow, Kid, Use, RecentFile }
+
+export global Finder {
+    callback details();
+    callback availability-changed();
+    in-out property <int> focus-request;
+    callback sized(float, float, float);
+    callback refresh();
+    in-out property <string> typed;
+    in-out property <bool> reading;
+    in-out property <[SearchRow]> rows;
+    in-out property <[SearchRow]> pinned;
+    in-out property <bool> home;
+    in-out property <bool> all-apps;
+    in-out property <bool> power-open;
+    in-out property <string> confirm-power;
+    in-out property <int> power-choice;
+    in-out property <int> key-target;
+    in-out property <bool> app-detail;
+    in-out property <string> app-pin;
+    in-out property <bool> can-admin;
+    in-out property <bool> can-locate;
+    in-out property <image> app-icon;
+    in-out property <string> app-state;
+    in-out property <[RecentFile]> app-files;
+    in-out property <[Use]> memory;
+    in-out property <string> memory-total;
+    in-out property <int> from;
+    in-out property <int> chosen;
+    in-out property <int> count;
+    in-out property <int> left;
+    in-out property <string> note;
+    in-out property <string> trouble;
+    in-out property <bool> two;
+    in-out property <string> name;
+    in-out property <string> verb;
+    in-out property <string> place;
+    in-out property <string> changed;
+    in-out property <string> in-use;
+    in-out property <bool> is-file;
+    in-out property <string> text;
+    in-out property <image> picture;
+    in-out property <[Kid]> kids;
+    in-out property <int> more-kids;
+    in-out property <[Use]> uses;
+    callback edited();
+    callback move(int, bool);
+    callback pick(int);
+    callback do(string);
+    callback key(string);
+    callback escape();
+    callback apps();
+    callback power();
+    callback power-action(int);
+    callback app-action(string);
+    callback recent-action(int);
+}
+
+export component SearchPage inherits SearchBody {
+    in property <bool> covered;
+    clip: true;
+    property <int> focus-request: Finder.focus-request;
+    changed focus-request => { root.start(); }
+    property <length> rem: T.rem;
+    function measure() { Finder.sized(root.width / 1px, root.height / 1px, T.rem / 1px); }
+    changed width => { root.measure(); }
+    changed height => { root.measure(); }
+    changed rem => { root.measure(); }
+    init => { root.measure(); if (!root.covered) { root.start(); } }
+    typed <=> Finder.typed;
+    reading: Finder.reading;
+    rows: Finder.rows;
+    pinned: Finder.pinned;
+    home: Finder.home;
+    all-apps: Finder.all-apps;
+    power-open: Finder.power-open;
+    confirm-power: Finder.confirm-power;
+    power-choice: Finder.power-choice;
+    key-target: Finder.key-target;
+    app-detail: Finder.app-detail;
+    app-pin: Finder.app-pin;
+    can-admin: Finder.can-admin;
+    can-locate: Finder.can-locate;
+    app-icon: Finder.app-icon;
+    app-state: Finder.app-state;
+    app-files: Finder.app-files;
+    memory: Finder.memory;
+    memory-total: Finder.memory-total;
+    from: Finder.from;
+    chosen: Finder.chosen;
+    count: Finder.count;
+    left: Finder.left;
+    note: Finder.note;
+    trouble: Finder.trouble;
+    two: Finder.two;
+    name: Finder.name;
+    verb: Finder.verb;
+    place: Finder.place;
+    changed: Finder.changed;
+    in-use: Finder.in-use;
+    is-file: Finder.is-file;
+    text: Finder.text;
+    picture: Finder.picture;
+    kids: Finder.kids;
+    more-kids: Finder.more-kids;
+    uses: Finder.uses;
+    edited => { Finder.edited(); }
+    move(a, b) => { Finder.move(a, b); }
+    pick(a) => { Finder.pick(a); }
+    do(a) => { Finder.do(a); }
+    key(a) => { Finder.key(a); }
+    escape => { Finder.escape(); }
+    apps => { Finder.apps(); }
+    power => { Finder.power(); }
+    power-action(a) => { Finder.power-action(a); }
+    app-action(a) => { Finder.app-action(a); }
+    recent-action(a) => { Finder.recent-action(a); }
+}
+export { ClipRow }
+
+export global History {
+    in-out property <int> focus-request;
+    callback sized(float, float, float);
+    callback refresh();
+    in-out property <string> typed;
+    in-out property <[ClipRow]> rows;
+    in-out property <int> from;
+    in-out property <int> chosen;
+    in-out property <int> count;
+    in-out property <string> found;
+    in-out property <string> note;
+    in-out property <string> trouble;
+    in-out property <string> foot;
+    in-out property <int> copied;
+    in-out property <bool> offer;
+    in-out property <bool> on;
+    in-out property <bool> retry-off;
+    in-out property <bool> manage;
+    in-out property <bool> any;
+    in-out property <string> text;
+    in-out property <bool> is-colour;
+    in-out property <color> colour;
+    in-out property <image> picture;
+    in-out property <length> picture-wide;
+    in-out property <string> about;
+    in-out property <bool> pinned;
+    in-out property <int> keep;
+    in-out property <int> all;
+    in-out property <int> loose;
+    callback keep-firefox();
+    callback edited();
+    callback move(int, bool);
+    callback pick(int);
+    callback do(string);
+    callback escape();
+    callback turn(bool);
+    callback keep-for(int);
+    callback clear(bool);
+}
+
+export component ClipPage inherits ClipBody {
+    clip: true;
+    property <int> focus-request: History.focus-request;
+    changed focus-request => { root.start(); }
+    property <length> rem: T.rem;
+    function measure() { History.sized(root.width / 1px, root.height / 1px, T.rem / 1px); }
+    changed width => { root.measure(); }
+    changed height => { root.measure(); }
+    changed rem => { root.measure(); }
+    init => { root.measure(); root.start(); }
+    copy-only: true;
+    property <int> receipt: History.copied;
+    property <int> seen;
+    copied: root.receipt != 0 && root.receipt != root.seen;
+    changed receipt => {
+        if (root.receipt == 0) { root.seen = 0; }
+        else { back.restart(); }
+    }
+    back := Timer {
+        interval: 1500ms;
+        running: root.copied;
+        triggered => { root.seen = root.receipt; }
+    }
+    typed <=> History.typed;
+    rows: History.rows;
+    from: History.from;
+    chosen: History.chosen;
+    count: History.count;
+    found: History.found;
+    note: History.note;
+    trouble: History.trouble;
+    foot: History.foot;
+    offer: History.offer;
+    on: History.on;
+    retry-off: History.retry-off;
+    manage: History.manage;
+    any: History.any;
+    text: History.text;
+    is-colour: History.is-colour;
+    colour: History.colour;
+    picture: History.picture;
+    picture-wide: History.picture-wide;
+    about: History.about;
+    pinned: History.pinned;
+    keep: History.keep;
+    all: History.all;
+    loose: History.loose;
+    keep-firefox => { History.keep-firefox(); }
+    edited => { History.edited(); }
+    move(a, b) => { History.move(a, b); }
+    pick(a) => { History.pick(a); }
+    do(a) => { History.do(a); }
+    escape => { History.escape(); }
+    turn(a) => { History.turn(a); }
+    keep-for(a) => { History.keep-for(a); }
+    clear(a) => { History.clear(a); }
+}

@@ -90,9 +90,23 @@ pub fn write(home: &Path, lines: &[Line]) -> Result<()> {
         with_com(|| commit(None, &folder, lines))?;
     }
     // Only now, because the old menu needed them.
-    let old = fs::read_dir(&folder).map_err(failed)?.flatten().map(|f| f.path());
-    old.filter(|p| p.extension().is_some_and(|e| e == "ico") && !wanted.iter().any(|w| p.ends_with(w))).for_each(|p| drop(fs::remove_file(p)));
+    clear(&folder, &wanted).map_err(failed)
+}
+
+/// Takes away the squares the menu doesn't use now, and no other file.
+fn clear(folder: &Path, wanted: &[String]) -> std::io::Result<()> {
+    let old = fs::read_dir(folder)?.flatten().map(|f| f.path());
+    old.filter(|p| !wanted.iter().any(|w| p.ends_with(w)) && ours(p)).for_each(|p| drop(fs::remove_file(p)));
     Ok(())
+}
+
+/// Whether it's one of our squares: by its name, and by how each of them starts. One that was cut off can be empty.
+/// app\install.ps1 goes by the same.
+fn ours(path: &Path) -> bool {
+    let colour = |s: &str| s.len() == 6 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'));
+    let name = path.file_name().and_then(|n| n.to_str()?.strip_suffix(".ico")).unwrap_or_default();
+    let named = matches!(name, "off" | "rainbow") || (name.split('-').count() <= 2 && name.split('-').all(colour));
+    named && fs::read(path).is_ok_and(|b| b.starts_with(&[0, 0, 1, 0, 5, 0]) || b.iter().all(|b| *b == 0))
 }
 
 /// For the uninstaller.
@@ -237,6 +251,26 @@ mod tests {
         assert_eq!(quoted("Movie night"), r#""Movie night""#);
         assert_eq!(quoted(r#"a "b" c\"#), r#""a \"b\" c\\""#);
         assert_eq!(quoted(r#"a\"b"#), r#""a\\\"b""#);
+    }
+
+    #[test]
+    fn only_squares_of_ours_are_cleared() {
+        let folder = std::env::temp_dir().join(format!("desk-taskbar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let (cyan, violet) = (Colour(0, 0xDC, 0xFF), Colour(0x7B, 0x3D, 0xFF));
+        let all = [Square::One(cyan), Square::Two(cyan, violet), Square::Rainbow, Square::Empty];
+        all.iter().for_each(|s| fs::write(folder.join(s.file()), s.ico()).unwrap());
+        fs::write(folder.join("FFFFFF.ico"), "").unwrap(); // cut off before its first byte
+        // Somebody else's: one with a name of ours, a real icon, and one that isn't an icon at all.
+        fs::write(folder.join("FF0000.ico"), "his own").unwrap();
+        fs::write(folder.join("my icon.ico"), Square::Rainbow.ico()).unwrap();
+        fs::write(folder.join("notes.txt"), "his notes").unwrap();
+        clear(&folder, &[Square::One(cyan).file()]).unwrap();
+        let mut left: Vec<String> = fs::read_dir(&folder).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["00DCFF.ico", "FF0000.ico", "my icon.ico", "notes.txt"]);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     /// The real thing, on a menu of its own that no program has, and gone again after.

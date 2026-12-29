@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Image, LogicalSize, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
@@ -28,7 +28,7 @@ use rocker_theme::{Basic, Rgb};
 mod made {
     slint::include_modules!();
 }
-pub use made::{Kid, PeekWindow, RecentFile, Row, SearchWindow, T, Use};
+pub use made::{Kid, PeekWindow, RecentFile, SearchRow as Row, SearchWindow, T, Use};
 
 /// Two presses closer together than this are one press that bounced, not open and close.
 const BOUNCE: Duration = Duration::from_millis(300);
@@ -50,9 +50,121 @@ enum Fetch {
     Recent(u64, String),
 }
 
-pub struct Ui {
-    pub win: SearchWindow,
+enum Detail {
+    Icon(String, u32),
+    Preview(u64, Preview),
+    Recent(u64, Vec<PathBuf>),
+}
+
+// A page lives on a pipe worker. Only that worker may touch its Slint
+// models. A notification requests another frame without redoing the query.
+struct PageWork {
+    selection: Arc<AtomicU64>,
+    ready: Receiver<Detail>,
+    // Whether to see which programs are open once this reply has gone, and when that was last done.
+    look: bool,
+    looked: Option<Instant>,
+}
+
+fn page_fetchers(core: &Arc<Core>, notify: fn()) -> ([Sender<Fetch>; 2], PageWork) {
+    let (send, ready) = channel();
+    let selection = Arc::new(AtomicU64::new(0));
+    let workers = std::array::from_fn(|_| {
+        let (tx, rx) = channel();
+        let (core, send, current) = (core.clone(), send.clone(), Arc::downgrade(&selection));
+        let _ = std::thread::Builder::new().name("search page details".into()).spawn(move || {
+            let _com = Com::new();
+            // An icon still being fetched when the page closes must also
+            // be released when this worker exits.
+            let _images = core.page_images();
+            let selected = |n| current.upgrade().is_some_and(|s| s.load(Relaxed) == n);
+            while let Ok(mut ask) = rx.recv() {
+                if current.strong_count() == 0 { break; }
+                if !matches!(ask, Fetch::Icon(..)) {
+                    // Wait for key repeat to settle, keeping just the last row.
+                    loop {
+                        match rx.recv_timeout(Duration::from_millis(90)) {
+                            Ok(next) => ask = next,
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                }
+                let detail = match ask {
+                    Fetch::Icon(app, px) => {
+                        if core.icon(&app, px).or_else(|| core.fetch_icon(&app, px)).is_none() { continue; }
+                        Detail::Icon(app, px)
+                    }
+                    Fetch::Preview(n, path, [w, h]) if selected(n) => {
+                        let p = preview::of(&path, w.min(1280), h.min(1280));
+                        if !selected(n) { continue; }
+                        Detail::Preview(n, p)
+                    }
+                    Fetch::Recent(n, app) if selected(n) => {
+                        let files = core.doer.recent_files(&app);
+                        if !selected(n) { continue; }
+                        Detail::Recent(n, files)
+                    }
+                    _ => continue,
+                };
+                if send.send(detail).is_err() { break; }
+                notify();
+            }
+        });
+        tx
+    });
+    (workers, PageWork { selection, ready, look: false, looked: None })
+}
+
+crate::picker_view! {
+    SearchWindow,
+    typed: SharedString, set_typed, get_typed;
+    reading: bool, set_reading;
+    rows: ModelRc<Row>, set_rows;
+    pinned: ModelRc<Row>, set_pinned;
+    home: bool, set_home, get_home;
+    all_apps: bool, set_all_apps;
+    power_open: bool, set_power_open;
+    confirm_power: SharedString, set_confirm_power;
+    power_choice: i32, set_power_choice;
+    key_target: i32, set_key_target, get_key_target;
+    app_detail: bool, set_app_detail, get_app_detail;
+    app_pin: SharedString, set_app_pin;
+    can_admin: bool, set_can_admin, get_can_admin;
+    can_locate: bool, set_can_locate, get_can_locate;
+    app_icon: Image, set_app_icon;
+    app_state: SharedString, set_app_state;
+    app_files: ModelRc<RecentFile>, set_app_files;
+    memory: ModelRc<Use>, set_memory;
+    memory_total: SharedString, set_memory_total;
+    from: i32, set_from, get_from;
+    chosen: i32, set_chosen;
+    count: i32, set_count;
+    left: i32, set_left;
+    note: SharedString, set_note;
+    trouble: SharedString, set_trouble;
+    two: bool, set_two;
+    name: SharedString, set_name;
+    verb: SharedString, set_verb;
+    place: SharedString, set_place;
+    changed: SharedString, set_changed;
+    in_use: SharedString, set_in_use;
+    is_file: bool, set_is_file;
+    text: SharedString, set_text;
+    picture: Image, set_picture;
+    kids: ModelRc<Kid>, set_kids;
+    more_kids: i32, set_more_kids;
+    uses: ModelRc<Use>, set_uses;
+}
+
+type PageJob = Box<dyn FnOnce(&Core) -> Result<(), String> + Send>;
+
+pub struct Ui<W = SearchWindow> {
+    pub win: W,
     core: Arc<Core>,
+    page: Option<PageWork>,
+    after_reply: Option<PageJob>,
+    result: Option<Receiver<Result<(), String>>>,
     shape: Shape,
     results: Results,
     rows: Rc<VecModel<Row>>,
@@ -258,10 +370,6 @@ impl Ui {
         rocker_theme::wear!(win, T);
         crate::stage::follow_theme(&win);
         win.global::<T>().set_rem(shape.rem);
-        let rows = Rc::new(VecModel::default());
-        win.set_rows(ModelRc::from(rows.clone()));
-        let pinned_rows = Rc::new(VecModel::default());
-        win.set_pinned(ModelRc::from(pinned_rows.clone()));
         win.on_edited(|| {
             CLOCK.set(Some((Instant::now(), &TYPED)));
             with(Ui::edited);
@@ -288,10 +396,23 @@ impl Ui {
             _ => How::Enter,
         })));
         win.on_key(|what| with(|ui| ui.command(what.as_str())));
+        Ok(Self::build(win, core, shape, results))
+    }
+}
+
+impl<W: View> Ui<W> {
+    fn build(win: W, core: Arc<Core>, shape: Shape, results: Results) -> Self {
+        let rows = Rc::new(VecModel::default());
+        win.set_rows(ModelRc::from(rows.clone()));
+        let pinned_rows = Rc::new(VecModel::default());
+        win.set_pinned(ModelRc::from(pinned_rows.clone()));
         let pins = Pins::read(&core.config.folder);
         let mut ui = Ui {
             win,
             core,
+            page: None,
+            after_reply: None,
+            result: None,
             shape,
             results,
             rows,
@@ -317,7 +438,7 @@ impl Ui {
             pressed: Instant::now(),
         };
         ui.add_pins();
-        Ok(ui)
+        ui
     }
 
     pub fn typed(&self) -> String {
@@ -593,7 +714,10 @@ impl Ui {
     }
 
     fn trouble_tall(&self) -> f32 {
-        if self.trouble.is_empty() { 0.0 } else { self.win.get_trouble_tall() }
+        if self.trouble.is_empty() { 0.0 }
+        // A page is drawn in the other program, so this one can't measure the line. Two lines is the most it takes.
+        else if W::EMBEDDED { 3.9 * self.shape.rem }
+        else { self.win.get_trouble_tall() }
     }
 
     /// Say what went wrong. For tests too.
@@ -645,24 +769,17 @@ impl Ui {
             picture
         })).collect();
         if home {
-            self.pinned_rows.set_vec(pinned);
+            refill(&self.pinned_rows, pinned);
             let memory = self.core.host.memory().unwrap_or_default();
             win.set_memory_total(memory.in_use.into());
             win.set_memory(memory_rows(&memory.apps));
         }
-        for (i, f) in showing.iter().enumerate() {
-            let row = row(f, &typed, px, |app| {
-                let picture = self.core.icon(app, px);
-                if picture.is_none() {
-                    wanted.push((app.to_owned(), px));
-                }
-                picture
-            });
-            if i < self.rows.row_count() { self.rows.set_row_data(i, row) } else { self.rows.push(row) }
-        }
-        while self.rows.row_count() > showing.len() {
-            self.rows.remove(self.rows.row_count() - 1);
-        }
+        let shown: Vec<_> = showing.iter().map(|f| row(f, &typed, px, |app| {
+            let picture = self.core.icon(app, px);
+            if picture.is_none() { wanted.push((app.to_owned(), px)); }
+            picture
+        })).collect();
+        refill(&self.rows, shown);
 
         let mut tall = HEADER + 4.6 + showing.len() as f32 * LINE + if left > 0 { 1.8 } else { 0.0 } + if web { 5.0 } else { 0.0 };
         if home || self.all_apps {
@@ -675,7 +792,7 @@ impl Ui {
         }
         let tall = (tall * rem).min(self.shape.most) + taken;
         let tall = tall.min(self.shape.room).ceil();
-        win.window().set_size(LogicalSize::new(self.shape.wide, tall));
+        win.resize(LogicalSize::new(self.shape.wide, tall));
 
         self.describe(tall);
         for w in wanted {
@@ -730,10 +847,13 @@ impl Ui {
         win.set_app_detail(current.as_ref().is_some_and(|c| c.kind == Kind::App));
         let key = current.as_ref().map(what);
         if key == self.shown {
+            // It can have been pinned, opened, or closed from somewhere else since.
+            if let Some(c) = current.filter(|c| c.kind == Kind::App) { self.app_facts(&c.key); }
             return;
         }
         self.shown = key;
         self.asked += 1;
+        if let Some(page) = &self.page { page.selection.store(self.asked, Relaxed); }
         self.recent_files.clear();
         win.set_app_files(ModelRc::default());
         win.set_text(SharedString::new());
@@ -748,15 +868,8 @@ impl Ui {
             // Packaged entries have a package!app id and may not support elevation.
             win.set_can_admin(!c.key.contains('!') && path.as_deref().is_some_and(crate::core::executable));
             win.set_can_locate(path.is_some());
-            let pinned = self.pins.keys(&self.core.all_apps().rows).contains(&c.key);
             win.set_name(said(&c.name));
-            win.set_app_pin(if pinned { "Unpin from Start" } else { "Pin to Start" }.into());
-            let state = match self.core.window_count(&c.key) {
-                0 => "Closed".into(),
-                1 => "Open, 1 window".into(),
-                n => format!("Open, {n} windows"),
-            };
-            win.set_app_state(state.into());
+            self.app_facts(&c.key);
             let px = (self.shape.rem * self.shape.scale() * 3.6).round() as u32;
             let picture = if let Icon::Basic(basic) = c.icon { basic_icon(basic, px) } else {
                 self.rows.row_data(self.chosen.saturating_sub(win.get_from() as usize)).map(|r| r.picture).unwrap_or_default()
@@ -787,8 +900,21 @@ impl Ui {
         if let Some([_, previews]) = &self.fetch {
             let _ = previews.send(Fetch::Preview(self.asked, path, size));
         } else {
-            self.show_preview(self.asked, preview::of(&path, size[0], size[1]));
+            let [w, h] = size;
+            self.show_preview(self.asked, preview::of(&path, w, h));
         }
+    }
+
+    /// What can change about an app while it stays chosen.
+    fn app_facts(&self, key: &str) {
+        let pinned = self.pins.keys(&self.core.all_apps().rows).iter().any(|k| k == key);
+        self.win.set_app_pin(if pinned { "Unpin from Start" } else { "Pin to Start" }.into());
+        let state = match self.core.window_count(key) {
+            0 => "Closed".into(),
+            1 => "Open, 1 window".into(),
+            n => format!("Open, {n} windows"),
+        };
+        self.win.set_app_state(state.into());
     }
 
     fn show_recent(&mut self, number: u64, files: Vec<PathBuf>) {
@@ -844,6 +970,13 @@ impl Ui {
 
     fn run_action(&mut self, job: impl FnOnce(&Core) -> Result<(), String> + Send + 'static) {
         if self.busy { return; }
+        // A shell action can wait on a Windows question for as long as it
+        // takes to answer it. Let the page draw before asking Windows.
+        if self.page.is_some() {
+            self.busy = true;
+            self.after_reply = Some(Box::new(job));
+            return;
+        }
         // Without the helpers there's no window to keep quick, only a test.
         if self.fetch.is_none() {
             match job(&self.core) {
@@ -879,10 +1012,196 @@ impl Ui {
     }
 }
 
+/// The commands behind the visible rows, including pins above the scrolled list.
+#[derive(Default)]
+pub struct Targets {
+    rows: HashMap<usize, Does>,
+    selected: Option<Does>,
+    recent: Vec<PathBuf>,
+    pin: SharedString,
+}
+
+/// A page owns its selection and the exact results that were drawn. Work
+/// happens on its own thread. There is no popup to close after a command.
+impl Ui<Page> {
+    pub fn move_rows(&mut self, by: i32, pages: bool) {
+        if self.pin_count == 0 || pages || self.power.is_some() {
+            return self.move_from_field(by, pages);
+        }
+        // Cross the grid in four-column jumps, then move one row per key.
+        let mut at = self.chosen;
+        for _ in 0..by.unsigned_abs() {
+            let next = if at < self.pin_count {
+                at.saturating_add_signed(4 * by.signum() as isize).min(self.pin_count)
+            } else if at == self.pin_count && by < 0 {
+                at.saturating_sub(4)
+            } else {
+                at.saturating_add_signed(by.signum() as isize)
+            };
+            if at == next { break; }
+            at = next;
+        }
+        self.held = None;
+        self.choose(at);
+    }
+
+    pub fn targets(&self) -> Targets {
+        let from = self.win.get_from() as usize;
+        let slots = (0..self.pin_count).chain(from..from + self.rows.row_count());
+        Targets {
+            rows: slots.map(|i| (i, self.results.rows[i].does.clone())).collect(),
+            selected: self.current().map(|f| f.does.clone()),
+            recent: self.recent_files.clone(),
+            pin: self.win.app_pin.borrow().clone(),
+        }
+    }
+
+    pub fn page_input(&mut self, seen: &mut Targets, action: &str, arg: &str, mut n: usize) {
+        // Keyboard commands follow edits and arrows in order, just as in
+        // the shortcut window. Pointer commands refer to the painted rows.
+        if matches!(action, "pick" | "do" | "app-action" | "recent-action") {
+            if action == "pick" {
+                // UI Automation selects and opens in the same event.
+                seen.selected = seen.rows.get(&n).cloned();
+            }
+            let gone = "The list changed. Choose the item again.";
+            let Some(target) = &seen.selected else { return self.say(gone.into()) };
+            let Some(at) = self.results.rows.iter().position(|r| r.does == *target)
+                .or_else(|| self.results.rows.iter().position(|r| same_app(r, target))) else { return self.say(gone.into()) };
+            if action == "pick" { n = at; }
+            else if self.chosen != at { self.pick(at); }
+            if action == "recent-action" {
+                let Some(at) = seen.recent.get(n).and_then(|file| self.recent_files.iter().position(|p| p == file))
+                    else { return self.say(gone.into()) };
+                n = at;
+            }
+            if action == "app-action" && arg == "pin" && *self.win.app_pin.borrow() != seen.pin {
+                return self.say(gone.into());
+            }
+        }
+        self.input(action, arg, n);
+    }
+
+    pub fn embedded(core: Arc<Core>, shape: Shape, notify: fn()) -> Self {
+        let results = core.recent();
+        let mut ui = Self::build(Page::default(), core, shape, results);
+        let (fetch, page) = page_fetchers(&ui.core, notify);
+        ui.fetch = Some(fetch);
+        ui.page = Some(page);
+        ui.update();
+        ui
+    }
+
+    pub fn layout(&mut self, shape: Shape) {
+        if shape != self.shape {
+            self.shape = shape;
+            // The existing preview scales with the pane. Don't restart a
+            // thumbnail handler on every pixel of a window resize.
+            self.update();
+        }
+    }
+
+    pub fn after_reply(&mut self, refresh: fn()) {
+        // Nothing says when a program opens or closes a window. Look again when the page is refreshed, away from the
+        // reply, and ask for another one only when something changed.
+        if let Some(page) = &mut self.page
+            && std::mem::take(&mut page.look)
+        {
+            page.looked = Some(Instant::now());
+            let core = self.core.clone();
+            let _ = std::thread::Builder::new().name("page windows".into()).spawn(move || {
+                let _com = Com::new();
+                let was = core.items().open_counts.clone();
+                core.look_at_windows();
+                if core.items().open_counts != was { refresh(); }
+            });
+        }
+        let Some(job) = self.after_reply.take() else { return };
+        let (tx, rx) = channel();
+        self.result = Some(rx);
+        let core = self.core.clone();
+        let launch = move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _com = Com::new();
+                job(&core)
+            })).unwrap_or_else(|_| Err("That action couldn't finish. Try again.".into()));
+            if tx.send(result).is_ok() { refresh(); }
+        };
+        if let Err(e) = std::thread::Builder::new().name("page action".into()).spawn(launch) {
+            self.result = None;
+            self.say(format!("That didn't work: {e}."));
+            refresh();
+        }
+    }
+
+    pub fn input(&mut self, action: &str, arg: &str, n: usize) {
+        while let Some(detail) = self.page.as_ref().and_then(|page| page.ready.try_recv().ok()) {
+            match detail {
+                Detail::Icon(app, px) if px == (1.6 * self.shape.rem * self.shape.scale()).round() as u32 => self.draw_icon(&app, px),
+                Detail::Icon(..) => {}
+                Detail::Recent(n, files) => self.show_recent(n, files),
+                Detail::Preview(n, preview) => self.show_preview(n, preview),
+            }
+        }
+        if let Some(rx) = &self.result && let Ok(result) = rx.try_recv() {
+            self.result = None;
+            self.busy = false;
+            self.trouble = result.err().unwrap_or_default();
+        }
+        self.finished = false;
+        match action {
+            "edit" => self.type_in(arg),
+            "refresh" => {
+                self.pins = Pins::read(&self.core.config.folder);
+                if let Some(page) = &mut self.page {
+                    page.look = page.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+                }
+                self.look_again();
+            }
+            "up" | "down" => self.move_from_field(if action == "up" { -1 } else { 1 }, n != 0),
+            "pick" if n < self.results.rows.len() => self.pick(n),
+            "escape" => { if !self.back() { self.type_in(""); } }
+            "apps" => self.toggle_apps(),
+            "power" => self.toggle_power(),
+            "power-action" if self.power.is_some() => self.choose_power(n),
+            "app-action" => self.app_action(arg),
+            "recent-action" => self.open_recent(n),
+            "key" => self.command(arg),
+            "do" => match arg {
+                "show" => self.act(How::ShowInFolder),
+                "path" => self.act(How::CopyPath),
+                "run" => self.act(How::Enter),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// New rows in the same list. `set_vec` makes every button again, so one that was being pressed as an icon came in lost the
+/// click.
+fn refill<T: Clone + 'static>(list: &VecModel<T>, rows: Vec<T>) {
+    while list.row_count() > rows.len() {
+        list.remove(list.row_count() - 1);
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if i < list.row_count() { list.set_row_data(i, row) } else { list.push(row) }
+    }
+}
+
 fn memory_rows(apps: &[(String, u32)]) -> ModelRc<Use> {
     let most = apps.first().map_or(1, |a| a.1).max(1) as f32;
     let rows: Vec<_> = apps.iter().take(8).map(|(n, mb)| Use { name: n.into(), amount: amount(*mb).into(), share: *mb as f32 / most }).collect();
     ModelRc::new(VecModel::from(rows))
+}
+
+/// An app's row changes from Open to Switch to, and back, as the app opens and closes. It's still the row he chose.
+fn same_app(row: &Found, target: &Does) -> bool {
+    let id = |does: &Does| match does {
+        Does::Switch(_, id) | Does::Deed(crate::act::Deed::App(id)) => Some(id.clone()),
+        _ => None,
+    };
+    row.kind == Kind::App && id(target).is_some_and(|target| id(&row.does) == Some(target))
 }
 
 /// Something that stays the same for a row when the list is made again.
@@ -891,6 +1210,16 @@ fn what(f: &Found) -> String {
         return format!("window:{id}");
     }
     if f.key.is_empty() { format!("{:?}:{}", f.kind, f.name) } else { f.key.clone() }
+}
+
+/// The same for the page, which matches two presses by it. An app's word changes by itself, from Open to Switch to. For
+/// anything else, a new word means a press would do something new, so it's a new row.
+fn row_id(f: &Found) -> i32 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    what(f).hash(&mut h);
+    if f.kind != Kind::App { f.verb.hash(&mut h); }
+    h.finish() as i32
 }
 
 fn row(f: &Found, typed: &str, px: u32, icon: impl FnOnce(&str) -> Option<Arc<Picture>>) -> Row {
@@ -922,6 +1251,7 @@ fn row(f: &Found, typed: &str, px: u32, icon: impl FnOnce(&str) -> Option<Arc<Pi
         picture: picture.unwrap_or_default(),
         seen: f.seen(),
         when: if f.when == 0 { SharedString::new() } else { day(f.when).into() },
+        id: row_id(f),
     }
 }
 

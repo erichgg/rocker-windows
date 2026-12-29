@@ -9,7 +9,7 @@ Rocker's own source is licensed under [GPL-3.0-only](LICENSE). The notices below
 
 ## Source credits
 
-- **diskray** informed the Storage page's [folder scanning](tools/src/disk/walk.rs), the [scan tree](tools/src/disk/tree.rs), [packing](tools/src/disk/pack.rs), and [saved scans](tools/src/disk/saved.rs). See the [MIT notice](#diskray).
+- **diskray** informed the Storage page's [folder scanning](tools/src/disk/walk.rs), the [scan tree](tools/src/disk/tree.rs), [packing](tools/src/disk/pack.rs), [saved scans](tools/src/disk/saved.rs), and [reading what changed](tools/src/disk/journal.rs). See the [MIT notice](#diskray).
 - **static_vcruntime** provided the linker settings in [app/build.rs](app/build.rs) and [dock/build.rs](dock/build.rs). See the [MIT notice](#static_vcruntime).
 - **wisp** provided the Windows DLL loading settings in [app/build.rs](app/build.rs) and [app/src/place.rs](app/src/place.rs). See the [MIT notice](#wisp).
 - **OpenWhispr**, **MicMute**, and **silence** informed the microphone controls. See [microphone credits and MIT notices](mic/THIRD-PARTY.md).
@@ -19,7 +19,7 @@ Rocker's own source is licensed under [GPL-3.0-only](LICENSE). The notices below
 
 The source package includes dock code adapted from **PixelPerch**, with a [source mapping and MIT notice](dock/COPIED.md). The public build and installer skip the dock.
 
-**OpenRGB**, **openrazer**, **Solaar**, and **libratbag** served as protocol references for the [lighting](app/src/razer.rs) and [mouse](app/src/mouse.rs) code. The public build disables these controls.
+**OpenRGB**, **openrazer**, **Solaar**, and **libratbag** served as protocol references for the [lighting](app/src/razer.rs) and [mouse](app/src/mouse.rs) code. The public build disables these controls. The [motherboard lighting code](app/src/aura.rs) is also inactive.
 
 ## diskray
 

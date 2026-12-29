@@ -1,6 +1,6 @@
 # Install Rocker. The program goes in Program Files, where only an administrator can change it, and everything of his
 # goes in a folder of his own. Windows asks once, for the part that needs an administrator.
-#   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 [-NoBuild] [-Exe <file>] [-Settings <file>] [-Clipboard] [-NoStart]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 [-NoBuild] [-Exe <file>] [-Settings <file>] [-Clipboard] [-NoStart] [-CloseAndReopen]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -Undo [-DeskControl]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -UndoSettings
 #   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -Uninstall [-Everything]
@@ -29,7 +29,8 @@
 # -Settings adds what's in that file to his settings, so a new part can come up switched on. -Clipboard turns clipboard
 # history on. If they can't be added, everything else is still installed, and it ends with 4. -Uninstall deletes what the
 # program wrote about him (the day's history of the PC, clipboard history, the search's lists, the microphone's notes), and
-# keeps his settings, log, and mouse copies. -Everything deletes those too.
+# keeps his settings, log, and mouse copies, and any file in its folders that it didn't write, by name. -Everything deletes
+# its whole folder, whatever is in it.
 # -Test <folder> is only for tests\try_install.ps1: a made-up Program Files, a made-up folder of his, and a made-up
 # registry key, and nobody is asked for anything. -Hold, with it, stops just before the administrator's part and writes down
 # how that would have been started.
@@ -41,6 +42,8 @@
 #                      error stream. Folders in it are written as %ProgramFiles% and %LOCALAPPDATA%, with no user name
 #   -NoStart           installs and doesn't start it in the tray
 #   -Wait N            the longest it waits for the program to do one thing: --quit, --set, and the rest (60 seconds)
+#   -CloseAndReopen    only after approval for this interactive update. Ask a known Rocker page to close and reopen it
+#                       after success, failure, or declining Windows consent. An older build still asks you to close it.
 #   -NoPrompt          nobody is there to answer Windows, so it ends with 3 and never starts Windows' question. A PowerShell
 #                      started with -NonInteractive, and a run with no screen, are taken the same way
 #   -PromptSeconds N   how long Windows' question may go unanswered (300). After that it ends with 3, and a late Yes does nothing
@@ -62,7 +65,7 @@
 # person (what only a person can do), and messages (every line a person would have seen).
 # The administrator's part ends with codes of its own, which Stop-AfterStep below turns into the five above.
 param([switch]$Uninstall, [switch]$Undo, [switch]$DeskControl, [switch]$UndoSettings, [switch]$Everything, [switch]$DryRun, [switch]$Json,
-    [switch]$NoStart, [int]$Wait = 60, [switch]$NoPrompt, [int]$PromptSeconds = 300, [int]$BuildMinutes = 60, [switch]$NoBuild, [string]$Exe,
+    [switch]$CloseAndReopen, [switch]$NoStart, [int]$Wait = 60, [switch]$NoPrompt, [int]$PromptSeconds = 300, [int]$BuildMinutes = 60, [switch]$NoBuild, [string]$Exe,
     [string]$Settings, [switch]$Clipboard, [switch]$EnableMic, [string]$Test, [switch]$Hold, [string]$Machine)
 $ErrorActionPreference = 'Stop'
 $publicPackage = $true # public export switch
@@ -207,6 +210,21 @@ function Copy-ProgramTree([string]$From, [string]$To) {
     }
 }
 
+# Everything the installer has ever put in Rocker's folder in Program Files, and in "before" in there.
+$programFiles = 'Rocker.exe', 'Rocker Starter.exe', 'rocker-cli.exe', 'rocker-dock.exe', 'Font licence.txt', 'Uninstall.ps1', 'ctrl-shift-esc-was-desk-control.txt'
+
+# What's in there that it didn't put there, by its place in the folder.
+function Get-Others([string]$Folder) {
+    foreach ($one in Get-ChildItem -LiteralPath $Folder -Force) {
+        if (-not $one.PSIsContainer -and $one.Name -in $programFiles) { continue }
+        if ($one.PSIsContainer -and $one.Name -eq 'before' -and -not ($one.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            foreach ($inside in Get-ChildItem -LiteralPath $one.FullName -Force) {
+                if ($inside.PSIsContainer -or $inside.Name -notin $programFiles) { "before\$($inside.Name)" }
+            }
+        } else { $one.Name }
+    }
+}
+
 function Get-Registration($at) {
     if ($at.Test -and [IO.Directory]::Exists($at.Entry)) { throw "The fixture registration path is a directory." }
     $result = [ordered]@{}
@@ -262,6 +280,7 @@ function Invoke-Machine($at, $order) {
     $next = Join-Path $work 'next'
     $prior = Join-Path $work 'prior'
     $oldFiles = @()
+    $others = @()
     $retired = $false; $promoted = $false; $registrationChanged = $false; $debuggerChanged = $false; $keep = $false
     try {
         if ($verb -in 'install', 'back') {
@@ -311,8 +330,8 @@ function Invoke-Machine($at, $order) {
                 # Older snapshots contain only binaries; keep their existing notices and repair script.
                 foreach ($name in 'Font licence.txt', 'Uninstall.ps1') {
                     $saved = Join-Path $before $name
-                    # Until 28 December 2026 it deleted shortcuts by name, whoever's they were. This one stays in its place.
-                    if ($name -eq 'Uninstall.ps1' -and [IO.File]::Exists($saved) -and -not [IO.File]::ReadAllText($saved).Contains('function Test-OurLink')) { continue }
+                    # Until 29 December 2026 it deleted everything in some of Rocker's folders, whoever's it was. This one stays in its place.
+                    if ($name -eq 'Uninstall.ps1' -and [IO.File]::Exists($saved) -and -not [IO.File]::ReadAllText($saved).Contains('function Get-Others')) { continue }
                     if ([IO.File]::Exists($saved)) { [IO.File]::Copy($saved, (Join-Path $next $name), $true) }
                 }
             }
@@ -355,10 +374,23 @@ function Invoke-Machine($at, $order) {
             if ($nextDebugger) { Set-Entry $at $at.Takeover 'Debugger' $nextDebugger }
             else { Remove-Entry $at $at.Takeover 'Debugger' }
         }
+        if ($retired -and $verb -in 'uninstall', 'leave') {
+            # What somebody else put in the folder goes back where it was. This only renames, so it can be undone.
+            foreach ($other in @(Get-Others $prior)) {
+                $there = Join-Path $programs $other
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($there))
+                [IO.Directory]::Move((Join-Path $prior $other), $there)
+                $others += $other
+            }
+        }
         if ($at.Test -and [IO.File]::Exists((Join-Path $at.Test 'refuse-machine-commit.txt'))) { throw 'the fixture refused the final machine commit' }
     } catch {
         $keep = $true
+        foreach ($other in $others) { [IO.Directory]::Move((Join-Path $programs $other), (Join-Path $prior $other)) }
         if ($promoted) { [IO.Directory]::Move($programs, $next) }
+        elseif ($retired) {
+            foreach ($made in (Join-Path $programs 'before'), $programs) { if ([IO.Directory]::Exists($made)) { [IO.Directory]::Delete($made) } }
+        }
         if ($retired) { [IO.Directory]::Move($prior, $programs) }
         foreach ($name in $oldFiles) { [IO.File]::Move((Join-Path $work $name), (Join-Path $at.WasStarter $name)) }
         if ($registrationChanged) { Write-Registration $at $registration }
@@ -457,6 +489,8 @@ $startFolder = Join-Path $at.Start $name
 $desktopLink = Join-Path $at.Desktop "$name.lnk"
 $action = if ($UndoSettings) { 'undo-settings' } elseif ($Undo) { 'undo' } elseif ($Uninstall) { 'uninstall' } else { 'install' }
 # Whoever started this PowerShell with -NonInteractive said nobody is there to answer anything.
+$script:reopenPage = $null
+$script:startedForUpdate = $false
 $quiet = [bool]([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' })
 
 # In the JSON, a folder is written the way Windows names it, so a result pasted somewhere else has no user name in it.
@@ -477,7 +511,7 @@ function Get-Again([string[]]$Without = @()) {
     }
     $line = 'powershell -NoProfile' + $(if ($quiet -and $Without -notcontains 'NonInteractive') { ' -NonInteractive' }) + " -ExecutionPolicy Bypass -File `"$me`""
     foreach ($key in $given.Keys) {
-        if ('Machine', 'Hold' -contains $key -or $Without -contains $key) { continue }
+        if ('Machine', 'Hold', 'CloseAndReopen' -contains $key -or $Without -contains $key) { continue }
         $value = $given[$key]
         if ($value -is [switch]) { if ($value) { $line += " -$key" } }
         elseif ($value -is [int]) { $line += " -$key $value" }
@@ -494,6 +528,15 @@ function Set-Plan([string]$Text) { $script:plan = $Text; Say $Text }
 
 # The one way out. With -Json, this prints the one thing on the output stream.
 function Done([int]$Code, [string]$Text, [string]$Next, [string]$Needs) {
+    if ($null -ne $script:reopenPage) {
+        $page = $script:reopenPage
+        $script:reopenPage = $null
+        try { Restore-UpdatePage $page }
+        catch {
+            Add-Skipped 'open-window' "Could not reopen the previous page. $($_.Exception.Message)"
+            if ($Code -eq 0) { $Code = 4; $Text = 'Rocker was updated. Open the app from the taskbar.' }
+        }
+    }
     if ($Text) { if ($Code -eq 3) { Add-ForPerson $Text } else { Say $Text } }
     if ($DryRun -and $script:plan) { $Text = "$($script:plan) $Text" }
     $ends = $Code
@@ -584,6 +627,9 @@ namespace RockerInstall {
             public int Width { get; set; }
             public int Height { get; set; }
             public bool Minimized { get; set; }
+            public bool TrayOwner { get; set; }
+            public IntPtr Handle { get; set; }
+            public uint Owner { get; set; }
         }
         [StructLayout(LayoutKind.Sequential)]
         struct Rect { public int Left, Top, Right, Bottom; }
@@ -597,7 +643,39 @@ namespace RockerInstall {
         [DllImport("user32.dll", SetLastError = true)] static extern bool GetWindowRect(IntPtr window, out Rect rect);
         [DllImport("kernel32.dll")] static extern void SetLastError(uint error);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string name, string title);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window, string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr a, IntPtr b, uint flags, uint time, out IntPtr reply);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+
+        static bool IsMainWindow(Window item) {
+            uint pid;
+            return GetWindowThreadProcessId(item.Handle, out pid) != 0 && pid == item.Owner &&
+                GetProp(item.Handle, "desk-control-main-window") == new IntPtr(1);
+        }
+        public static int Page(Window item) {
+            var query = RegisterWindowMessage("desk-control-main-update-page");
+            IntPtr reply;
+            if (query == 0 || !IsMainWindow(item) || SendMessageTimeout(item.Handle, query, IntPtr.Zero, IntPtr.Zero,
+                0x23, 500, out reply) == IntPtr.Zero || reply.ToInt64() < 1 || reply.ToInt64() > 11) return -1;
+            return reply.ToInt32() - 1;
+        }
+        public static bool Close(Window item, int page) {
+            return page >= 0 && Page(item) == page && IsMainWindow(item) && PostMessage(item.Handle, 0x10, IntPtr.Zero, IntPtr.Zero);
+        }
+        public static bool Reopen(uint[] owners, int page) {
+            var tray = FindWindow("desk-control-main-tray", "Desk Control tray");
+            var tab = RegisterWindowMessage("desk-control-main-tab");
+            uint pid;
+            return tray != IntPtr.Zero && tab != 0 && GetWindowThreadProcessId(tray, out pid) != 0 &&
+                Array.IndexOf(owners, pid) >= 0 && PostMessage(tray, tab, new IntPtr(page), IntPtr.Zero);
+        }
+
         public static Window[] ForProcesses(uint[] pids) {
+            uint trayPid = 0;
+            var tray = FindWindow("desk-control-main-tray", "Desk Control tray");
+            if (tray != IntPtr.Zero) GetWindowThreadProcessId(tray, out trayPid);
             var children = new HashSet<uint>(pids);
             var windows = new List<Window>();
             Exception error = null;
@@ -609,12 +687,12 @@ namespace RockerInstall {
                     bool minimized = IsIconic(handle);
                     if (!IsWindowVisible(handle) && !minimized) return true;
                     var name = new StringBuilder(256);
-                    var title = new StringBuilder(2);
+                    var title = new StringBuilder(256);
                     Rect rect;
                     if (GetClassName(handle, name, name.Capacity) == 0 || !GetWindowRect(handle, out rect)) throw new Win32Exception();
                     SetLastError(0);
                     if (GetWindowText(handle, title, title.Capacity) == 0 && Marshal.GetLastWin32Error() != 0) throw new Win32Exception();
-                    windows.Add(new Window { ClassName = name.ToString(), Title = title.ToString(),
+                    windows.Add(new Window { Handle = handle, Owner = pid, ClassName = name.ToString(), Title = title.ToString(), TrayOwner = pid == trayPid && trayPid != 0,
                         Width = rect.Right - rect.Left, Height = rect.Bottom - rect.Top, Minimized = minimized });
                     return true;
                 } catch (Exception e) { error = e; return false; }
@@ -630,9 +708,58 @@ namespace RockerInstall {
     [RockerInstall.Windows]::ForProcesses([uint32[]]@($processes.Id))
 }
 
-# A real window is his to close. Ignore only the toolkit's own blank event target, which nobody sees. It's 16 by 16 at 100%
-# scaling, and was 14 by 14 on a laptop at 125%, so any small size will do.
-function Assert-NoWindow([string]$File) {
+# The page is per invocation. Never carry consent into a retry command or a later update.
+function Restore-UpdatePage([int]$Page) {
+    if ($Test) {
+        [IO.File]::AppendAllText((Join-Path $Test 'update-window.txt'), "open $Page" + [Environment]::NewLine)
+        return
+    }
+    if ($script:stopped -contains $program) { Start-Stopped }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $asked = $false
+    do {
+        if (-not $asked) {
+            $running = @(Get-Running $program)
+            if ($running.Count) { $asked = [RockerInstall.Windows]::Reopen([uint32[]]$running.Id, $Page) }
+            elseif (-not $script:startedForUpdate) { Start-Tray $name $program }
+        } else {
+            foreach ($window in @(Get-InstallWindows $program)) {
+                if ([RockerInstall.Windows]::Page($window) -eq $Page) { return }
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 10)
+    throw 'The tray did not confirm the previous page.'
+}
+
+function Request-UpdateClose($Window) {
+    if ($Test) {
+        if ($Window.Main -ne $true -or $null -eq $Window.Page -or $Window.Page -notin (0..10)) { return $false }
+        $page = [int]$Window.Page
+        [IO.File]::AppendAllText((Join-Path $Test 'update-window.txt'), "close $page" + [Environment]::NewLine)
+        if (-not $Window.Stays) { [IO.File]::Delete((Join-Path $Test 'windows-Rocker.json')) }
+    } else {
+        $page = [RockerInstall.Windows]::Page($Window)
+        if ($page -lt 0 -or -not [RockerInstall.Windows]::Close($Window, $page)) { return $false }
+    }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $remaining = @(Get-InstallWindows $program)
+        if (-not ($remaining | Where-Object { $Test -or ($_.Handle -eq $Window.Handle -and $_.Owner -eq $Window.Owner) })) {
+            $script:reopenPage = $page
+            # The editor can still be writing settings after its window disappears.
+            if ($Test -or $Window.TrayOwner -or -not (Get-Running $program | Where-Object { $_.Id -eq $Window.Owner })) {
+                return $true
+            }
+        }
+        Start-Sleep -Milliseconds 50
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    return $false
+}
+
+# Only the blank event target and the installed tray's passive microphone sign can stay.
+# The older sign shares a generic class. Bound that exception to its size up to 200% scaling.
+function Assert-NoWindow([string]$File, [switch]$ConfirmedUpdate) {
     $short = [IO.Path]::GetFileNameWithoutExtension($File)
     try {
         $windows = @(Get-InstallWindows $File)
@@ -643,7 +770,23 @@ function Assert-NoWindow([string]$File) {
         Start-Stopped
         Done 3 "Can't verify whether $short has an open window. Close it, then run this again. $($_.Exception.Message)" $again 'close-window'
     }
-    if ($windows | Where-Object { $_.Minimized -or $_.ClassName -cne 'Winit Thread Event Target' -or $_.Title -cne '' -or $_.Width -gt 64 -or $_.Height -gt 64 }) {
+    $open = @($windows | Where-Object {
+        $helper = $_.ClassName -ceq 'Winit Thread Event Target' -and $_.Title -ceq '' -and $_.Width -le 64 -and $_.Height -le 64
+        $sign = $_.Title -ceq 'Rocker microphone warning' -and $_.PSObject.Properties.Name -contains 'TrayOwner' -and $_.TrayOwner -eq $true -and
+            ($_.ClassName -ceq 'Rocker.MicrophoneWarning' -or ($_.ClassName -ceq 'Window Class' -and
+                $_.Width -gt 0 -and $_.Height -gt 0 -and $_.Width -le 144 -and $_.Height -le 68))
+        $_.Minimized -or -not ($helper -or $sign)
+    })
+    if ($open.Count -eq 1 -and $ConfirmedUpdate -and $CloseAndReopen -and -not $publicPackage -and
+            $File -eq $program -and $action -eq 'install' -and -not ($NoPrompt -or $NoStart -or $DryRun -or $quiet -or $Hold) -and
+            ($Test -or [Environment]::UserInteractive) -and (Test-Path -LiteralPath $program)) {
+        if (Request-UpdateClose $open[0]) {
+            # A new window, or a prompt left open during close, still stops the install.
+            Assert-NoWindow $File
+            return
+        }
+    }
+    if ($open.Count) {
         Start-Stopped
         Done 3 "$short is open. Close its window, then run this again. Nothing was changed." $again 'close-window'
     }
@@ -668,7 +811,12 @@ function Stop-Tray([string]$File) {
         $short = [IO.Path]::GetFileNameWithoutExtension($File)
         $went = Invoke-Program $File '--quit' (Split-Path $File)
         if ($null -eq $went) { Start-Stopped; Done 1 "$short didn't answer --quit in $Wait seconds, so nothing was changed. End it from its icon by the clock, then run this again, or give it longer with -Wait." $again }
-        if (Get-Running $File) { Start-Stopped; Done 1 "$short is still running after it was asked to end, so nothing was changed. End it from its icon by the clock, then run this again." $again }
+        # A Storage child can still be finishing after its owner closed the pipe.
+        $remaining = @(Get-Running $File)
+        if ($remaining.Count) {
+            $remaining | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue
+            if (Get-Running $File) { Start-Stopped; Done 1 "$short is still running, so nothing was changed. Close any open window and let any Storage scan finish, then run this again." $again }
+        }
         $script:stopped = @($script:stopped) + $File
         $askedToQuit = $true
     }
@@ -799,6 +947,7 @@ function Test-SignInOff([string]$Task) {
 
 # Decision: Prefer the sign-in task so the tray survives the process that started the installer.
 function Start-Tray([string]$Task, [string]$File) {
+    if ($File -eq $program) { $script:startedForUpdate = $true }
     if (-not (Test-Path -LiteralPath $File)) { return }
     $byTask = (Test-Task $Task) -and -not (Test-SignInOff $Task)
     if ($Test) {
@@ -878,6 +1027,12 @@ function Clear-WinV([scriptblock]$BeforeFailure) {
     Say 'Restored your Windows clipboard history setting after an interrupted session.'
 }
 
+# After the program has gone: what's still in its folder in Program Files, if anything.
+function Say-ProgramsGone {
+    if (-not (Test-Path -LiteralPath $programs)) { Say "Removed $programs"; return }
+    Say "Removed $name from $programs, and kept what $name didn't put there: $(Join-Names @(Get-Others $programs))"
+}
+
 # The part in Program Files needs an administrator. This is asked before anything is changed, and it never starts Windows'
 # question for someone who isn't there to answer it. A run that's already an administrator's has nothing to ask.
 function Assert-CanBeAdministrator([string]$What) {
@@ -942,8 +1097,131 @@ function Stop-AfterStep([int]$Code, [string]$Nothing) {
     }
 }
 
+# The start of a file, with a letter for each byte. One that can't be read stops here: nobody can say whose it is.
+function Read-Head([string]$File) {
+    $stream = [IO.File]::Open($File, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $bytes = New-Object byte[] 8192
+        $count = $stream.Read($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+    [Text.Encoding]::GetEncoding(28591).GetString($bytes, 0, $count)
+}
+
+# Whether nothing is in it, so far as its start says: it was cut off before its first byte, or cleared before it went.
+function Test-Blank([string]$Head) { -not $Head.Trim([char]0) }
+
+# Rocker's own files are told by their name and by how they start, never by the name alone. These follow what the program
+# writes: tools\src\disk\saved.rs, clipboard\src\store.rs and keep.rs, and app\src\taskbar.rs.
+$scanNames = '^(latest-[a-z]\.rkl|snapshot-([a-z]-)?\d{4}-\d\d-\d\d\.txt)(\.[0-9a-f]{16}\.writing)?$'
+function Test-Scan([string]$Name, [string]$Head, [string]$File) {
+    # Match the format to this specific name, like disk/saved.rs. A prefix by itself proves nothing.
+    $writing = $Name -cmatch '\.[0-9a-f]{16}\.writing$'
+    $base = $Name -creplace '\.[0-9a-f]{16}\.writing$', ''
+    if ($writing -and $Head.Length -eq 0) { return $true }
+    $length = ([IO.FileInfo]$File).Length
+    if ($base -cmatch '^latest-([a-z])\.rkl$') {
+        $drive = $Matches[1].ToUpperInvariant()
+        if ($Head.Length -lt 94 -or -not $Head.StartsWith('RKL1', [StringComparison]::Ordinal)) { return $false }
+        # RKL1 has a 68-byte header. Its checksum covers the last seven little-endian numbers.
+        $bytes = [Text.Encoding]::GetEncoding(28591).GetBytes($Head)
+        $sum = [bigint]::Parse('14695981039346656037')
+        $modulus = [bigint]::Pow(2, 64)
+        for ($i = 12; $i -lt 68; $i++) {
+            $sum = (($sum -bxor [bigint]$bytes[$i]) * 1099511628211) % $modulus
+        }
+        if ($sum -ne [bigint][BitConverter]::ToUInt64($bytes, 4)) { return $false }
+        $front = [BitConverter]::ToUInt64($bytes, 36)
+        $back = [BitConverter]::ToUInt64($bytes, 52)
+        $text = [BitConverter]::ToUInt64($bytes, 68)
+        $prefix = "== $drive" + ':\  (scanned in '
+        if ($front -gt 1GB -or $back -gt 1GB -or $front + $back -gt 1GB -or $text -lt $prefix.Length -or $text -gt $front - 8) { return $false }
+        $expected = 68 + $front + $back
+        return ($length -eq $expected -or ($writing -and $length -lt $expected)) -and $Head.Substring(76).StartsWith($prefix, [StringComparison]::Ordinal)
+    }
+    if ($base -cnotmatch '^snapshot-(?:([a-z])-)?(\d{4}-\d\d-\d\d)\.txt$') { return $false }
+    $drive = if ($Matches[1]) { $Matches[1].ToUpperInvariant() } else { 'C' }
+    $date = $Matches[2]
+    if ($Head -cnotmatch ('^== ' + $drive + ':\\  \(scanned in \d+ s, \d+ folders unread, ')) { return $false }
+    if ($writing) { return $true }
+    if ($length -gt 16MB) { return $false }
+    $text = [IO.File]::ReadAllText($File)
+    return $text -cmatch '^[^\r\n]*, smaller folders \d+\.\d GB, loose files \d+\.\d GB\)\r?\n' -and
+        $text -cmatch ('\nDONE (?:' + $date + ' )?\d\d:\d\d(:\d\d)?\r?\n?\z')
+}
+
+$clipNames = '^([ab]\.(clips|new)|\d+\.clip|\d+-([ab]\.clips|\d+\.clip)\.locked|settings\.(txt|new|off))$'
+function Test-Clip([string]$Name, [string]$Head) {
+    if (Test-Blank $Head) { return $true }
+    if ($Name -clike 'settings.*') { return $Head -cmatch '(?m)^(on|keep)=' }
+    if ($Name -cmatch '\d\.clip(\.locked)?$') {
+        # Which part it is, from 1 to 5, and how long that is. Nothing that's locked is shorter than 28 bytes. One that was
+        # cut off before it said how long is Rocker's too.
+        if ([int]$Head[0] -lt 1 -or [int]$Head[0] -gt 5) { return $false }
+        return $Head.Length -lt 5 -or [int]$Head[1] -ge 28 -or [int]$Head[2] -or [int]$Head[3] -or [int]$Head[4]
+    }
+    # The mark is there twice, so damage to one is no matter. After both, everything copied begins the same way.
+    $copied = -join [char[]](0xD5, 0x43, 0x4C, 0x9A)
+    foreach ($mark in @(0, 'DCCLIPS1'), @(2048, 'DCCLIPS1'), @(4096, $copied)) {
+        if ($Head.Length -ge $mark[0] + $mark[1].Length -and $Head.Substring($mark[0], $mark[1].Length) -ceq $mark[1]) { return $true }
+    }
+    $false
+}
+
+$squareNames = '^(off|rainbow|[0-9A-F]{6}(-[0-9A-F]{6})?)\.ico$'
+function Test-Square([string]$Name, [string]$Head) {
+    # A picture in five sizes.
+    $start = -join [char[]](0, 0, 1, 0, 5, 0)
+    (Test-Blank $Head) -or $Head.StartsWith($start, [StringComparison]::Ordinal)
+}
+
+# "a.txt, b.txt, and 3 more"
+function Join-Names([string[]]$Names) {
+    if ($Names.Count -gt 6) { return ($Names[0..4] -join ', ') + ", and $($Names.Count - 5) more" }
+    $Names -join ', '
+}
+
+# A folder Rocker made goes only when it's empty. Otherwise what's still in it is named.
+function Close-Folder([string]$Folder) {
+    $rest = @(Get-ChildItem -LiteralPath $Folder -Force | ForEach-Object Name)
+    if ($rest) { Say "Kept $Folder, because $name didn't make everything in it: $(Join-Names $rest)" } else { [IO.Directory]::Delete($Folder) }
+}
+
+# Takes away what Rocker wrote in one of its folders, and nothing else. $Asks gets a file's name and how it starts.
+function Remove-Own([string]$Folder, [string]$What, [string]$Change, [string]$Names, [string]$Asks) {
+    $gone = 0
+    foreach ($one in Get-ChildItem -LiteralPath $Folder -Force -File) {
+        if ($one.Name -cnotmatch $Names -or ($one.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        try {
+            if (-not (& $Asks $one.Name (Read-Head $one.FullName) $one.FullName)) { continue }
+            Remove-Item -LiteralPath $one.FullName -Force -Confirm:$false
+            $gone++
+        } catch {
+            if ($script:left -notcontains $What) { $script:left += $What }
+            Say "FAILED to delete $($one.FullName). $($_.Exception.Message)"
+        }
+    }
+    if ($gone) { Add-Changed $Change; Say "Deleted $What." }
+    Close-Folder $Folder
+}
+
+# The installer's own folder of settings and shortcuts to go back to. It's the only one that writes there, by these names.
+function Remove-Before {
+    if (-not (Test-Path -LiteralPath $before)) { return }
+    if ([IO.File]::GetAttributes($before) -band [IO.FileAttributes]::ReparsePoint) { Say "Kept $before, because it isn't a plain folder."; return }
+    $own = '^(settings\.json|settings-only\.json(\.new)?|desk-control-settings\.json|desk-control-task\.xml|rocker-task\.xml|legacy-undo\.pending|\.desk-control-settings-[0-9a-f]{32}\.tmp)$'
+    Get-ChildItem -LiteralPath $before -Force -File | Where-Object { $_.Name -cmatch $own } | Remove-Item -Force -Confirm:$false
+    $links = Join-Path $before 'shortcuts'
+    foreach ($folder in (Join-Path $links 'Desktop'), (Join-Path $links 'Start'), $links) {
+        if (-not (Test-Path -LiteralPath $folder -PathType Container) -or ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        if ($folder -ne $links) { [IO.File]::Delete((Join-Path $folder "$was.lnk")) }
+        if (-not @(Get-ChildItem -LiteralPath $folder -Force).Count) { [IO.Directory]::Delete($folder) }
+    }
+    Close-Folder $before
+}
+
 # What the program wrote about him, in this folder: the day's history of the PC, clipboard history and the key it's locked
-# with, the search's lists, the microphone's notes, when each app was last running, and the squares on the taskbar menu.
+# with, the search's lists, Storage's scans, the microphone's notes, when each app was last running, and the squares on the
+# taskbar menu.
 function Remove-Written([string]$Folder, [switch]$Archived) {
     if (-not (Test-Path -LiteralPath $Folder)) { return }
     if ([IO.File]::GetAttributes($Folder) -band [IO.FileAttributes]::ReparsePoint) { throw "$Folder isn't a plain folder." }
@@ -951,18 +1229,17 @@ function Remove-Written([string]$Folder, [switch]$Archived) {
     foreach ($one in Get-ChildItem -LiteralPath $Folder -Force) {
         # Move-Aside uses a GUID only when the first archive name is already taken.
         $kind = if ($Archived) { $one.Name -replace '-[0-9a-f]{32}$', '' } else { $one.Name }
-        if ($kind -notin ($historyFiles + @('clips', 'taskbar'))) { continue }
+        if ($kind -notin ($historyFiles + @('clips', 'storage', 'taskbar'))) { continue }
         if ($one.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($one.FullName) isn't a plain file or folder." }
         if (-not $one.PSIsContainer -and $kind -in $historyFiles) {
             Remove-Item -LiteralPath $one.FullName -Confirm:$false
             Add-Changed 'history-deleted'
         } elseif ($one.PSIsContainer -and $kind -eq 'clips') {
-            Remove-Item -LiteralPath $one.FullName -Recurse -Confirm:$false
-            Add-Changed 'clipboard-history-deleted'
-            Say 'Deleted the clipboard history.'
+            Remove-Own $one.FullName 'the clipboard history' 'clipboard-history-deleted' $clipNames 'Test-Clip'
+        } elseif ($one.PSIsContainer -and $kind -eq 'storage') {
+            Remove-Own $one.FullName "Storage's scans" 'history-deleted' $scanNames 'Test-Scan'
         } elseif ($one.PSIsContainer -and $kind -eq 'taskbar') {
-            Get-ChildItem -LiteralPath $one.FullName -Filter '*.ico' -File | Remove-Item -Confirm:$false
-            if (-not @(Get-ChildItem -LiteralPath $one.FullName -Force).Count) { Remove-Item -LiteralPath $one.FullName -Confirm:$false }
+            Remove-Own $one.FullName "the taskbar menu's squares" 'history-deleted' $squareNames 'Test-Square'
         }
     }
 }
@@ -1167,6 +1444,7 @@ if ($Undo) {
                 Stop-AfterStep $code 'Nothing else was changed.'
             }
             Add-Changed 'program'
+            Say-ProgramsGone
             if ($retiredTask) { Add-Changed 'sign-in-task' }
         }
         if ((Test-Task $name) -or $restoredTask) { Remove-Task $name; Add-Changed 'sign-in-task' }
@@ -1195,7 +1473,7 @@ if ($Undo) {
         }
         Start-AtEnd $was $wasProgram
         if ($skipped.Count) { Done 4 "$was is back, but not all of it: $($skipped -join ', '). See FAILED above for what, and what to run." $again }
-        Remove-Item -LiteralPath $before -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+        try { Remove-Before } catch { Say "$before couldn't be cleared: $($_.Exception.Message)" }
         if ((Test-Path -LiteralPath $data) -and -not @(Get-ChildItem -LiteralPath $data -Force).Count) { Remove-Item -LiteralPath $data -Confirm:$false }
         Done 0 "$was is back as it was before $name was installed, with the settings it had then. If you changed any since, the newer ones are in settings-newer.json."
     }
@@ -1224,7 +1502,9 @@ if ($Undo) {
 
 if ($Uninstall) {
     # Not $machine: PowerShell reads that as the -Machine switch, which is text, and the text "False" counts as true.
-    $inFiles = (Test-Path -LiteralPath $programs) -or (-not $publicPackage -and (Test-Path -LiteralPath $at.WasStarter)) -or [bool](Get-Entry $at $at.Entry 'DisplayName')
+    # A folder with only somebody else's things in it is no program of Rocker's.
+    $inPrograms = @(if (Test-Path -LiteralPath $programs) { Get-ChildItem -LiteralPath $programs -Force | ForEach-Object Name })
+    $inFiles = [bool]($inPrograms | Where-Object { $_ -in $programFiles }) -or ((Test-Path -LiteralPath $programs) -and -not $inPrograms) -or (-not $publicPackage -and (Test-Path -LiteralPath $at.WasStarter)) -or [bool](Get-Entry $at $at.Entry 'DisplayName')
     $folders = @($data)
     $tasks = @($name)
     if (-not $publicPackage) { $folders += $at.Was; $tasks += $was }
@@ -1239,9 +1519,9 @@ if ($Uninstall) {
         }
         $would.AddRange(@('sign-in-task', 'shortcuts', 'history-deleted', 'clipboard-history-deleted'))
         if ($Everything) { [void]$would.Add('settings-deleted') }
-        $rest = if ($Everything) { 'and his settings, log, and mouse copies too' } else { 'and keep his settings, log, and mouse copies (add -Everything to delete those too)' }
+        $rest = if ($Everything -and -not $his) { 'and there is no folder of his to delete' } elseif ($Everything) { "and so does everything else in $($his -join ' and in '), whoever put it there: the settings, the log, the mouse copies, and any other file" } else { 'and keep his settings, log, and mouse copies (add -Everything to delete those too)' }
         $shortcut = if (-not $publicPackage) { " Ctrl+Shift+Esc opens Windows' own Task Manager again," }
-        Set-Plan "It would uninstall $name. Windows would ask $(if ($inFiles) { 'once' } else { 'nothing' }). Then: $programs and its entry under Installed apps go,$shortcut the sign-in task and the shortcuts go, and so does the PC, clipboard, search, and microphone history in $data and its rollback archive, $rest."
+        Set-Plan "It would uninstall $name. Windows would ask $(if ($inFiles) { 'once' } else { 'nothing' }). Then: $programs and its entry under Installed apps go,$shortcut the sign-in task and the shortcuts go, and so do the PC, clipboard, search, and microphone history and Storage's scans of C: in $data and its rollback archive, $rest.$(if (-not $Everything) { " Any file $name didn't make is kept, and named." })"
     }
     if ($inFiles) { Assert-CanBeAdministrator "take $name out of Program Files" }
     if ($DryRun) { Done 0 'Nothing was changed.' }
@@ -1283,7 +1563,7 @@ if ($Uninstall) {
             Stop-AfterStep $code 'Nothing was uninstalled.'
         }
         Add-Changed 'program'
-        Say "Removed $programs"
+        Say-ProgramsGone
     }
     $stopped = @()
     foreach ($task in $retired.Keys) { Add-Changed 'sign-in-task'; Say "Removed the sign-in task $task." }
@@ -1302,13 +1582,13 @@ if ($Uninstall) {
     if ((Test-Path -LiteralPath $rollbackArchive) -and -not @(Get-ChildItem -LiteralPath $rollbackArchive -Force).Count) { [IO.Directory]::Delete($rollbackArchive) }
     foreach ($folder in $his) {
         Remove-Written $folder
-        if ($folder -eq $data -and (Test-Path -LiteralPath $before)) { Remove-Item -LiteralPath $before -Recurse -Force -Confirm:$false }
+        if ($folder -eq $data) { Remove-Before }
         if (-not @(Get-ChildItem -LiteralPath $folder -Force).Count) { Remove-Item -LiteralPath $folder -Confirm:$false; continue }
         # The rest is his: settings, the log, and the copies of the mouse's memory.
         if ($Everything) {
             Remove-Item -LiteralPath $folder -Recurse -Force -Confirm:$false
             Add-Changed 'settings-deleted'
-            Say "Deleted your settings, log, and mouse copies in $folder"
+            Say "Deleted $folder, with your settings, log, mouse copies, and everything else in it"
         } else {
             Say "Kept your settings, log, and mouse copies in $folder. To delete those too, run this again with -Uninstall -Everything."
         }
@@ -1372,9 +1652,29 @@ foreach ($one in @($files.Keys)) {
     $there = Join-Path $programs $one
     if (-not (Test-Path -LiteralPath $there) -or (Get-Sha $there) -ne (Get-Sha $files[$one])) { $same = $false }
 }
+# The programs that aren't in Program Files yet.
+$fresh = @($files.Keys | Where-Object { $_ -like '*.exe' -and (-not (Test-Path -LiteralPath (Join-Path $programs $_)) -or (Get-Sha (Join-Path $programs $_)) -ne (Get-Sha $files[$_])) })
+# A private build has a note beside it, which its own build wrote after passing its checks. No note, a program that changed since,
+# or one the note doesn't name, and it isn't installed. A repair of what's already in place needs none, and neither does going
+# back with -Undo, so the versions from before there were notes still work.
+if ($fresh.Count -and -not $publicPackage -and -not $Test) {
+    $noteCheck = Join-Path $PSScriptRoot 'private-release.ps1'
+    if (-not (Test-Path -LiteralPath $noteCheck -PathType Leaf)) { Done 2 'app\private-release.ps1 is missing, and a private install needs it. Nothing was installed.' }
+    $global:LASTEXITCODE = 2
+    & $noteCheck -Ship @($files.Keys | Where-Object { $_ -like '*.exe' } | ForEach-Object { $files[$_] }) | ForEach-Object { Say "$_" }
+    if ($LASTEXITCODE -ne 0) { Done 2 'These programs have no release note that fits them. The lines above say why. Nothing was installed.' }
+}
+if ($DryRun -and $fresh.Count -and (Test-Path -LiteralPath $program)) {
+    Say "The way back: these are in $programs now. The install keeps a copy of them, and -Undo puts that copy back."
+    foreach ($one in $files.Keys | Where-Object { $_ -like '*.exe' } | Sort-Object) {
+        $there = Join-Path $programs $one
+        Say $(if (Test-Path -LiteralPath $there) { "  $one, SHA-256 $((Get-Sha $there).ToLower())" } else { "  $one isn't there, so -Undo would take the new one away." })
+    }
+}
 $carry = @()
 if (-not $publicPackage -and (Test-Path -LiteralPath $at.Was)) { $carry = @(Get-ChildItem -LiteralPath $at.Was -Force | Where-Object { $wasOwn -notcontains $_.Name }) }
-Assert-NoWindow $program
+$interactiveUpdate = -not $same -and $CloseAndReopen -and -not ($NoPrompt -or $NoStart -or $DryRun -or $quiet -or $Hold)
+if (-not $interactiveUpdate) { Assert-NoWindow $program }
 if (-not $publicPackage) { Assert-NoWindow $wasProgram }
 $collisions = @($carry | Where-Object { Test-Path -LiteralPath (Join-Path $data $_.Name) })
 if ($collisions.Count) {
@@ -1399,6 +1699,7 @@ if ($DryRun) { Done 0 'Nothing was changed.' }
 # The fixture can stop just before a privileged copy without preparing a migration.
 if ($Test -and $Hold -and $needsMachine) { $null = Invoke-Step 'install' $files }
 
+if ($interactiveUpdate) { Assert-NoWindow $program -ConfirmedUpdate }
 # Desk Control's tray has his files open, so it ends first. It's started again if he says No.
 Stop-Tray $program
 if (-not $publicPackage) { Stop-Tray $wasProgram }
@@ -1511,10 +1812,10 @@ if (-not $newer -and ($Settings -or $Clipboard -or $EnableMic)) {
 if ($EnableMic) {
     try {
         # Rocker leaves a choice he has made as it is, so it's asked every time.
-        $had = if (Test-Path -LiteralPath $kept) { (Get-FileHash -LiteralPath $kept).Hash }
+        $had = if (Test-Path -LiteralPath $kept) { (Get-Sha $kept) }
         $went = Invoke-Program $program '--enable-mic-if-unset' $data
         if ($null -eq $went -or $went -ne 0) { throw 'Rocker could not set the microphone default.' }
-        if ((Get-FileHash -LiteralPath $kept).Hash -ne $had) { Add-Changed 'settings' }
+        if ((Get-Sha $kept) -ne $had) { Add-Changed 'settings' }
     } catch {
         Add-Skipped 'mic-default' "FAILED: the microphone default couldn't be set. $($_.Exception.Message) Check settings.json and desk.log in $data, then run this again with -EnableMic."
     }
@@ -1538,7 +1839,7 @@ if ($Settings -or $Clipboard) {
     else { Add-Changed 'settings'; Say 'Added the new settings to yours.' }
 }
 if ($settingsWere) {
-    if (-not (Test-Path -LiteralPath $undoPoint) -or (Get-FileHash -LiteralPath $settingsWere).Hash -ne (Get-FileHash -LiteralPath $kept).Hash) { Move-Item -LiteralPath $settingsWere -Destination $undoPoint -Force }
+    if (-not (Test-Path -LiteralPath $undoPoint) -or (Get-Sha $settingsWere) -ne (Get-Sha $kept)) { Move-Item -LiteralPath $settingsWere -Destination $undoPoint -Force }
     else { Remove-Item -LiteralPath $settingsWere -Force }
 }
 

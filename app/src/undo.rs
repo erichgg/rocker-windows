@@ -31,6 +31,10 @@ impl<T: PartialEq> Undo<T> {
         self.past.last().map(|(what, _)| what.as_str())
     }
 
+    pub fn peek(&self) -> Option<&T> {
+        self.past.last().map(|(_, was)| was)
+    }
+
     pub fn take(&mut self) -> Option<T> {
         self.past.pop().map(|(_, was)| was)
     }

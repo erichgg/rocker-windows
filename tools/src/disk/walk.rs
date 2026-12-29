@@ -25,20 +25,25 @@ use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, FILE_FULL_DIR_INFO, FILE_ID_EXTD_DIR_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo,
-    FILE_ATTRIBUTE_OFFLINE, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO, FileAttributeTagInfo, FileIdInfo, FileStandardInfo,
     FileBasicInfo, FileFullDirectoryRestartInfo, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, OPEN_EXISTING, VOLUME_NAME_GUID,
 };
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::core::PCWSTR;
 
+use super::big::{self, Top};
+use super::journal::Drive;
+use super::names::Names;
+use super::saved::sum;
+use super::scan::Own;
 use super::tree::{Again, Builder, Tree};
 use crate::apps::reg::{Hive, one};
 
 /// A file this big on disk is kept by itself. Smaller ones are a total in their folder.
 pub const BIG: u64 = 256 << 20;
 /// How much of a folder is read at a time. diskray measured a bigger one as no faster.
-const READ: usize = 64 << 10;
+pub(super) const READ: usize = 64 << 10;
 /// How often the caller hears how far it is.
 const TELL: Duration = Duration::from_millis(250);
 
@@ -70,6 +75,10 @@ pub struct How {
     pub big: u64,
     /// Behind whatever else is running.
     pub quiet: bool,
+    /// Behind even that, and for the drive too: what it reads waits for everyone else's reading.
+    pub spare: bool,
+    /// What the top folder is called in the tree, when that isn't where it is.
+    pub called: Option<String>,
     /// Folders that are there though the folder they're in can't be listed, by their whole path. `store_apps` gives
     /// the ones Windows keeps that way. A name that isn't there is left out, and nothing here is read twice.
     pub known: Vec<String>,
@@ -77,7 +86,7 @@ pub struct How {
 
 impl Default for How {
     fn default() -> How {
-        How { threads: None, big: BIG, quiet: false, known: vec![] }
+        How { threads: None, big: BIG, quiet: false, spare: false, called: None, known: vec![] }
     }
 }
 
@@ -99,15 +108,18 @@ pub struct Walked {
     /// Unique files whose names disagreed about their allocation, and how many we couldn't verify.
     pub link_conflicts: usize,
     pub link_unverified: usize,
-    /// Subset of unread folders that specifically returned ERROR_ACCESS_DENIED.
-    pub denied: u64,
     pub skipped_reparse: u64,
+    /// How much of the total is the folders' own lists of names, and not a file.
+    pub lists: u64,
+    /// The biggest files, each once, and every file that was met under more than one name.
+    pub big: big::Biggest,
+    pub several: Vec<u32>,
     /// Only for a whole local drive. The walk used this same Windows volume path.
     pub(super) volume: Option<String>,
 }
 
 /// An open folder, closed when it's let go.
-struct Folder(HANDLE);
+pub(super) struct Folder(pub HANDLE);
 
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -121,7 +133,7 @@ fn code(error: windows::core::Error) -> u32 {
     (error.code().0 & 0xFFFF) as u32
 }
 
-fn open(path: &[u16], access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<Folder, u32> {
+pub(super) fn open(path: &[u16], access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<Folder, u32> {
     let mut name = Vec::with_capacity(path.len() + 1);
     name.extend_from_slice(path);
     name.push(0);
@@ -129,8 +141,25 @@ fn open(path: &[u16], access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<F
     unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, flags, None) }.map(Folder).map_err(code)
 }
 
-fn open_folder(path: &[u16]) -> Result<Folder, u32> {
-    open(path, FILE_LIST_DIRECTORY.0, FILE_FLAG_BACKUP_SEMANTICS)
+pub(super) fn open_folder(path: &[u16]) -> Result<Folder, u32> {
+    // Check the same handle that will be listed. A queued name can have become a junction.
+    let folder = open(path, FILE_LIST_DIRECTORY.0, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)?;
+    if is_link(&folder) != Some(false) { return Err(267); }
+    Ok(folder)
+}
+
+/// Whether an entry stands for something somewhere else: a junction, a mounted drive, or a symbolic link. A cloud folder
+/// is a link of another kind, and is what it says it is.
+fn leads_away(kind: u32, tag: u32) -> bool {
+    kind & REPARSE != 0 && (tag & ELSEWHERE != 0 || tag == 0)
+}
+
+/// The same, asked of the thing itself. It has to have been opened without following it. None when Windows won't say.
+pub(super) fn is_link(there: &Folder) -> Option<bool> {
+    let mut facts = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the folder is open and the buffer matches the information class.
+    let asked = unsafe { GetFileInformationByHandleEx(there.0, FileAttributeTagInfo, (&raw mut facts).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) };
+    asked.is_ok().then(|| leads_away(facts.FileAttributes, facts.ReparseTag))
 }
 
 /// No directory entry told us whether this name redirects elsewhere. Inspect the name itself.
@@ -143,9 +172,10 @@ fn known_folder(path: &[u16]) -> Option<(Folder, FILE_BASIC_INFO)> {
 }
 
 /// Where the parts of one entry are, for the two shapes Windows gives them in.
-struct Shape {
+pub(super) struct Shape {
     made: usize,
     touched: usize,
+    len: usize,
     bytes: usize,
     kind: usize,
     name_len: usize,
@@ -155,9 +185,10 @@ struct Shape {
 }
 
 /// With each file's number. NTFS gives this.
-const NUMBERED: Shape = Shape {
+pub(super) const NUMBERED: Shape = Shape {
     made: offset_of!(FILE_ID_EXTD_DIR_INFO, CreationTime),
     touched: offset_of!(FILE_ID_EXTD_DIR_INFO, LastWriteTime),
+    len: offset_of!(FILE_ID_EXTD_DIR_INFO, EndOfFile),
     bytes: offset_of!(FILE_ID_EXTD_DIR_INFO, AllocationSize),
     kind: offset_of!(FILE_ID_EXTD_DIR_INFO, FileAttributes),
     name_len: offset_of!(FILE_ID_EXTD_DIR_INFO, FileNameLength),
@@ -170,6 +201,7 @@ const NUMBERED: Shape = Shape {
 const PLAIN: Shape = Shape {
     made: offset_of!(FILE_FULL_DIR_INFO, CreationTime),
     touched: offset_of!(FILE_FULL_DIR_INFO, LastWriteTime),
+    len: offset_of!(FILE_FULL_DIR_INFO, EndOfFile),
     bytes: offset_of!(FILE_FULL_DIR_INFO, AllocationSize),
     kind: offset_of!(FILE_FULL_DIR_INFO, FileAttributes),
     name_len: offset_of!(FILE_FULL_DIR_INFO, FileNameLength),
@@ -178,16 +210,23 @@ const PLAIN: Shape = Shape {
     name: offset_of!(FILE_FULL_DIR_INFO, FileName),
 };
 
-struct Entry<'a> {
-    name: &'a [u16],
-    kind: u32,
+pub(super) struct Entry<'a> {
+    pub name: &'a [u16],
+    pub kind: u32,
+    /// How long it says it is.
+    len: u64,
     /// On disk.
-    bytes: u64,
+    pub bytes: u64,
     tag: u32,
     /// The file's number on its drive. The same for every name of one file.
-    id: u64,
+    pub id: u64,
     made: u32,
-    touched: u32,
+    pub touched: u32,
+}
+
+/// On NTFS the low 48 bits are the file's place in the file table, and NTFS holds under 2^32 files.
+pub(super) fn place_in_table(id: u64) -> Option<u32> {
+    u32::try_from(id & 0xFFFF_FFFF_FFFF).ok()
 }
 
 /// Windows' time, in 100 ns since 1601, as seconds since 1970.
@@ -211,6 +250,7 @@ fn entries(block: &[u64], shape: &Shape, each: &mut dyn FnMut(Entry)) {
             each(Entry {
                 name,
                 kind: u32_at(at + shape.kind),
+                len: u64_at(at + shape.len),
                 bytes: (u64_at(at + shape.bytes) as i64).max(0) as u64,
                 tag: u32_at(at + shape.tag),
                 id: shape.id.map_or(0, |id| u64_at(at + id)),
@@ -231,10 +271,11 @@ fn list_block(folder: &Folder, class: FILE_INFO_BY_HANDLE_CLASS, block: &mut [u6
 }
 
 /// Reads a whole folder, a block at a time.
-fn list(folder: &Folder, shape: &Shape, block: &mut [u64], each: &mut dyn FnMut(Entry)) -> Result<(), u32> {
+fn list(folder: &Folder, shape: &Shape, block: &mut [u64], stop: &mut dyn FnMut() -> bool, each: &mut dyn FnMut(Entry)) -> Result<(), u32> {
     let (first, then) = if shape.id.is_some() { (FileIdExtdDirectoryRestartInfo, FileIdExtdDirectoryInfo) } else { (FileFullDirectoryRestartInfo, FileFullDirectoryInfo) };
     let mut class = first;
     loop {
+        if stop() { return Err(995); }
         if let Err(error) = list_block(folder, class, block) {
             return match error {
                 why if why == ERROR_NO_MORE_FILES.0 => Ok(()),
@@ -246,6 +287,13 @@ fn list(folder: &Folder, shape: &Shape, block: &mut [u64], each: &mut dyn FnMut(
         class = then;
         entries(block, shape, each);
     }
+}
+
+/// Puts the work this thread does behind everything else. With `spare`, what it reads and writes waits for everyone
+/// else's too.
+pub(super) fn behind(spare: bool) {
+    // SAFETY: it only changes this thread's own priority.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), if spare { THREAD_MODE_BACKGROUND_BEGIN } else { THREAD_PRIORITY_BELOW_NORMAL }) };
 }
 
 /// Which files have been met, by file number, and where each was counted. One number for each file the drive could
@@ -301,18 +349,25 @@ struct Shared<'a> {
     line: Mutex<Line>,
     wake: Condvar,
     tree: Mutex<Builder>,
+    root_failure: OnceLock<u32>,
     met: Option<Met>,
     conflicts: Mutex<HashMap<u32, Option<u64>>>,
-    denied: AtomicU64,
     skipped_reparse: AtomicU64,
+    /// What the folders' own lists take, and the smallest piece of this drive a file can take.
+    lists: AtomicU64,
+    cluster: u64,
     shape: &'static Shape,
     progress: &'a Progress,
     how: &'a How,
     /// `how.known`, as the names to look for in each folder that can't be listed. The folder is in small letters.
-    known: HashMap<String, Vec<Vec<u16>>>,
+    known: &'a Known,
+    top: Top,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Folders to read though the one they're in can't be listed, by that one's path in small letters.
+pub(super) type Known = HashMap<String, Vec<Vec<u16>>>;
+
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -337,8 +392,7 @@ impl Drop for Busy<'_, '_> {
 
 fn work(shared: &Shared) {
     if shared.how.quiet {
-        // SAFETY: it only changes this thread's own priority.
-        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        behind(shared.how.spare);
     }
     // u64s, because Windows wants the block lined up on 8 bytes.
     let mut block = vec![0u64; READ / 8];
@@ -363,11 +417,11 @@ fn work(shared: &Shared) {
     }
 }
 
-struct Sub {
-    id: u64,
-    name: Vec<u16>,
-    made: u32,
-    touched: u32,
+pub(super) struct Sub {
+    pub id: u64,
+    pub name: Vec<u16>,
+    pub made: u32,
+    pub touched: u32,
 }
 
 struct BigFile {
@@ -380,20 +434,26 @@ struct BigFile {
 }
 
 /// A folder's path with the name of something in it added.
-fn joined(folder: &[u16], name: &[u16]) -> Vec<u16> {
+pub(super) fn joined(folder: &[u16], name: &[u16]) -> Vec<u16> {
     let slash = (folder.last() != Some(&(b'\\' as u16))).then_some(b'\\' as u16);
     folder.iter().copied().chain(slash).chain(name.iter().copied()).collect()
 }
 
 /// A hard link can retain yesterday's size in its directory entry. Ask only for metadata, never
 /// recall offline content, and discard the answer if the name now points at another file.
-fn current_allocation(path: &[u16], id: u64, kind: u32) -> Option<u64> {
+fn current_allocation(path: &[u16], id: u64, kind: u32, cluster: u64) -> Option<u64> {
+    current(path, id, kind, cluster).map(|(bytes, _)| bytes)
+}
+
+/// The same, with when the file was last changed. One that's kept inside the file table takes nothing of its own.
+pub(super) fn current(path: &[u16], id: u64, kind: u32, cluster: u64) -> Option<(u64, u32)> {
     if kind & (REPARSE | FILE_ATTRIBUTE_OFFLINE.0) != 0 {
         return None;
     }
     let handle = open(path, 0, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL).ok()?;
     let mut identity = FILE_ID_INFO::default();
     let mut facts = FILE_STANDARD_INFO::default();
+    let mut dates = FILE_BASIC_INFO::default();
     // SAFETY: the handle stays open and each output buffer matches its information class and size.
     unsafe {
         GetFileInformationByHandleEx(handle.0, FileIdInfo, (&raw mut identity).cast(), size_of::<FILE_ID_INFO>() as u32).ok()?;
@@ -401,8 +461,124 @@ fn current_allocation(path: &[u16], id: u64, kind: u32) -> Option<u64> {
             return None;
         }
         GetFileInformationByHandleEx(handle.0, FileStandardInfo, (&raw mut facts).cast(), size_of::<FILE_STANDARD_INFO>() as u32).ok()?;
+        GetFileInformationByHandleEx(handle.0, FileBasicInfo, (&raw mut dates).cast(), size_of::<FILE_BASIC_INFO>() as u32).ok()?;
     }
-    u64::try_from(facts.AllocationSize).ok()
+    let bytes = u64::try_from(facts.AllocationSize).ok()?;
+    Some((if bytes < cluster { 0 } else { bytes }, seconds(dates.LastWriteTime as u64)))
+}
+
+/// What a file really takes, where its folder's list doesn't say so. The list is wrong in two ways:
+/// - A file of a few hundred bytes is kept inside the file table and takes no space of its own, yet it's listed with
+///   some. The file table is counted by itself, so that would be twice.
+/// - A file Windows has squeezed its own way (`compact /exe`) is listed as taking nothing. Only such a file, or an empty
+///   sparse one, has a length and no space, so few are asked about.
+fn really(path: &[u16], entry: &Entry, cluster: u64) -> u64 {
+    const SPARSE: u32 = 0x200;
+    /// Kept somewhere else, and fetched when it's read or opened.
+    const ELSEWHERE: u32 = 0x40_0000 | 0x4_0000;
+    match entry.bytes {
+        0 if entry.len > 0 && entry.kind & (SPARSE | ELSEWHERE) == 0 => current_allocation(&joined(path, entry.name), entry.id, entry.kind, cluster).unwrap_or(0),
+        n if n < cluster => 0,
+        n => n,
+    }
+}
+
+/// How much space a folder's own list of names takes, which no file in it accounts for. A short one is kept in the file
+/// table and takes none. And when the folder last changed, which the list it's in can be a while behind with.
+fn of_itself(folder: &Folder) -> (u64, Option<u32>) {
+    let (mut facts, mut dates) = (FILE_STANDARD_INFO::default(), FILE_BASIC_INFO::default());
+    // SAFETY: the folder is open and each buffer matches its information class.
+    unsafe {
+        let size = GetFileInformationByHandleEx(folder.0, FileStandardInfo, (&raw mut facts).cast(), size_of::<FILE_STANDARD_INFO>() as u32);
+        let when = GetFileInformationByHandleEx(folder.0, FileBasicInfo, (&raw mut dates).cast(), size_of::<FILE_BASIC_INFO>() as u32);
+        (size.map_or(0, |()| u64::try_from(facts.AllocationSize).unwrap_or(0)), when.ok().map(|()| seconds(dates.LastWriteTime as u64)))
+    }
+}
+
+/// What listing one folder gave.
+pub(super) struct Looked {
+    /// The folders in it.
+    pub subs: Vec<Sub>,
+    /// The space its own list takes.
+    pub own: u64,
+    /// When it last changed, by its own word.
+    pub touched: Option<u32>,
+    /// Whether that was all of it, or Windows' own number for why not.
+    pub done: Result<(), u32>,
+}
+
+/// Lists one folder. `file` gets each file as it comes, with what it really takes. A link to somewhere else isn't followed
+/// or counted, only added to `skipped`. When Windows won't list it, the folders in it that are known another way are
+/// given all the same, with the error, because nothing says those are all of it.
+pub(super) fn look(path: &[u16], shape: &Shape, block: &mut [u64], known: &Known, cluster: u64, skipped: &AtomicU64, stop: &mut dyn FnMut() -> bool, file: &mut dyn FnMut(Entry)) -> Looked {
+    let (mut subs, mut own, mut touched): (Vec<Sub>, u64, Option<u32>) = (vec![], 0, None);
+    let done = open_folder(path).and_then(|folder| {
+        (own, touched) = of_itself(&folder);
+        list(&folder, shape, block, stop, &mut |mut entry| {
+            if leads_away(entry.kind, entry.tag) {
+                skipped.fetch_add(1, Relaxed);
+            } else if entry.kind & FOLDER != 0 {
+                subs.push(Sub { id: entry.id, name: entry.name.to_vec(), made: entry.made, touched: entry.touched });
+            } else {
+                entry.bytes = really(path, &entry, cluster);
+                file(entry);
+            }
+        })
+    });
+    if done.is_err()
+        && subs.is_empty()
+        && let Some(names) = known.get(&String::from_utf16_lossy(path).to_lowercase())
+    {
+        for name in names {
+            let Some((there, facts)) = known_folder(&joined(path, name)) else { continue };
+            if facts.FileAttributes & REPARSE != 0 {
+                skipped.fetch_add(1, Relaxed);
+                continue;
+            }
+            subs.push(Sub { id: number_of(&there).unwrap_or(0), name: name.clone(), made: seconds(facts.CreationTime as u64), touched: seconds(facts.LastWriteTime as u64) });
+        }
+    }
+    Looked { subs, own, touched, done }
+}
+
+/// The name of everything in a folder, by its number. None when it can't be listed.
+pub(super) fn numbers(path: &[u16]) -> Option<HashMap<u64, Vec<u16>>> {
+    let mut names = HashMap::new();
+    list(&open_folder(path).ok()?, &NUMBERED, &mut vec![0; READ / 8], &mut || false, &mut |entry| drop(names.insert(entry.id, entry.name.to_vec()))).ok()?;
+    Some(names)
+}
+
+fn identity_of(there: &Folder) -> Option<FILE_ID_INFO> {
+    let mut identity = FILE_ID_INFO::default();
+    // SAFETY: the folder is open and the buffer matches the information class.
+    unsafe { GetFileInformationByHandleEx(there.0, FileIdInfo, (&raw mut identity).cast(), size_of::<FILE_ID_INFO>() as u32) }.ok()?;
+    Some(identity)
+}
+
+/// To ask about it, whatever it is. Never what it points at or what's kept online.
+pub(super) fn open_itself(path: &[u16]) -> Result<Folder, u32> {
+    open(path, 0, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_BACKUP_SEMANTICS)
+}
+
+/// Whether the file at `path` is there and is the one with this number. One Windows won't open counts as there.
+pub(super) fn is_it(path: &[u16], id: u64) -> bool {
+    match open_itself(path) {
+        Ok(there) => number_of(&there).is_none_or(|now| now == id),
+        Err(why) => !matches!(why, 2 | 3),
+    }
+}
+
+/// Whether the file at `path` has no other name. None when Windows won't say.
+pub(super) fn one_name(path: &[u16]) -> Option<bool> {
+    let there = open_itself(path).ok()?;
+    let mut facts = FILE_STANDARD_INFO::default();
+    // SAFETY: the file is open and the buffer matches the information class.
+    unsafe { GetFileInformationByHandleEx(there.0, FileStandardInfo, (&raw mut facts).cast(), size_of::<FILE_STANDARD_INFO>() as u32) }.ok()?;
+    Some(facts.NumberOfLinks < 2)
+}
+
+pub(super) fn number_of(there: &Folder) -> Option<u64> {
+    u64::try_from(u128::from_le_bytes(identity_of(there)?.FileId.Identifier)).ok()
 }
 
 /// Reads one folder into the tree, and gives back the folders inside it, still to read.
@@ -414,64 +590,49 @@ fn read(shared: &Shared, job: Job, block: &mut [u64]) -> Vec<Job> {
         }
         path.extend_from_slice(&job.name);
     }
-    let (mut subs, mut big, mut again): (Vec<Sub>, Vec<BigFile>, Vec<Again>) = (vec![], vec![], vec![]);
+    let (mut big, mut again): (Vec<BigFile>, Vec<Again>) = (vec![], vec![]);
     let (mut bytes, mut files) = (0u64, 0u32);
-    let mut conflicts = Vec::new();
-    let done = open_folder(&path).and_then(|folder| {
-        list(&folder, shared.shape, block, &mut |entry| {
-            // A link to somewhere else isn't followed or counted. A cloud folder is a link of another kind, and is read.
-            if entry.kind & REPARSE != 0 && (entry.tag & ELSEWHERE != 0 || entry.tag == 0) {
-                shared.skipped_reparse.fetch_add(1, Relaxed);
-                return;
-            }
-            if entry.kind & FOLDER != 0 {
-                return subs.push(Sub { id: entry.id, name: entry.name.to_vec(), made: entry.made, touched: entry.touched });
-            }
-            // On NTFS the low 48 bits are the file's place in the file table, and NTFS holds under 2^32 files.
-            let file = shared.met.as_ref().and_then(|_| u32::try_from(entry.id & 0xFFFF_FFFF_FFFF).ok());
-            // Keep allocations which cannot fit in the small-file bookkeeping as explicit records.
-            if entry.bytes >= shared.how.big.min(u64::from(u32::MAX)) {
-                return big.push(BigFile { name: entry.name.to_vec(), bytes: entry.bytes, file, id: entry.id, kind: entry.kind, touched: entry.touched });
-            }
-            match (&shared.met, file) {
-                (Some(met), Some(file)) if met.claim(file, job.node, entry.bytes as u32).is_some() => {
-                    if met.first_bytes(file) != entry.bytes {
-                        conflicts.push((file, entry.id, entry.kind, entry.name.to_vec()));
-                    }
-                    again.push(Again { file, node: job.node, bytes: entry.bytes });
-                }
-                _ => (bytes, files) = (bytes + entry.bytes, files + 1),
-            }
-        })
-    });
-    // Windows wouldn't list it. Folders in it that are known another way are read all the same, and it stays marked
-    // as unread, because nothing says those are all of it.
-    if done == Err(ERROR_ACCESS_DENIED.0) {
-        shared.denied.fetch_add(1, Relaxed);
-    }
-    if done.is_err()
-        && subs.is_empty()
-        && let Some(names) = shared.known.get(&String::from_utf16_lossy(&path).to_lowercase())
-    {
-        for name in names {
-            let Some((_, facts)) = known_folder(&joined(&path, name)) else { continue };
-            if facts.FileAttributes & REPARSE != 0 {
-                shared.skipped_reparse.fetch_add(1, Relaxed);
-                continue;
-            }
-            subs.push(Sub { id: 0, name: name.clone(), made: seconds(facts.CreationTime as u64), touched: seconds(facts.LastWriteTime as u64) });
+    let (mut conflicts, mut top) = (Vec::new(), Vec::new());
+    let Looked { mut subs, own, touched, done } = look(&path, shared.shape, block, shared.known, shared.cluster, &shared.skipped_reparse, &mut || shared.progress.stop.load(Relaxed), &mut |entry| {
+        if shared.top.fits(entry.bytes) {
+            if top.len() == 64 { shared.top.add(std::mem::take(&mut top)); }
+            top.push(big::Met { path: joined(&path, entry.name), bytes: entry.bytes, touched: entry.touched, id: shared.met.as_ref().map(|_| entry.id), kind: entry.kind });
         }
+        let file = shared.met.as_ref().and_then(|_| place_in_table(entry.id));
+        // Keep allocations which cannot fit in the small-file bookkeeping as explicit records.
+        if entry.bytes >= shared.how.big.min(u64::from(u32::MAX)) {
+            return big.push(BigFile { name: entry.name.to_vec(), bytes: entry.bytes, file, id: entry.id, kind: entry.kind, touched: entry.touched });
+        }
+        match (&shared.met, file) {
+            (Some(met), Some(file)) if met.claim(file, job.node, entry.bytes as u32).is_some() => {
+                if met.first_bytes(file) != entry.bytes {
+                    conflicts.push((file, entry.id, entry.kind, entry.name.to_vec()));
+                }
+                again.push(Again { file, node: job.node, bytes: entry.bytes });
+            }
+            _ => (bytes, files) = (bytes + entry.bytes, files + 1),
+        }
+    });
+    if job.node == 0 && let Err(code) = done && (subs.is_empty() || code != ERROR_ACCESS_DENIED.0) {
+        let _ = shared.root_failure.set(code);
+        return vec![];
     }
+    shared.top.add(top);
+    bytes += own;
+    shared.lists.fetch_add(own, Relaxed);
     subs.sort_unstable_by_key(|sub| sub.id);
     shared.progress.files.fetch_add(files as u64 + big.len() as u64, Relaxed);
     shared.progress.bytes.fetch_add(bytes + big.iter().map(|b| b.bytes).sum::<u64>(), Relaxed);
     shared.progress.folders.fetch_add(1, Relaxed);
     let at = {
         let mut tree = lock(&shared.tree);
-        if done.is_err() {
-            tree.unread(job.node);
+        match done {
+            Err(why) if why == ERROR_ACCESS_DENIED.0 => tree.refused(job.node),
+            Err(_) => tree.unread(job.node),
+            Ok(()) => {}
         }
         let at = tree.fill(job.node, subs.iter().map(|s| (&s.name[..], s.made, s.touched)), big.iter().map(|b| (&b.name[..], b.bytes, b.touched)), bytes, files);
+        touched.into_iter().for_each(|when| tree.changed(job.node, when));
         // A big file has a record of its own, so that's where it's counted. Its number is known only now.
         for (node, one) in (at.end..).zip(&big) {
             if let (Some(met), Some(file)) = (&shared.met, one.file)
@@ -492,7 +653,7 @@ fn read(shared: &Shared, job: Job, block: &mut [u64]) -> Vec<Job> {
     };
     // Never hold the tree lock over a Windows call. Keep a successful read if another alias is inaccessible.
     for (file, id, kind, name) in conflicts {
-        let bytes = current_allocation(&joined(&path, &name), id, kind);
+        let bytes = current_allocation(&joined(&path, &name), id, kind, shared.cluster);
         let mut found = lock(&shared.conflicts);
         let known = found.entry(file).or_default();
         if known.is_none() {
@@ -532,12 +693,29 @@ pub fn hard_disk(root: &str) -> Option<bool> {
 pub fn file_table(root: &str) -> Option<u64> {
     // Asked of the drive's top folder, which anyone may open. Asked of the drive itself, it needs an administrator.
     let path = if is_volume_root(root) { long(root)? } else { long(&format!("{}:", letter(root)?))? };
-    let top = open_folder(&path).ok()?;
-    // NTFS_VOLUME_DATA_BUFFER: MftValidDataLength is the eighth 64-bit field.
+    let (facts, got) = volume_facts(&path)?;
+    mft_valid_bytes(&facts, got)
+}
+
+/// NTFS_VOLUME_DATA_BUFFER, as numbers, and how much of it came. The sixth holds the size of a sector and of a cluster,
+/// and the eighth is MftValidDataLength.
+fn volume_facts(path: &[u16]) -> Option<([u64; 12], u32)> {
+    let there = open_folder(path).ok()?;
     let (mut facts, mut got) = ([0u64; 12], 0);
     // SAFETY: the folder is open, and `facts` is 96 bytes of plain numbers that live through the call.
-    unsafe { DeviceIoControl(top.0, 0x0009_0064, None, 0, Some(facts.as_mut_ptr().cast()), 96, Some(&mut got), None) }.ok()?;
-    mft_valid_bytes(&facts, got)
+    unsafe { DeviceIoControl(there.0, 0x0009_0064, None, 0, Some(facts.as_mut_ptr().cast()), 96, Some(&mut got), None) }.ok()?;
+    Some((facts, got))
+}
+
+/// The smallest piece of this drive a file can take. 1 where Windows won't say, or it isn't NTFS, and then nothing is
+/// taken to be inside the file table.
+pub(super) fn cluster(path: &[u16]) -> u64 {
+    volume_facts(path).filter(|(_, got)| *got == 96).map_or(1, |(facts, _)| (facts[5] >> 32).max(1))
+}
+
+/// About how much Windows keeps for the whole drive, as far as an ordinary account may ask (`Own` says why "about").
+pub(super) fn windows_own(volume: &str) -> Own {
+    Own { table: file_table(volume).unwrap_or(0), journal: long(volume).and_then(|path| Drive::open(&path)?.held()).unwrap_or(0) }
 }
 
 fn mft_valid_bytes(facts: &[u64; 12], got: u32) -> Option<u64> {
@@ -573,7 +751,7 @@ pub(super) fn drive_root(root: &str) -> bool {
     matches!(root.trim_end_matches('\\').as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
 }
 
-fn volume_root(path: &[u16]) -> Option<String> {
+pub(super) fn volume_root(path: &[u16]) -> Option<String> {
     let folder = open_folder(path).ok()?;
     let mut name = [0u16; 50];
     // SAFETY: the folder is open and Windows receives the size of the writable name buffer.
@@ -582,15 +760,12 @@ fn volume_root(path: &[u16]) -> Option<String> {
     is_volume_root(&root).then_some(root)
 }
 
-/// Adds up everything under `root`. `tick` is called a few times a second while it runs, on this thread.
-pub fn walk(root: &str, how: &How, progress: &Progress, tick: &mut dyn FnMut()) -> Result<Walked, Fail> {
-    let mut path = long(root).ok_or(Fail::NotThere)?;
-    let live = !cfg!(test) && !crate::only_looking();
-    let volume = if live && drive_root(root) { volume_root(&path) } else { None };
-    let (mut known, mut seen) = (HashMap::<String, Vec<Vec<u16>>>::new(), HashSet::new());
-    for folder in &how.known {
+/// The folders known by name, by the folder each is in, written the way the walk writes a path.
+fn known_under(root: &str, path: &[u16], volume: Option<&str>, folders: &[String]) -> Known {
+    let (mut known, mut seen) = (Known::new(), HashSet::new());
+    for folder in folders {
         let Some(mut wide) = long(folder) else { continue };
-        if let Some(volume) = &volume {
+        if let Some(volume) = volume {
             if letter(folder) != letter(root) || wide.get(path.len() - 1) != Some(&(b'\\' as u16)) {
                 continue;
             }
@@ -604,17 +779,65 @@ pub fn walk(root: &str, how: &How, progress: &Progress, tick: &mut dyn FnMut()) 
             known.entry(inside.to_lowercase()).or_default().push(name.encode_utf16().collect());
         }
     }
-    // Pin directory reads and the later space query to this volume even if the letter changes.
-    if let Some(volume) = &volume {
-        path = volume.encode_utf16().collect();
+    known
+}
+
+/// What's being read, found once and kept to, whatever happens to its letter in the meantime.
+pub struct Place {
+    /// The path it's read by.
+    pub(super) path: Vec<u16>,
+    /// The drive's own name, when it's a whole one.
+    pub(super) volume: Option<String>,
+    /// The folders known by name.
+    pub(super) known: Known,
+    /// Which drive and folder it is. Another drive with the same letter has another number. 0 when Windows won't say.
+    pub id: u64,
+}
+
+impl Place {
+    pub fn of(root: &str, known: &[String]) -> Option<Place> {
+        let path = long(root)?;
+        // A folder selected from an old snapshot may now be below a junction.
+        // Inspect only the starting path here. Walked descendants are checked at open.
+        if !drive_root(root) {
+            let folder = std::path::Path::new(root);
+            for ancestor in folder.ancestors().filter(|p| p.file_name().is_some()) {
+                let Some(wide) = ancestor.to_str().and_then(long) else { return None };
+                if let Ok(handle) = open_itself(&wide) && is_link(&handle) != Some(false) { return None; }
+            }
+        }
+        let volume = if !cfg!(test) && !crate::only_looking() && drive_root(root) { volume_root(&path) } else { None };
+        let known = known_under(root, &path, volume.as_deref(), known);
+        // Pin directory reads and the later space query to this volume even if the letter changes.
+        let path: Vec<u16> = volume.as_ref().map_or(path, |v| v.encode_utf16().collect());
+        let there = open(&path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_BACKUP_SEMANTICS).ok().and_then(|top| identity_of(&top));
+        let id = there.map_or(0, |is| sum(&[&is.VolumeSerialNumber.to_le_bytes()[..], &is.FileId.Identifier, volume.as_deref().unwrap_or_default().as_bytes()].concat()));
+        Some(Place { path, volume, known, id })
     }
-    let folder = open_folder(&path)
+
+    /// Whether `root` still leads to it.
+    pub fn is_still(&self, root: &str) -> bool {
+        Place::of(root, &[]).is_some_and(|now| now.id == self.id)
+    }
+}
+
+/// Adds up everything under `root`. `tick` is called a few times a second while it runs, on this thread.
+pub fn walk(root: &str, how: &How, progress: &Progress, tick: &mut dyn FnMut()) -> Result<Walked, Fail> {
+    walk_at(&Place::of(root, &how.known).ok_or(Fail::NotThere)?, root, how, progress, tick)
+}
+
+/// The same, for a place that was found before. `root` is only what it's called. `tick` is called once before anything is
+/// read, and can stop it there.
+pub fn walk_at(place: &Place, root: &str, how: &How, progress: &Progress, tick: &mut dyn FnMut()) -> Result<Walked, Fail> {
+    let Place { path, volume, known, .. } = place;
+    let live = !cfg!(test) && !crate::only_looking();
+    let folder = open_folder(path)
         // One that can't be listed is still walked when folders in it are known by name. Windows may not let it be
         // opened at all, so the first of those stands in for it, to ask what kind of drive this is.
         .or_else(|code| {
-            let inside = known.get(&String::from_utf16_lossy(&path).to_lowercase()).filter(|_| code == 5).ok_or(code)?;
+            let inside = known.get(&String::from_utf16_lossy(path).to_lowercase()).filter(|_| code == 5).ok_or(code)?;
             inside.iter().find_map(|name| {
-                let (folder, facts) = known_folder(&joined(&path, name))?;
+                let (folder, facts) = known_folder(&joined(path, name))?;
                 (facts.FileAttributes & REPARSE == 0).then_some(folder)
             }).ok_or(code)
         })
@@ -626,24 +849,29 @@ pub fn walk(root: &str, how: &How, progress: &Progress, tick: &mut dyn FnMut()) 
     let mut block = vec![0u64; READ / 8];
     let numbered = !matches!(list_block(&folder, FileIdExtdDirectoryRestartInfo, &mut block), Err(1 | 50 | 87 | 124));
     drop((folder, block));
-    let hard_disk = if !live { None } else if volume.is_some() { hard_disk(root) } else { hard_disk(&String::from_utf16_lossy(&path)) };
+    let hard_disk = if !live { None } else if volume.is_some() { hard_disk(root) } else { hard_disk(&String::from_utf16_lossy(path)) };
     let threads = how.threads.unwrap_or(match hard_disk {
         Some(true) => 24,
         _ => (std::thread::available_parallelism().map_or(8, |n| n.get()) / 2).clamp(4, 16),
     });
+    let called = how.called.as_deref().unwrap_or(root);
     let shared = Shared {
-        line: Mutex::new(Line { jobs: vec![Job { node: 0, under: path.into(), name: Box::new([]) }], busy: 0 }),
+        line: Mutex::new(Line { jobs: vec![Job { node: 0, under: path[..].into(), name: Box::new([]) }], busy: 0 }),
         wake: Condvar::new(),
-        tree: Mutex::new(Builder::new(root)),
+        tree: Mutex::new(Builder::new(called)),
+        root_failure: OnceLock::new(),
         met: (ntfs && numbered).then(Met::new),
         conflicts: Mutex::new(HashMap::new()),
-        denied: AtomicU64::new(0),
         skipped_reparse: AtomicU64::new(0),
+        lists: AtomicU64::new(0),
+        cluster: cluster(path),
         shape: if numbered { &NUMBERED } else { &PLAIN },
         progress,
         how,
         known,
+        top: Top::default(),
     };
+    tick();
     std::thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             scope.spawn(|| work(&shared));
@@ -663,17 +891,46 @@ pub fn walk(root: &str, how: &How, progress: &Progress, tick: &mut dyn FnMut()) 
     if progress.stop.load(Relaxed) {
         return Err(Fail::Stopped);
     }
-    let denied = shared.denied.into_inner();
+    if let Some(code) = shared.root_failure.get() { return Err(Fail::Unreadable(*code)); }
     let skipped_reparse = shared.skipped_reparse.into_inner();
-    let Shared { tree, met, conflicts, .. } = shared;
+    let lists = shared.lists.into_inner();
+    let Shared { tree, met, conflicts, top, .. } = shared;
     let conflicts = conflicts.into_inner().unwrap_or_else(PoisonError::into_inner);
     let link_conflicts = conflicts.len();
     let link_unverified = conflicts.values().filter(|size| size.is_none()).count();
-    let tree = tree.into_inner().unwrap_or_else(PoisonError::into_inner).finish_with_sizes(|file| {
+    let (tree, several) = tree.into_inner().unwrap_or_else(PoisonError::into_inner).finish_with_sizes(|file| {
         let verified = conflicts.get(&file).copied().flatten();
         met.as_ref().map_or((u32::MAX, None, None), |met| (met.first_met(file), Some(met.first_bytes(file)), verified))
     });
-    Ok(Walked { tree, threads, hard_disk, links_once: met.is_some(), link_conflicts, link_unverified, denied, skipped_reparse, volume })
+    let big = biggest(top, called, place, how.big, &several);
+    Ok(Walked { tree, threads, hard_disk, links_once: met.is_some(), link_conflicts, link_unverified, skipped_reparse, lists, big, several, volume: volume.clone() })
+}
+
+/// The biggest files, by the names they're counted under.
+fn biggest(top: Top, called: &str, place: &Place, big: u64, several: &[u32]) -> big::Biggest {
+    let (met, floor) = top.done();
+    let path = &place.path[..];
+    let mut names = Drive::open(path).map(|drive| Names::new(drive, place, big));
+    let files = met.into_iter().filter_map(|mut one| {
+        // Only a file met under several names is asked about, which is one call to Windows for each of a few.
+        if one.id.and_then(place_in_table).is_some_and(|file| several.binary_search(&file).is_ok())
+            && let Some(names) = &mut names
+            && let Some(counted) = names.counted(&one.path, one.id.unwrap_or(0), one.kind)
+        {
+            one.path = joined(path, &counted.at);
+            (one.bytes, one.touched) = counted.now.unwrap_or((one.bytes, one.touched));
+        }
+        let at = one.path.strip_prefix(path)?;
+        Some(big::File { path: shown(called, at), bytes: one.bytes, touched: one.touched })
+    });
+    let mut list = big::Biggest { files: files.collect(), floor, when: 0 };
+    list.tidy();
+    list
+}
+
+/// A path under the top folder, the way the tree writes it.
+pub(super) fn shown(called: &str, at: &[u16]) -> String {
+    format!("{}\\{}", called.trim_end_matches('\\'), super::tree::wide_name(at).trim_start_matches('\\'))
 }
 
 #[cfg(test)]
@@ -699,6 +956,7 @@ pub(super) mod tests {
         // 10 and 20 seconds into 1970.
         write(shape.made, &(116_444_736_000_000_000u64 + 100_000_000).to_le_bytes());
         write(shape.touched, &(116_444_736_000_000_000u64 + 200_000_000).to_le_bytes());
+        write(shape.len, &4000u64.to_le_bytes());
         write(shape.bytes, &4096u64.to_le_bytes());
         write(shape.kind, &0x20u32.to_le_bytes());
         write(shape.name_len, &((name.len() * 2) as u32).to_le_bytes());
@@ -889,7 +1147,7 @@ pub(super) mod tests {
 
     /// Every folder's size and file count, by its path under the root.
     fn sizes(root: &Path, threads: usize) -> (Vec<(String, u64, u64)>, Walked) {
-        let how = How { threads: Some(threads), big: 100_000, quiet: threads == 1, known: vec![] };
+        let how = How { threads: Some(threads), big: 100_000, quiet: threads == 1, ..How::default() };
         let walked = walk(root.to_str().unwrap(), &how, &Progress::default(), &mut || {}).unwrap();
         let tree = &walked.tree;
         let cut = root.to_str().unwrap().len();
@@ -934,7 +1192,7 @@ pub(super) mod tests {
         let root = scratch("walk-replaced");
         let file = root.join("replacement");
         std::fs::write(&file, vec![1; 4096]).unwrap();
-        let size = current_allocation(&long(file.to_str().unwrap()).unwrap(), 0, 0);
+        let size = current_allocation(&long(file.to_str().unwrap()).unwrap(), 0, 0, 4096);
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(size, None);
     }
@@ -956,17 +1214,48 @@ pub(super) mod tests {
         assert_eq!((of("\\links\\one\\large"), of("\\links\\two\\large")), ((131072, 1), (0, 0)));
         assert_eq!(walked.tree.linked, 3);
         // The long path is read to its end.
-        assert_eq!(of("\\long"), (12288, 1));
+        // A name of 100 letters doesn't fit in the file table, so its folder's own list takes space too.
+        let lists = |part: &str| sizes(&made.root.join(part), 1).1.lists;
+        let (long, top) = (lists("long"), walked.lists - lists("a") - lists("links") - lists("long"));
+        assert!(long >= 4096, "{long}");
+        assert_eq!(of("\\long"), (12288 + long, 1));
         // The locked folder is in the tree, empty, and counted as unread.
         assert_eq!((of("\\locked"), walked.tree.unread), ((0, 0), 1));
         assert_eq!(walked.tree.unread_paths(), [made.locked.to_str().unwrap()]);
         // The link to `a` isn't followed, so `a` is counted once.
         assert!(!all.iter().any(|(path, ..)| path.starts_with("\\elsewhere")));
-        assert_eq!(of(""), (of("\\a").0 + of("\\links").0 + 12288 + 4096, 3 + 2 + 1 + 1));
+        assert_eq!(of(""), (of("\\a").0 + of("\\links").0 + 12288 + long + 4096 + top, 3 + 2 + 1 + 1));
         // Whichever thread gets where first, every folder comes out the same.
         for threads in [1, 2, 16, 24] {
             assert_eq!(sizes(&made.root, threads).0, all, "on {threads} threads");
         }
+    }
+
+    /// What a folder's list, a tiny file, and a squeezed one take. Each is counted once, in one place.
+    #[test]
+    fn space_no_file_shows_is_counted_and_nothing_twice() {
+        let root = scratch("walk-own");
+        let (list, tiny) = (root.join("list"), root.join("tiny"));
+        for folder in [&list, &tiny] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        (0..500).for_each(|i| std::fs::write(list.join(format!("an empty file with a long name, number {i:04}")), "").unwrap());
+        std::fs::write(tiny.join("a"), vec![1; 300]).unwrap();
+        std::fs::write(tiny.join("b"), vec![1; 5000]).unwrap();
+        // 500 names of 45 letters are 45 KB, before anything Windows keeps beside each.
+        let (sizes_now, walked) = sizes(&root, 2);
+        let of = |sizes: &[(String, u64, u64)], path: &str| sizes.iter().find(|(p, ..)| p == path).unwrap().1;
+        assert!(of(&sizes_now, "\\list") > 45_000 && walked.lists >= of(&sizes_now, "\\list"), "{sizes_now:?}");
+        // The first is kept inside the file table, which is counted by itself.
+        assert_eq!(of(&sizes_now, "\\tiny"), 8192);
+        // Windows' own way to squeeze a program. A folder lists such a file as taking nothing.
+        let squeezed = tiny.join("c");
+        std::fs::write(&squeezed, vec![7; 4 << 20]).unwrap();
+        let done = std::process::Command::new("compact").args(["/c", "/exe:lzx"]).arg(&squeezed).output().unwrap();
+        assert!(done.status.success());
+        let (sizes_now, _) = sizes(&root, 2);
+        assert!((8192 + 4096..8192 + (1 << 20)).contains(&of(&sizes_now, "\\tiny")), "{sizes_now:?}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1015,7 +1304,7 @@ pub(super) mod tests {
         let how = How { threads: Some(1), known, ..How::default() };
         let scan = walk(store.to_str().unwrap(), &how, &Progress::default(), &mut || {}).unwrap();
         assert_eq!((scan.tree.bytes(0), scan.tree.files(0), scan.tree.unread), (12288, 2, 1));
-        assert_eq!((scan.denied, scan.skipped_reparse), (1, 1));
+        assert_eq!((scan.tree.denied, scan.skipped_reparse), (1, 1));
     }
 
     #[test]

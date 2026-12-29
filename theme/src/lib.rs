@@ -3,6 +3,7 @@
 
 mod icons;
 mod palette;
+pub mod press;
 
 use std::cell::RefCell;
 use std::sync::RwLock;
@@ -32,8 +33,8 @@ pub struct Theme {
 }
 
 const RED: Rgb = rgb(0xFF4F3A);
-/// Rocker's own mark, on dark and on light. Decision (28 December 2026): "there's too many, so I think it's getting it wrong or
-/// distracted." One logo in every theme, and the other tools' icons still follow the theme.
+/// Rocker's own mark, on dark and on light. Decision (28 December 2026):
+/// use one logo in every theme. The other tools' icons still follow the theme.
 const ROCKER: [[Rgb; 2]; 2] = [[RED, rgb(0xF4ECDD)], [rgb(0xC41100), rgb(0x1E1D20)]];
 const YELLOW: Rgb = rgb(0xFFC53A);
 const ORANGE: Rgb = rgb(0xFF8A2B);
@@ -256,6 +257,9 @@ pub fn follow(paint: Painter) {
 #[macro_export]
 macro_rules! wear {
     ($win:expr, $t:ty) => {{
+        $crate::press::lands_where_it_is();
+        let clicks = $crate::press::RowClicks::default();
+        slint::ComponentHandle::global::<$t>(&$win).on_row_press(move |last, x, y| clicks.down(last, x, y));
         let weak = slint::ComponentHandle::as_weak(&$win);
         $crate::follow(Box::new(move |look| {
             let Some(win) = weak.upgrade() else { return false };

@@ -224,8 +224,12 @@ impl Scene {
         if gone == self.gone || *self.view == KEYS {
             return;
         }
+        // With no overlays the current pixels are already the clean desk.
+        // Reload only when an earlier fade needs to be undone.
+        if self.gone.iter().any(|&missing| missing) {
+            self.load_desk();
+        }
         self.gone = gone;
-        self.load_desk();
         let pictures: [&[u8]; 4] = [
             include_bytes!("../ui/gone-kb.png"),
             include_bytes!("../ui/gone-mat.png"),
@@ -378,6 +382,10 @@ mod tests {
         };
         assert!(changed(&lit, false) > 1000 && changed(&lit, true) == 0);
         assert!(changed(&faded, false) == 0 && changed(&faded, true) > 100);
+        // Switching directly between two missing devices forces a clean
+        // decode. Its result must match painting from the existing pixels.
+        draw(&Showing { lights: Default::default(), gone: [true, false, false, false] });
+        assert_eq!(draw(&Showing { lights: Default::default(), gone: [false, false, false, true] }), faded);
         assert_eq!(draw(&Showing::default()), dark, "plugged back in");
     }
 

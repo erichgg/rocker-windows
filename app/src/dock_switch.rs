@@ -75,7 +75,7 @@ fn result(code: usize) -> Result<bool, &'static str> {
         SAVE => Err("Couldn’t save the taskbar setting."),
         TIME => Err("Rocker’s taskbar took too long."),
         RESTORE => Err("Windows hasn’t switched back. Try again."),
-        DISCONNECTED => Err("Rocker’s tray didn’t respond."),
+        DISCONNECTED => Err("Rocker’s taskbar didn’t answer."),
         _ => Err("Couldn’t switch to Rocker’s taskbar."),
     }
 }

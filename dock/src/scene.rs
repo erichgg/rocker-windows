@@ -8,20 +8,21 @@ use crate::draw::{Measure, Op};
 use crate::look::{self, Mark, Tint};
 use crate::model::{App, CellId, Face, Mic, Net, Rect, View};
 
-pub const HIGH: f32 = 68.0;
+pub const HIGH: f32 = 51.0;
+pub const STRIP: f32 = 48.0;
 /// The gap under each piece, and from the status piece to the right edge.
-pub const GAP: f32 = 14.0;
-pub const ROUND: f32 = 18.0;
+pub const GAP: f32 = 10.0;
+pub const ROUND: f32 = 14.0;
 /// The shadow under each piece: the web's blur, and how far down it's moved.
-pub const SHADOW_BLUR: f32 = 34.0;
-pub const SHADOW_DOWN: f32 = 12.0;
-const END: f32 = 12.0;
-const BETWEEN: f32 = 6.0;
-const CELL: f32 = 52.0;
-const ICON: f32 = 40.0;
-const SMALL: f32 = 42.0;
+pub const SHADOW_BLUR: f32 = 26.0;
+pub const SHADOW_DOWN: f32 = 9.0;
+const END: f32 = 9.0;
+const BETWEEN: f32 = 4.0;
+const CELL: f32 = 39.0;
+pub const ICON: f32 = 30.0;
+const SMALL: f32 = 32.0;
 /// How close the apps piece may come to the status piece before apps go into the "+4" list.
-const KEEP_APART: f32 = 20.0;
+const KEEP_APART: f32 = 15.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -55,6 +56,9 @@ pub struct Laid {
 
 impl Laid {
     pub fn cell_at(&self, x: i32, y: i32) -> Option<&Cell> {
+        if self.apps.at == self.apps.window && self.apps.at.holds(x, y) && x < self.apps.at.x + self.apps.at.h / 4 {
+            return self.apps.cells.first();
+        }
         self.apps.cells.iter().chain(&self.status.cells).find(|c| c.press.holds(x, y))
     }
 
@@ -63,18 +67,53 @@ impl Laid {
     }
 }
 
-/// How wide the apps piece is with this many icons and no names: the design's "101 + 58n".
+/// How wide the apps piece is with this many icons and no names: the design's "119 + 43n".
 pub fn apps_width(icons: usize) -> f32 {
-    101.0 + 58.0 * icons as f32
+    119.0 + (CELL + BETWEEN) * icons as f32
 }
 
 pub fn lay_out(view: &View, screen: Rect, measure: &dyn Measure) -> Laid {
-    let status = status(view, screen, measure);
+    let mut status = status(view, screen, measure);
     let s = view.scale;
     let middle = screen.x as f32 + screen.w as f32 / 2.0;
     let room = 2.0 * (status.at.x as f32 - KEEP_APART * s - middle) / s;
-    let (apps, more) = apps(view, screen, measure, room);
+    let (mut apps, more) = apps(view, screen, measure, room);
+    if view.solid {
+        let strip = crate::bar::strip(screen, s);
+        let split = status.at.x;
+        stretch(&mut apps, Rect { w: split - strip.x, ..strip }, view);
+        stretch(&mut status, Rect { x: split, w: strip.right() - split, ..strip }, view);
+        if let Some(clock) = status.cells.last_mut() {
+            clock.press.w = strip.right() - clock.press.x;
+        }
+    }
     Laid { apps, status, more }
+}
+
+// Expand the two existing surfaces to meet. Keep the content aligned with
+// the floating pieces and replace only their backgrounds and vertical inset.
+fn stretch(piece: &mut Piece, at: Rect, view: &View) {
+    let dx = (piece.at.x - at.x) as f32;
+    let dy = (at.h - piece.at.h) / 2;
+    for cell in &mut piece.cells {
+        cell.at.y += at.y - piece.at.y + dy;
+        cell.press = Rect { y: at.y, h: at.h, ..cell.at };
+    }
+    piece.at = at;
+    piece.window = at;
+    let fill = |h, colour| Op::Round { x: 0., y: 0., w: at.w as f32, h, r: 0., colour };
+    piece.ops[0] = fill(at.h as f32, view.look.panel);
+    piece.ops[1] = fill(1., view.look.line);
+    piece.ops.retain(|op| !matches!(op, Op::Catch { .. }));
+    for op in &mut piece.ops[2..] {
+        let (x, y) = match op {
+            Op::Round { x, y, .. } | Op::Ring { x, y, .. } | Op::Picture { x, y, .. }
+            | Op::Mark { x, y, .. } | Op::Words { x, base: y, .. } => (x, y),
+            Op::Catch { .. } => continue,
+        };
+        *x += dx;
+        *y += dy as f32;
+    }
 }
 
 /// What a screen reader says for an app's cell: its name, and what state it's in.
@@ -99,6 +138,7 @@ pub fn mic_words(mic: &Mic) -> String {
         Mic::Listening { app, more: 0, .. } => format!("{app} is listening"),
         Mic::Listening { app, more, .. } => format!("{app} and {more} more are listening"),
         Mic::Quiet => "Mic: nobody is listening".into(),
+        Mic::Discord(words) => words.clone(),
         Mic::Muted => "Mic is muted".into(),
         Mic::Unknown => "Mic: can't tell if it's muted".into(),
     }
@@ -141,9 +181,9 @@ impl Maker<'_> {
             Face::Ours(m) => {
                 let lit = if start { look.start } else { look.lit };
                 let (parts, grid) = look::mark(*m, Tint::Two { lit, body: look.body });
-                self.ops.push(Op::Mark { parts, grid, x: x * s, y: y * s, size: size * s, fill: look::fill_of(*m), crossed: None });
+                self.ops.push(Op::Mark { parts, grid, x: (x * s).round(), y: (y * s).round(), size: (size * s).round(), fill: look::fill_of(*m), crossed: None });
             }
-            Face::Real(picture) => self.ops.push(Op::Picture { picture: picture.clone(), x: x * s, y: y * s, w: size * s, h: size * s }),
+            Face::Real(picture) => self.ops.push(Op::Picture { picture: picture.clone(), x: (x * s).round(), y: (y * s).round(), w: (size * s).round(), h: (size * s).round() }),
             Face::Blank => self.ops.push(Op::Round { x: (x + 4.0) * s, y: (y + 4.0) * s, w: (size - 8.0) * s, h: (size - 8.0) * s, r: 8.0 * s, colour: look.ctl_hover }),
         }
     }
@@ -176,13 +216,13 @@ fn piece(view: &View, screen: Rect, left: i32, wide: f32, m: Maker) -> Piece {
 fn status(view: &View, screen: Rect, measure: &dyn Measure) -> Piece {
     let (s, look, st, fs) = (view.scale, view.look, &view.status, view.text.times());
     // The clock's two lines, measured first, because the piece is as wide as what's in it.
-    let (time_px, date_px) = (17.0 * fs, 15.0 * fs);
+    let (time_px, date_px) = (13.0 * fs, 12.0 * fs);
     let words_wide = measure.width(&st.time, time_px * s, true).max(measure.width(&st.date, date_px * s, false)) / s;
     let mic_wide = match &st.mic {
-        Mic::Listening { face, .. } if *face != Face::Blank => 22.0 + 8.0 + 22.0 + 20.0,
+        Mic::Listening { face, .. } if *face != Face::Blank => 17.0 + 6.0 + 17.0 + 15.0,
         _ => SMALL,
     };
-    let wides = [SMALL, mic_wide, SMALL, SMALL, SMALL, 12.0 + words_wide.ceil() + 10.0];
+    let wides = [SMALL, mic_wide, SMALL, SMALL, SMALL, 9.0 + words_wide.ceil() + 8.0];
     let wide = 2.0 + 2.0 * END + wides.iter().sum::<f32>() + BETWEEN * (wides.len() - 1) as f32;
     let left = screen.right() - ((GAP + wide) * s).round() as i32;
     let top = screen.bottom() - ((GAP + HIGH) * s).round() as i32;
@@ -195,41 +235,40 @@ fn status(view: &View, screen: Rect, measure: &dyn Measure) -> Piece {
         at
     };
     let at = next(SMALL);
-    m.cell(CellId::Arrow, at, SMALL, SMALL, 8.0, "Show Windows’ taskbar briefly".into(), false);
-    m.flat(Mark::Arrow, at + (SMALL - 18.0) / 2.0, 18.0, look.soft, false);
+    m.cell(CellId::Arrow, at, SMALL, SMALL, 6.0, "Show hidden icons".into(), false);
+    m.flat(Mark::Arrow, at + (SMALL - 14.0) / 2.0, 14.0, look.soft, false);
 
     let at = next(mic_wide);
-    m.cell(CellId::Mic, at, mic_wide, SMALL, 8.0, mic_words(&st.mic), false);
+    let name = format!("Quick controls. {}. {}. {}", mic_words(&st.mic), st.net_words, st.sound_words);
+    m.cell(CellId::Quick, at, mic_wide + 2. * (BETWEEN + SMALL), SMALL, 6.0, name, false);
     match &st.mic {
         Mic::Listening { face, .. } if *face != Face::Blank => {
-            m.flat(Mark::Mic, at + 10.0, 22.0, look.bad, false);
-            m.face(face, at + 10.0 + 22.0 + 8.0, (HIGH - 22.0) / 2.0, 22.0, false);
+            m.flat(Mark::Mic, at + 7.5, 17.0, look.bad, false);
+            m.face(face, at + 7.5 + 17.0 + 6.0, (HIGH - 17.0) / 2.0, 17.0, false);
         }
-        Mic::Listening { .. } | Mic::Unknown => m.flat(Mark::Mic, at + (SMALL - 22.0) / 2.0, 22.0, look.bad, false),
-        Mic::Quiet => m.flat(Mark::Mic, at + (SMALL - 22.0) / 2.0, 22.0, look.soft, false),
-        Mic::Muted => m.flat(Mark::Mic, at + (SMALL - 22.0) / 2.0, 22.0, look.ink, true),
+        Mic::Listening { .. } | Mic::Unknown => m.flat(Mark::Mic, at + (SMALL - 17.0) / 2.0, 17.0, look.bad, false),
+        Mic::Quiet | Mic::Discord(_) => m.flat(Mark::Mic, at + (SMALL - 17.0) / 2.0, 17.0, look.soft, false),
+        Mic::Muted => m.flat(Mark::Mic, at + (SMALL - 17.0) / 2.0, 17.0, look.ink, true),
     }
 
     let at = next(SMALL);
-    m.cell(CellId::Network, at, SMALL, SMALL, 8.0, st.net_words.clone(), false);
     let net = if st.net == Net::Wifi { Mark::Wifi } else { Mark::Network };
-    m.flat(net, at + (SMALL - 19.0) / 2.0, 19.0, if st.net == Net::None { look.soft } else { look.ink }, st.net == Net::None);
+    m.flat(net, at + (SMALL - 14.0) / 2.0, 14.0, if st.net == Net::None { look.soft } else { look.ink }, st.net == Net::None);
 
     let at = next(SMALL);
-    m.cell(CellId::Sound, at, SMALL, SMALL, 8.0, st.sound_words.clone(), false);
-    m.flat(Mark::Sound, at + (SMALL - 20.0) / 2.0, 20.0, look.ink, st.sound_muted);
+    m.flat(Mark::Sound, at + (SMALL - 15.0) / 2.0, 15.0, look.ink, st.sound_muted);
 
     let at = next(SMALL);
-    m.cell(CellId::Bell, at, SMALL, SMALL, 8.0, "Notifications".into(), false);
-    m.flat(Mark::Bell, at + (SMALL - 19.0) / 2.0, 19.0, look.ink, false);
+    m.cell(CellId::Bell, at, SMALL, SMALL, 6.0, "Notifications".into(), false);
+    m.flat(Mark::Bell, at + (SMALL - 14.0) / 2.0, 14.0, look.ink, false);
 
     let clock_wide = wides[5];
     let at = next(clock_wide);
-    m.cell(CellId::Clock, at, clock_wide, SMALL, 8.0, format!("{}, {}", st.time, st.date_long), false);
-    // Two lines, each 1.2 of its size high, together in the middle of the piece, and both ending 10 from the cell's edge.
+    m.cell(CellId::Clock, at, clock_wide, SMALL, 6.0, format!("{}, {}", st.time, st.date_long), false);
+    // Two lines, each 1.2 of its size high, together in the middle of the piece, and both ending 8 from the cell's edge.
     let (line1, line2) = (1.2 * time_px, 1.2 * date_px);
     let block_top = (HIGH - line1 - line2) / 2.0;
-    let right = at + clock_wide - 10.0;
+    let right = at + clock_wide - 8.0;
     m.words(&st.time, right - measure.width(&st.time, time_px * s, true) / s, block_top + line1 / 2.0, time_px, true, look.ink);
     m.words(&st.date, right - measure.width(&st.date, date_px * s, false) / s, block_top + line1 + line2 / 2.0, date_px, false, look.soft);
 
@@ -273,13 +312,13 @@ pub fn choose(apps: &[App], cells: usize) -> (Vec<usize>, Vec<usize>) {
 
 fn apps(view: &View, screen: Rect, measure: &dyn Measure, room: f32) -> (Piece, Vec<usize>) {
     let (s, look, fs) = (view.scale, view.look, view.text.times());
-    let name_px = 17.0 * fs;
-    let named_wide = |a: &App| 8.0 + ICON + 10.0 + (measure.width(&a.name, name_px * s, true) / s).ceil() + 16.0;
+    let name_px = 13.0 * fs;
+    let named_wide = |a: &App| 6.0 + ICON + 8.0 + (measure.width(&a.name, name_px * s, true) / s).ceil() + 12.0;
     let total = |shown: &[usize], names: bool, more: bool| {
         let cells: f32 = shown.iter().map(|&i| if names && view.apps[i].wants { named_wide(&view.apps[i]) } else { CELL }).sum();
         let n = shown.len() + more as usize;
-        // The same sum as "101 + 58n", with a named cell's own width in place of 52.
-        101.0 + cells + if more { CELL } else { 0.0 } + BETWEEN * n as f32
+        // The same sum as "119 + 43n", with a named cell's own width in place of 39.
+        apps_width(0) + cells + if more { CELL } else { 0.0 } + BETWEEN * n as f32
     };
     let all: Vec<usize> = (0..view.apps.len()).collect();
     // First the names go, then the last cell becomes a number.
@@ -288,7 +327,7 @@ fn apps(view: &View, screen: Rect, measure: &dyn Measure, room: f32) -> (Piece, 
     } else if total(&all, false, false) <= room {
         (all, Vec::new(), false)
     } else {
-        let cells = (((room - 101.0) / 58.0).floor().max(2.0)) as usize;
+        let cells = (((room - apps_width(0)) / (CELL + BETWEEN)).floor().max(2.0)) as usize;
         let (shown, more) = choose(&view.apps, cells);
         (shown, more, false)
     };
@@ -299,37 +338,61 @@ fn apps(view: &View, screen: Rect, measure: &dyn Measure, room: f32) -> (Piece, 
     let cell_top = (HIGH - CELL) / 2.0;
 
     let mut x = 1.0 + END;
-    m.cell(CellId::Start, x, CELL, CELL, 12.0, "Start".into(), view.start_open);
-    m.face(&Face::Real(view.look.start_icon((38.0 * s).round().max(1.0) as u32)), x + 7.0, cell_top + 7.0, 38.0, true);
-    x += CELL + BETWEEN + 8.0;
-    m.ops.push(Op::Round { x: x * s, y: (HIGH - 36.0) / 2.0 * s, w: s.max(1.0).round(), h: 36.0 * s, r: 0.0, colour: look.line });
-    x += 1.0 + 8.0 + BETWEEN;
+    m.cell(CellId::Start, x, CELL, CELL, 9.0, "Start".into(), view.start_open);
+    // Align the visible ink, including the curved base. The transparent
+    // padding in the Rocker icon rounds differently at fractional scales.
+    let logo = view.look.start_icon((29.0 * s).round().max(1.0) as u32);
+    let mut rows = logo.pixels.chunks_exact(logo.wide as usize * 4);
+    let ink = |row: &[u8]| row.chunks_exact(4).any(|pixel| pixel[3] >= 128);
+    let top = rows.clone().position(ink).unwrap_or(0);
+    let bottom = rows.rposition(ink).map_or(logo.tall as usize, |last| last + 1);
+    let side = (bottom - top) as f32;
+    let square = (11. * s).round();
+    let pitch = side - square;
+    let mark_left = ((x + CELL / 2.) * s - side / 2.).round();
+    let first = ((cell_top + 5.) * s).round() + top as f32;
+    for dx in [0., pitch] {
+        for dy in [0., pitch] {
+            m.ops.push(Op::Round { x: mark_left + dx, y: first + dy, w: square, h: square, r: (2. * s).round(), colour: look.ink });
+        }
+    }
+    x += CELL + BETWEEN;
+    let state = if view.rocker_front { ", in front" } else if view.rocker_open { ", open" } else { ", not open" };
+    m.cell(CellId::Rocker, x, CELL, CELL, 9.0, format!("Rocker app{state}"), view.rocker_front);
+    if view.rocker_open {
+        let (mw, colour) = if view.rocker_front { (27., look.ink) } else { (12., look.soft) };
+        m.ops.push(Op::Round { x: (x + (CELL - mw) / 2.) * s, y: (cell_top + CELL + 1.) * s, w: mw * s, h: (2. * s).round(), r: s, colour });
+    }
+    m.face(&Face::Real(logo), x + 5.0, cell_top + 5.0, 29.0, true);
+    x += CELL + BETWEEN + 6.0;
+    m.ops.push(Op::Round { x: x * s, y: (HIGH - 27.0) / 2.0 * s, w: s.max(1.0).round(), h: 27.0 * s, r: 0.0, colour: look.line });
+    x += 1.0 + 6.0 + BETWEEN;
 
     for &i in &shown {
         let a = &view.apps[i];
         let named = names && a.wants;
         let w = if named { named_wide(a) } else { CELL };
-        m.cell(CellId::App(i), x, w, CELL, 12.0, app_name(a), a.front);
+        m.cell(CellId::App(i), x, w, CELL, 9.0, app_name(a), a.front);
         if a.wants {
-            m.ops.push(Op::Ring { x: x * s, y: cell_top * s, w: w * s, h: CELL * s, r: 12.0 * s, width: 2.0 * s, colour: look.edge });
+            m.ops.push(Op::Ring { x: x * s, y: cell_top * s, w: w * s, h: CELL * s, r: 9.0 * s, width: 2.0 * s, colour: look.edge });
         }
-        let icon_x = if named { x + 8.0 } else { x + (CELL - ICON) / 2.0 };
+        let icon_x = if named { x + 6.0 } else { x + (CELL - ICON) / 2.0 };
         m.face(&a.face, icon_x, cell_top + (CELL - ICON) / 2.0, ICON, false);
         if named {
-            m.words(&a.name, x + 8.0 + ICON + 10.0, HIGH / 2.0, name_px, true, look.hot_text);
+            m.words(&a.name, x + 6.0 + ICON + 8.0, HIGH / 2.0, name_px, true, look.hot_text);
         }
         // The mark under it: short for open, long in ink for the one in front, long in the accent when it wants him.
         let mark = if a.wants {
-            Some((36.0, look.edge))
+            Some((27.0, look.edge))
         } else if a.front {
-            Some((36.0, look.ink))
+            Some((27.0, look.ink))
         } else if a.open() {
-            Some((16.0, look.soft))
+            Some((12.0, look.soft))
         } else {
             None
         };
         if let Some((mw, colour)) = mark {
-            m.ops.push(Op::Round { x: (x + (w - mw) / 2.0) * s, y: (cell_top + CELL + 1.0) * s, w: mw * s, h: 3.0 * s, r: 2.0 * s, colour });
+            m.ops.push(Op::Round { x: (x + (w - mw) / 2.0) * s, y: (cell_top + CELL + 1.0) * s, w: mw * s, h: (2.0 * s).round(), r: s, colour });
         }
         x += w + BETWEEN;
     }
@@ -337,9 +400,9 @@ fn apps(view: &View, screen: Rect, measure: &dyn Measure, room: f32) -> (Piece, 
         let wants = more.iter().any(|&i| view.apps[i].wants);
         let text = format!("+{}", more.len());
         let name = if more.len() == 1 { "1 more app".to_string() } else { format!("{} more apps", more.len()) } + if wants { ", one wants you" } else { "" };
-        m.cell(CellId::More, x, CELL, CELL, 12.0, name, true);
+        m.cell(CellId::More, x, CELL, CELL, 9.0, name, true);
         if wants {
-            m.ops.push(Op::Ring { x: x * s, y: cell_top * s, w: CELL * s, h: CELL * s, r: 12.0 * s, width: 2.0 * s, colour: look.edge });
+            m.ops.push(Op::Ring { x: x * s, y: cell_top * s, w: CELL * s, h: CELL * s, r: 9.0 * s, width: 2.0 * s, colour: look.edge });
         }
         let tw = measure.width(&text, name_px * s, true) / s;
         m.words(&text, x + (CELL - tw) / 2.0, HIGH / 2.0, name_px, true, look.ink);
@@ -394,30 +457,105 @@ pub(crate) mod tests {
             pointer: None,
             pressed: None,
             start_open: false,
+            rocker_open: false,
+            rocker_front: false,
+            solid: false,
         }
     }
 
     #[test]
-    fn the_apps_piece_is_101_and_58_for_each_icon() {
+    fn both_marks_share_the_same_rendered_top_and_bottom_rows() {
+        let words = crate::draw::Words::new();
+        for scale in [1., 1.25, 1.5, 2.] {
+            for solid in [false, true] {
+                let mut v = view(vec![]);
+                v.scale = scale;
+                v.solid = solid;
+                let apps = lay_out(&v, SCREEN, &words).apps;
+                let ink: Vec<_> = apps.ops.iter().filter(|op| match op {
+                    Op::Round { colour, .. } => *colour == v.look.ink,
+                    Op::Picture { .. } => true,
+                    _ => false,
+                }).cloned().collect();
+                assert_eq!(ink.len(), 5);
+                let marks = crate::draw::render(&ink, apps.at.w, apps.at.h, &words);
+                let edges = |i: usize| {
+                    let cell = apps.cells[i].at;
+                    let mut pixels = Vec::new();
+                    for y in 0..apps.at.h {
+                        for x in cell.x - apps.at.x..cell.right() - apps.at.x {
+                            if marks.px[(y * apps.at.w + x) as usize] >> 24 >= 128 { pixels.push((x, y)); }
+                        }
+                    }
+                    let left = pixels.iter().map(|p| p.0).min().unwrap();
+                    let right = pixels.iter().map(|p| p.0).max().unwrap();
+                    (pixels.first().unwrap().1, pixels.last().unwrap().1, right - left + 1)
+                };
+                let (a, b, width) = edges(0);
+                let (c, d, _) = edges(1);
+                assert_eq!((a, b), (c, d), "scale {scale}, solid {solid}");
+                assert_eq!(width, b - a + 1);
+                if scale == 1. { assert_eq!(width, 25); }
+            }
+        }
+    }
+
+    #[test]
+    fn solid_keeps_the_centres_and_fills_every_edge() {
+        for theme in Theme::ALL {
+            for light in [false, true] {
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    for text in [TextSize::Normal, TextSize::Large, TextSize::Largest] {
+                        let mut v = view(vec![app("One", 2)]);
+                        v.look = Look::of(theme, light);
+                        v.scale = scale;
+                        v.text = text;
+                        let original = lay_out(&v, SCREEN, &Half);
+                        v.solid = true;
+                        let l = lay_out(&v, SCREEN, &Half);
+                        assert_eq!(l.apps.at.x, 0);
+                        assert_eq!(l.apps.at.right(), l.status.at.x);
+                        assert_eq!(l.status.at.right(), SCREEN.right());
+                        assert_eq!(l.cell_at(0, 1439).unwrap().id, CellId::Start);
+                        assert_eq!(l.cell_at(2559, 1439).unwrap().id, CellId::Clock);
+                        for piece in [&l.apps, &l.status] {
+                            assert_eq!(piece.at.bottom(), SCREEN.bottom());
+                            assert_eq!(piece.at.h, (STRIP * scale).round() as i32);
+                            assert!(matches!(piece.ops[0], Op::Round { r: 0., colour, .. } if colour == v.look.panel));
+                            for c in &piece.cells {
+                                assert_eq!(c.at.x, original.cell(c.id).unwrap().at.x);
+                                assert_eq!(l.cell_at(c.at.x, 1439).unwrap().id, c.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_apps_piece_is_119_and_43_for_each_icon() {
         for n in [0, 1, 6, 15] {
             let v = view((0..n).map(|i| app(&format!("App {i}"), 1)).collect());
             let l = lay_out(&v, SCREEN, &Half);
             assert_eq!(l.apps.at.w as f32, apps_width(n), "{n} icons");
-            assert_eq!(l.apps.at.h, 68);
-            assert_eq!(l.apps.at.bottom(), 1440 - 14, "14 above the bottom edge");
+            assert_eq!(l.apps.at.h, 51);
+            assert_eq!(l.apps.at.bottom(), 1440 - 10, "10 above the bottom edge");
             assert_eq!(l.apps.at.x + l.apps.at.w / 2, 1280, "centred");
         }
     }
 
     #[test]
-    fn cells_are_52_square_6_apart_and_start_13_in() {
+    fn cells_are_39_square_4_apart_and_start_10_in() {
         let l = lay_out(&view(vec![app("One", 1), app("Two", 0)]), SCREEN, &Half);
         let c = &l.apps.cells;
         assert_eq!(c[0].id, CellId::Start);
-        assert_eq!((c[0].at.x - l.apps.at.x, c[0].at.y - l.apps.at.y, c[0].at.w, c[0].at.h), (13, 8, 52, 52));
-        assert_eq!(c[1].at.x - c[0].at.right(), 6 + 8 + 1 + 8 + 6, "the line between Start and the apps, with 8 each side");
-        assert_eq!(c[2].at.x - c[1].at.right(), 6);
-        assert_eq!(l.apps.at.right() - c[2].at.right(), 13);
+        assert_eq!((c[0].at.x - l.apps.at.x, c[0].at.y - l.apps.at.y, c[0].at.w, c[0].at.h), (10, 6, 39, 39));
+        assert_eq!(c[2].at.x - c[1].at.right(), 4 + 6 + 1 + 6 + 4, "the line between Start and the apps, with 6 each side");
+        assert_eq!(c[1].at.x - c[0].at.right(), 4);
+        assert_eq!(c[1].id, CellId::Rocker);
+        assert_eq!(c[3].at.x - c[2].at.right(), 4);
+        assert_eq!(l.apps.at.right() - c[3].at.right(), 10);
     }
 
     #[test]
@@ -435,22 +573,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_status_piece_is_14_from_the_right_and_as_wide_as_whats_in_it() {
+    fn the_status_piece_is_10_from_the_right_and_as_wide_as_whats_in_it() {
         let mut v = view(vec![]);
         let listening = lay_out(&v, SCREEN, &Half).status;
-        assert_eq!(listening.at.right(), 2560 - 14);
-        assert_eq!(listening.at.bottom(), 1440 - 14);
+        assert_eq!(listening.at.right(), 2560 - 10);
+        assert_eq!(listening.at.bottom(), 1440 - 10);
         v.status.mic = Mic::Quiet;
         let quiet = lay_out(&v, SCREEN, &Half).status;
-        assert_eq!(listening.at.w - quiet.at.w, 30, "the listening app's icon and its gap: 387 against 357 in the design");
+        assert_eq!(listening.at.w - quiet.at.w, 23, "the listening app's icon and its gap");
         let ids: Vec<CellId> = quiet.cells.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [CellId::Arrow, CellId::Mic, CellId::Network, CellId::Sound, CellId::Bell, CellId::Clock]);
-        for c in &quiet.cells[..5] {
-            assert_eq!((c.at.w, c.at.h, c.at.y - quiet.at.y), (42, 42, 13));
+        assert_eq!(ids, [CellId::Arrow, CellId::Quick, CellId::Bell, CellId::Clock]);
+        for c in &quiet.cells[..3] {
+            assert_eq!((c.at.w, c.at.h, c.at.y - quiet.at.y), (if c.id == CellId::Quick { 104 } else { 32 }, 32, 10));
         }
-        // 2 for the border, 24 inside the ends, five cells of 42, five gaps of 6, and the clock: 12, its words, and 10.
-        let words = Half.width("Sat, Dec 26", 15.0, false).max(Half.width("2:45 PM", 17.0, true));
-        assert_eq!(quiet.at.w as f32, 2.0 + 24.0 + 5.0 * 42.0 + 5.0 * 6.0 + 12.0 + words + 10.0);
+        // 2 for the border, 18 inside the ends, five cells of 32, five gaps of 4, and the clock.
+        let words = Half.width("Sat, Dec 26", 12.0, false).max(Half.width("2:45 PM", 13.0, true));
+        assert_eq!(quiet.at.w as f32, 2.0 + 18.0 + 5.0 * 32.0 + 5.0 * 4.0 + 9.0 + words + 8.0);
     }
 
     #[test]
@@ -460,9 +598,9 @@ pub(crate) mod tests {
         v.text = TextSize::Largest;
         let largest = lay_out(&v, SCREEN, &Half);
         assert_eq!(largest.apps.at, normal.apps.at, "the apps piece and its icons keep their size");
-        assert_eq!(largest.status.at.h, 68);
+        assert_eq!(largest.status.at.h, 51);
         assert!(largest.status.at.w > normal.status.at.w, "the status piece gets wider");
-        assert_eq!(largest.status.cells[0].at.w, 42);
+        assert_eq!(largest.status.cells[0].at.w, 32);
     }
 
     #[test]
@@ -470,15 +608,14 @@ pub(crate) mod tests {
         let mut v = view(vec![app("One", 1), app("Two", 1)]);
         v.scale = 1.5;
         let l = lay_out(&v, Rect::new(0, 0, 3840, 2160), &Half);
-        assert_eq!(l.apps.at.h, 102);
+        assert_eq!(l.apps.at.h, 77);
         assert_eq!(l.apps.at.w, (apps_width(2) * 1.5).round() as i32);
-        assert_eq!(l.apps.at.bottom(), 2160 - 21);
-        assert_eq!(l.apps.cells[0].at.w, 78);
+        assert_eq!(l.apps.at.bottom(), 2160 - 15);
+        assert_eq!(l.apps.cells[0].at.w, 59);
     }
 
     #[test]
-    fn twenty_seven_icons_fit_on_his_screen_and_then_the_last_cell_counts() {
-        // The design's figures: the status piece is 387 wide, so 27 icons fit, and 31 apps show 26 and "+5".
+    fn forty_one_icons_fit_on_his_screen_and_then_the_last_cell_counts() {
         struct Design;
         impl Measure for Design {
             fn width(&self, text: &str, _px: f32, _bold: bool) -> f32 {
@@ -486,19 +623,19 @@ pub(crate) mod tests {
             }
         }
         let fits = |n: usize| lay_out(&view((0..n).map(|i| app(&format!("App {i}"), 1)).collect()), SCREEN, &Design);
-        assert_eq!(fits(0).status.at.w, 387);
-        let l = fits(27);
+        assert_eq!(fits(0).status.at.w, 309);
+        let l = fits(41);
         assert!(l.more.is_empty());
-        assert!(l.status.at.x - l.apps.at.right() >= 20);
-        let l = fits(28);
-        assert_eq!(l.more.len(), 2, "26 apps and the cell that says +2");
-        let l = fits(31);
-        assert_eq!(l.more, [26, 27, 28, 29, 30]);
-        assert_eq!(l.apps.cells.len(), 1 + 26 + 1);
+        assert!(l.status.at.x - l.apps.at.right() >= 15);
+        let l = fits(42);
+        assert_eq!(l.more.len(), 2, "40 apps and the cell that says +2");
+        let l = fits(45);
+        assert_eq!(l.more, [40, 41, 42, 43, 44]);
+        assert_eq!(l.apps.cells.len(), 2 + 40 + 1);
         assert_eq!(l.apps.cells.last().unwrap().id, CellId::More);
         assert_eq!(l.apps.cells.last().unwrap().name, "5 more apps");
-        assert_eq!(l.apps.at.w as f32, apps_width(27), "icons never shrink: the row is 27 cells");
-        assert!(l.status.at.x - l.apps.at.right() >= 20);
+        assert_eq!(l.apps.at.w as f32, apps_width(41), "icons never shrink: the row is 41 cells");
+        assert!(l.status.at.x - l.apps.at.right() >= 15);
     }
 
     #[test]
@@ -519,14 +656,14 @@ pub(crate) mod tests {
         apps[3].wants = true;
         let l = lay_out(&view(apps.clone()), SCREEN, &Half);
         let named = l.cell(CellId::App(3)).unwrap();
-        assert!(named.at.w > 52, "its name is beside its icon");
+        assert!(named.at.w > 39, "its name is beside its icon");
         assert!(l.apps.ops.iter().any(|o| matches!(o, Op::Words { text, .. } if text == "App 3")));
         assert!(l.apps.ops.iter().any(|o| matches!(o, Op::Ring { width, .. } if *width == 2.0)), "and a 2 wide outline");
         // With the row nearly full, the name goes and the outline stays.
-        let mut many: Vec<App> = (0..27).map(|i| app(&format!("App {i}"), 1)).collect();
+        let mut many: Vec<App> = (0..41).map(|i| app(&format!("App {i}"), 1)).collect();
         many[3].wants = true;
         let l = lay_out(&view(many), SCREEN, &Half);
-        assert_eq!(l.cell(CellId::App(3)).unwrap().at.w, 52);
+        assert_eq!(l.cell(CellId::App(3)).unwrap().at.w, 39);
         assert!(l.more.is_empty());
         assert!(l.apps.ops.iter().any(|o| matches!(o, Op::Ring { width, .. } if *width == 2.0)));
         assert!(!l.apps.ops.iter().any(|o| matches!(o, Op::Words { text, .. } if text == "App 3")));
@@ -534,10 +671,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_cell_that_counts_is_outlined_when_one_behind_it_wants_him() {
-        let mut apps: Vec<App> = (0..31).map(|i| app(&format!("App {i}"), 1)).collect();
-        apps[30].wants = true;
+        let mut apps: Vec<App> = (0..46).map(|i| app(&format!("App {i}"), 1)).collect();
+        apps[45].wants = true;
         let l = lay_out(&view(apps), SCREEN, &Half);
-        assert!(l.more.contains(&30));
+        assert!(l.more.contains(&45));
         assert!(l.cell(CellId::More).unwrap().name.ends_with("one wants you"));
     }
 
@@ -552,13 +689,12 @@ pub(crate) mod tests {
             names,
             [
                 "Start",
+                "Rocker app, not open",
                 "Paint, 3 windows, in front",
                 "Notes, not open",
                 "Mail, wants you",
-                "Show Windows’ taskbar briefly",
-                "Chatter is listening",
-                "Ethernet, connected",
-                "Speakers, 72",
+                "Show hidden icons",
+                "Quick controls. Chatter is listening. Ethernet, connected. Speakers, 72",
                 "Notifications",
                 "2:45 PM, Saturday, December 26, 2026"
             ]
@@ -566,8 +702,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_whole_group_has_one_hit_target_and_highlight() {
+        let mut v = view(vec![]);
+        v.pointer = Some(CellId::Quick);
+        for solid in [false, true] {
+            v.solid = solid;
+            for mic in [Mic::Muted, Mic::Quiet, Mic::Discord("You were muted in Discord".into()), Mic::Unknown, v.status.mic.clone()] {
+                v.status.mic = mic;
+                v.status.net = Net::None;
+                v.status.sound_muted = true;
+                let l = lay_out(&v, SCREEN, &Half);
+                let q = l.cell(CellId::Quick).unwrap();
+                for x in q.at.x..q.at.right() {
+                    assert_eq!(l.cell_at(x, 1439).unwrap().id, CellId::Quick);
+                }
+                assert!(l.status.ops.iter().any(|op| matches!(op, Op::Round { w, colour, .. } if *colour == v.look.ctl && *w == q.at.w as f32)));
+                assert!(l.status.ops.iter().filter(|op| matches!(op, Op::Mark { crossed: Some(_), .. })).count() >= 2);
+            }
+        }
+    }
+
+    #[test]
     fn the_mic_says_what_it_knows_and_never_guesses_safe() {
         assert_eq!(mic_words(&Mic::Quiet), "Mic: nobody is listening");
+        assert_eq!(mic_words(&Mic::Discord("You're muted in Discord".into())), "You're muted in Discord");
         assert_eq!(mic_words(&Mic::Muted), "Mic is muted");
         assert_eq!(mic_words(&Mic::Unknown), "Mic: can't tell if it's muted");
         assert_eq!(mic_words(&Mic::Listening { app: "Chatter".into(), face: Face::Blank, more: 1 }), "Chatter and 1 more are listening");

@@ -3,15 +3,18 @@
 
 pub mod apps;
 pub mod disk;
+pub mod steady;
 pub mod volume;
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use desk_tools::Log;
 use desk_tools::apps::{Ask, Where};
+use desk_tools::disk::{Drive, Kept};
+use desk_tools::disk::keep::{self, Scanner};
 use desk_tools::sound::Sound;
 use slint::ComponentHandle;
 
@@ -28,7 +31,7 @@ type Show = Rc<dyn Fn(&str) -> Result<(), String>>;
 pub struct Pages {
     ui: slint::Weak<DeskWindow>,
     log: Log,
-    scans: PathBuf,
+    scans: Kept,
     at: Option<Where>,
     fixture: Option<PathBuf>,
     show: Show,
@@ -40,8 +43,8 @@ pub struct Pages {
 }
 
 impl Pages {
-    /// `scans` is the folder the weekly scan saves in. `at` is `Where::here` with the note the tray program keeps.
-    pub fn new(ui: &DeskWindow, log: Log, scans: PathBuf, at: Where, show: impl Fn(&str) -> Result<(), String> + 'static) -> Pages {
+    /// `scans` is where the scans are kept (`disk::keep`), and a folder with older ones, if there is one. `at` is `Where::here` with the note the tray program keeps.
+    pub fn new(ui: &DeskWindow, log: Log, scans: Kept, at: Where, show: impl Fn(&str) -> Result<(), String> + 'static) -> Pages {
         Self::with(ui, log, scans, Some(at), None, Rc::new(show))
     }
 
@@ -49,14 +52,22 @@ impl Pages {
     #[allow(dead_code)]
     pub fn fixture(ui: &DeskWindow, log: Log, home: PathBuf) -> Pages {
         let show: Show = Rc::new(|_| Err("File Explorer is outside this fixture.".into()));
-        let scans = home.join("disk-scans");
+        // Without a stand-in for the drive there's nothing to ask, and certainly not the real one.
+        let stand_in = home.join("drive");
+        let drive = if stand_in.is_dir() { Drive::StandIn(stand_in) } else { Drive::None };
+        let scans = Kept { own: keep::folder(&home), history: home.join("disk-scans"), drive };
         let mut pages = Self::with(ui, log.clone(), scans, None, Some(home), show);
         pages.fixture_apps = Some(apps::connect_fixture(ui, log));
         pages
     }
 
-    fn with(ui: &DeskWindow, log: Log, scans: PathBuf, at: Option<Where>, fixture: Option<PathBuf>, show: Show) -> Pages {
+    fn with(ui: &DeskWindow, log: Log, scans: Kept, at: Option<Where>, fixture: Option<PathBuf>, show: Show) -> Pages {
         Pages { ui: ui.as_weak(), log, scans, at, fixture, show, disks: Default::default(), apps: Default::default(), fixture_apps: None, tab: Cell::new(0), there: Cell::new(true) }
+    }
+
+    #[allow(dead_code)]
+    pub fn finish(&self) {
+        if let Some(d) = self.disks.borrow().as_ref() { d.finish(); }
     }
 
     /// Say which tab he's on, and whether the window is the one in front. Call it when he picks a tab, and as often as you
@@ -72,9 +83,17 @@ impl Pages {
             let mut disks = self.disks.borrow_mut();
             let disks = disks.get_or_insert_with(|| disk::connect(&ui, self.log.clone(), move |f| show(f)));
             if let Some(home) = &self.fixture {
-                disks.open_fixture(&self.scans, home);
+                // Sample scans are only shown. A fixture with a stand-in for the drive, or with scans of its own, goes the
+                // way it does for him, and what's scanned is the stand-in.
+                let drive = self.scans.drive != Drive::None;
+                if drive || self.scans.own.is_dir() {
+                    let scanner = Scanner::here().filter(|_| drive).map(|s| Scanner { fake: Some(home.clone()), ..s });
+                    disks.open_with(&self.scans, scanner);
+                } else {
+                    disks.open_fixture(&self.scans.history);
+                }
             } else {
-                disks.open(&self.scans, Path::new(&std::env::var_os("USERPROFILE").unwrap_or_default()));
+                disks.open(&self.scans);
             }
         }
         if tab == APPS && was != APPS {

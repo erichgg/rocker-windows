@@ -663,13 +663,18 @@ impl Try {
             self.press("End it");
             self.until("that it needs an administrator", 5, |_| pc.get_admin());
             self.keep("failed");
-            pc.invoke_do("admin".into());
-            self.wait(300);
+            // The administrator's copy can't end it either. If it could, there'd be nothing left to say once he picks Steam.
             std::fs::write(&refuse, "failed any Access is denied\n").expect("the test's own folder");
+            pc.invoke_do("admin".into());
+            self.until("that an administrator couldn't end it", 5, |_| !pc.get_admin());
+            self.wait(300);
             choose("Steam");
             // The message about Firefox is still in the strip, and its cross isn't the button that closes Steam.
             self.until("the message about Firefox in the strip", 5, |t| t.has("Close this message").is_some());
-            self.press("Close");
+            // At the next size it's still asking, so it has "Show window" there instead.
+            if !pc.get_asks() {
+                self.press("Close");
+            }
             self.until("that it's still open", 8, |_| pc.get_asks());
             self.keep("asks");
             let _ = std::fs::remove_file(&refuse);
@@ -765,11 +770,19 @@ impl Try {
         self.press_like("Shrank");
         self.wait(80);
         self.keep("disk-shrank");
+        self.press_like("Biggest folders");
+        self.wait(80);
+        self.keep("disk-biggest");
         self.press_like("Grew");
         self.key(Key::DownArrow);
         self.wait(80);
         self.keep("disk-second");
         self.find("disk", "Find a folder", "temp");
+        self.press_like("Biggest files");
+        self.wait(80);
+        self.keep("disk-files");
+        self.press_like("Grew");
+        self.wait(80);
     }
 
     fn apps(&self) {
@@ -1095,7 +1108,26 @@ impl Try {
             crate::MicLine { name: "Discord".into(), says: "Listening".into(), ..Default::default() },
             crate::MicLine { name: "Krita".into(), dot: 1, says: "Open, not listening".into(), ..Default::default() },
         ];
+        d.set_has_wifi(true);
+        d.set_wifi(true);
+        d.set_wifi_joined(true);
+        d.set_has_bluetooth(true);
+        d.set_bluetooth(true);
+        let flipped = Rc::new(RefCell::new(vec![]));
+        let sent = flipped.clone();
+        d.on_switch_radio(move |wifi, on| sent.borrow_mut().push((wifi, on)));
+        d.on_check_radios(|| {});
         if d.get_panel_only() {
+            // Capture every command locally, including Quit and the second Escape.
+            let last = Rc::new(RefCell::new(None));
+            let sent = last.clone();
+            d.on_panel_done(move |value| *sent.borrow_mut() = Some(value.to_string()));
+            let expect = |command: &str| {
+                let got = last.borrow_mut().take();
+                if got.as_deref() != Some(command) {
+                    self.wrong(&format!("expected {command:?} from keyboard, got {got:?}"));
+                }
+            };
             for (width, height, scale) in [(1240, 640, 1.0), (1920, 1080, 1.0), (1920, 1080, 1.5), (2560, 1440, 2.0)] {
                 *self.at.borrow_mut() = format!("{width}x{height}-{}", (scale * 100.0) as u32);
                 let room = height as f32 / scale - 68.0;
@@ -1138,7 +1170,92 @@ impl Try {
                     if self.ui.window().size() != size { self.wrong("the tray resized on a taskbar reply"); }
                     d.set_dock_error("".into());
                 }
-                if self.has("Exit Rocker").is_none() { self.wrong("missing Exit Rocker"); }
+                self.press("Wi-Fi");
+                self.press("Bluetooth");
+                if flipped.take() != [(true, false), (false, false)] { self.wrong("the Wi-Fi and Bluetooth switches didn’t each ask once"); }
+                d.set_wifi(false);
+                d.set_bluetooth_error("Windows didn’t switch it".into());
+                self.settle();
+                self.keep("tray-wifi-off");
+                d.set_wifi(true);
+                d.set_bluetooth_error("".into());
+                if self.has("Open the Rocker app").is_none() { self.wrong("missing Open the Rocker app"); }
+                if self.has("Close Quick controls").is_none() { self.wrong("the panel has no X"); }
+                self.press("More");
+                self.settle();
+                if !d.get_panel_more() || self.has("Settings").is_none() || !self.controls().iter().any(|(_, name, _)| name.starts_with("Turn Rocker off")) {
+                    self.wrong("the three dots don’t show Settings and Turn Rocker off");
+                }
+                self.keep("tray-more");
+                for (arrow, action) in [(Key::DownArrow, "quit"), (Key::DownArrow, "setup"),
+                                        (Key::UpArrow, "quit"), (Key::UpArrow, "setup")] {
+                    self.key(arrow);
+                    self.key(Key::Return);
+                    expect(action);
+                }
+                self.escape();
+                if d.get_panel_more() || self.ui.window().size() != size || last.borrow().is_some() {
+                    self.wrong("Escape didn’t close only the menu");
+                }
+                self.key(Key::Return);
+                if !d.get_panel_more() { self.wrong("the three dots didn’t regain focus"); }
+                self.escape();
+                self.escape();
+                expect("");
+                // Beside More is the X. It closes only the panel, so it never says "quit".
+                self.key(Key::DownArrow);
+                self.key(Key::Return);
+                expect("");
+                // From the X, Down follows Tab to Mute and the output picker.
+                // Only when the slider itself has focus may an arrow change it.
+                use desk_tools::sound::Ask;
+                asked.borrow_mut().clear();
+                self.key(Key::DownArrow);
+                self.key(Key::Return);
+                if !matches!(asked.borrow().as_slice(), [Ask::Mute(None, true)]) {
+                    self.wrong("Down from the X didn’t choose the speaker button");
+                }
+                asked.borrow_mut().clear();
+                self.key(Key::DownArrow);
+                self.key(Key::Tab);
+                if !asked.borrow().is_empty() { self.wrong("moving to the slider changed the volume"); }
+                self.key(Key::DownArrow);
+                if !asked.borrow().iter().any(|a| matches!(a, Ask::OutputVolume(id, v) if id == "one" && *v < 0.72)) {
+                    self.wrong("the speaker slider didn’t keep Down");
+                }
+                asked.borrow_mut().clear();
+                self.key(Key::Tab);
+                self.key(Key::UpArrow);
+                if !asked.borrow().is_empty() { self.wrong("returning to the slider changed the volume"); }
+                self.key(Key::UpArrow);
+                if !asked.borrow().iter().any(|a| matches!(a, Ask::OutputVolume(id, _) if id == "one")) {
+                    self.wrong("the speaker slider didn’t keep Up");
+                }
+                asked.borrow_mut().clear();
+                mixer.show(now.clone());
+                self.press("Close Quick controls");
+                expect("");
+                self.press("More");
+                self.escape();
+                // Traverse the lower action rows in both directions.
+                let mut actions = Vec::new();
+                if self.ui.global::<crate::Pc>().get_has_jobs() { actions.push("jobs"); }
+                if d.get_apps_page() { actions.push("apps"); }
+                actions.extend(["disk", "pc", "open"]);
+                for action in &actions {
+                    self.key(Key::UpArrow);
+                    self.key(Key::Return);
+                    expect(action);
+                }
+                for action in actions.iter().rev().skip(1) {
+                    self.key(Key::DownArrow);
+                    self.key(Key::Return);
+                    expect(action);
+                }
+                self.key(Key::DownArrow);
+                self.key(Key::Return);
+                if !d.get_panel_more() { self.wrong("couldn’t leave the last panel row"); }
+                self.escape();
                 self.press_like("Discord is using the mic.");
                 fit();
                 if !mic.get_expanded() || presses.get() != 0 { self.wrong("opening mic details toggled mute or didn’t open"); }
@@ -1375,7 +1492,8 @@ fn problems(ui: &DeskWindow, wide: f32, tall: f32) -> Vec<String> {
     let (mut wrong, mut seen): (Vec<String>, Vec<Seen>) = (vec![], vec![]);
     // What's in a panel covers the page on purpose, but it has to stay inside the panel.
     let mut on_top = HashMap::new();
-    for panel in ui.root_element().query_descendants().match_inherits("Panel").find_all() {
+    let menus = ui.root_element().query_descendants().match_type_name("MoreMenu").find_all();
+    for panel in ui.root_element().query_descendants().match_inherits("Panel").find_all().into_iter().chain(menus) {
         panel.query_descendants().match_predicate(|_| true).find_all().iter().for_each(|e| _ = on_top.insert(mark(e), spot(&panel)));
     }
     // The drawing of the desk fills its page and is cut off at the page's edge, clicks and all.

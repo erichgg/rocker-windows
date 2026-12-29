@@ -110,10 +110,19 @@ fn pin_key(i: usize, p: &Pin) -> String {
     }
 }
 
+// All copies, including the old name and the versioned folders, share
+// the permanent Rocker button. Leave the pins on disk for older versions.
+pub fn rocker(path: &str) -> bool {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+    ["rocker.exe", "rocker-starter.exe", "rocker starter.exe", "desk-control.exe", "rocker-dock.exe"]
+        .iter().any(|name| file.eq_ignore_ascii_case(name))
+}
+
 /// The dock's cells, left to right: the pins in their own order, then other open apps in the order they were opened.
 pub fn groups(pins: &[Pin], list: &List) -> Vec<Group> {
     let mut out: Vec<Group> = pins.iter().enumerate().map(|(i, p)| Group { key: pin_key(i, p), pin: Some(i), windows: Vec::new(), front: false, wants: false }).collect();
     for w in list.windows() {
+        if rocker(&w.exe) { continue; }
         let at = match pin_of(w, pins) {
             Some(pin) => pin,
             None => {
@@ -132,6 +141,13 @@ pub fn groups(pins: &[Pin], list: &List) -> Vec<Group> {
         g.wants |= list.wants(w.id);
         g.windows.push(w.clone());
     }
+    // Remove pins after grouping. Until this point each pin's original
+    // index must still point to the matching element in out.
+    out.retain(|g| g.pin.is_none_or(|i| {
+        let p = &pins[i];
+        !(rocker(&p.exe) || rocker(&p.open) || rocker(&p.app_id)
+          || (p.exe.is_empty() && p.name.eq_ignore_ascii_case("Rocker")))
+    }));
     out
 }
 
@@ -147,6 +163,30 @@ mod tests {
 
     fn pin(exe: &str, app_id: &str) -> Pin {
         Pin { name: "Made".into(), app_id: app_id.into(), exe: exe.into(), open: exe.into() }
+    }
+
+    #[test]
+    fn rocker_copies_pins_panels_and_restarts_never_create_an_app_cell() {
+        let desk = Made::default();
+        let pins = [pin("Rocker Starter.exe", ""), pin("notes.exe", ""), pin("Rocker.exe", "")];
+        desk.open(1, "notes.exe", "Rocker");
+        let check = || {
+            let list = List::read(&desk);
+            let g = groups(&pins, &list);
+            assert_eq!(g.len(), 1);
+            assert_eq!(g[0].windows[0].exe, "notes.exe");
+        };
+        check();
+        desk.open(2, r"c:\one\Rocker.exe", "Rocker");
+        check();
+        desk.open(3, r"d:\old\rocker.exe", "Rocker Search");
+        desk.open(4, "desk-control.exe", "Clipboard");
+        desk.open(5, "Rocker.exe", "Quick controls");
+        check();
+        desk.close(2);
+        check();
+        desk.open(6, "Rocker.exe", "Rocker");
+        check();
     }
 
     #[test]

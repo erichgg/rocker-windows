@@ -376,7 +376,7 @@ mod tests {
         assert!(matches!(w.next(Seen::Busy("something else".into())), Next::Say(_)));
     }
 
-    /// Lines as Steam wrote them on this PC, with the times and sizes changed.
+    /// Sample Steam log lines with synthetic times and sizes.
     #[test]
     fn a_download_is_over_when_its_last_line_says_so() {
         let quiet = |lines: &str| log_is_quiet(&lines.lines().map(|l| format!("[2026-12-26 00:37:06] {}\n", l.trim())).collect::<String>());

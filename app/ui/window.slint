@@ -5,11 +5,13 @@ import "../brand/font/Barlow-Regular.ttf";
 import "../brand/font/Barlow-SemiBold.ttf";
 import { T, Wood, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Slider, Field, Input, Panel, Chip, Mini, LookPicture, Switch, Knob, WideSwitch, LookRow } from "parts.slint";
 
-import { ThisPc, Pc, Look, AppRow, JobRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure } from "pc.slint";
+import { Finder, History, SearchPage, ClipPage, SearchRow, ClipRow, Kid, Use, RecentFile } from "pickers.slint";
+export { Finder, History, SearchRow, ClipRow, Kid, Use, RecentFile }
+import { ThisPc, Pc, Look, AppRow, JobRow, LaterRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure } from "pc.slint";
 import { Volume, VolumeRow, VolumeSection, VolumeMenu } from "../../tools/ui/volume.slint";
 import { Mic, MicRow, MicLine, MicSwitch } from "../../mic/ui/mic.slint";
 export { Mic, MicLine, MicSwitch }
-import { Disk, DiskPage, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskInside } from "../../tools/ui/disk.slint";
+import { Disk, DiskPage, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskFile, DiskInside } from "../../tools/ui/disk.slint";
 import { Apps, AppsPage, InstalledRow, AppFact, PriorityRow } from "../../tools/ui/apps.slint";
 // Only the private build has anything in these. build.rs says which file it is.
 import { Waiting, WaitingRow, WaitingMenu, PlanLines } from "@waiting";
@@ -17,8 +19,8 @@ export { Waiting }
 import { Theme, ThemeCard, ThemePage } from "theme.slint";
 export { Theme, ThemeCard }
 
-export { Volume, VolumeRow, Disk, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskInside, Apps, InstalledRow, AppFact, PriorityRow }
-export { T, LookRow, Pc, Look, AppRow, JobRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure }
+export { Volume, VolumeRow, Disk, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskFile, DiskInside, Apps, InstalledRow, AppFact, PriorityRow }
+export { T, LookRow, Pc, Look, AppRow, JobRow, LaterRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure }
 
 export struct Device {
     name: string,
@@ -85,6 +87,21 @@ export global Desk {
     callback switch-dock(bool);
     out property <length> taskbar-height: self.dock-available ? T.rem * 48 / 14 : 0px;
     in property <bool> dock-enabled;
+    // Wi-Fi and Bluetooth. A PC without one doesn't show its line.
+    in property <bool> has-wifi;
+    in property <bool> wifi;
+    in property <bool> wifi-joined;
+    in property <bool> has-bluetooth;
+    in property <bool> bluetooth;
+    // What went wrong with the last switch, on its own line.
+    in property <string> wifi-error;
+    in property <string> bluetooth-error;
+    callback check-radios();
+    // Wi-Fi, or else Bluetooth.
+    callback switch-radio(bool, bool);
+    callback radio-page(bool);
+    out property <length> panel-radios: !self.has-wifi && !self.has-bluetooth ? 0px
+        : T.rem * (12 + (self.has-wifi ? 34 : 0) + (self.has-bluetooth ? 34 : 0)) / 14;
     // How tall the lights' part of it is: brightness, and the looks when there are any. Each number is a part of 14.
     out property <length> panel-lights: self.panel-mic + self.panel-waiting + T.rem * (!self.private-build ? 0 : self.blocked != "" ? 44 : 66) / 14 + (self.panel-low ? 0px : self.panel-looks);
     // The looks' row, when it's there.
@@ -101,17 +118,26 @@ export global Desk {
     out property <length> panel-mic: self.mic ? T.rem * 48 / 14 + Mic.extra : 0px;
     // The shortcut that opens the search now, or "Off". The tray knows, and says so when it starts the panel.
     in property <string> search-words;
-    // The tool to open, "open" for the window, "quit", or "" when it's only being closed.
+    // The menu under the panel's three dots is open.
+    in-out property <bool> panel-more;
+    // The tool to open, "open" for the window, "setup" for its settings, "quit", or "" when it's only being closed.
     callback panel-done(string);
+    callback panel-step(bool);
     callback remeasure();
     callback read-quick(bool);
+    callback observe-window();
+    in property <bool> asleep;
     in-out property <int> quick-previous;
     out property <bool> quick: !self.panel-only && self.top == 6;
-    // 0 Lights and mouse, 1 Running now, 2 Storage, 3 Installed apps, 4 Theme, 5 Jobs, 6 Quick controls. In the code and in
-    // settings.json they keep their first names: Desk, This PC, Disk, and Apps.
+    // 0 Lights and mouse, 1 Running now, 2 Storage, 3 Installed apps, 4 Theme, 5 Jobs, 6 Quick controls,
+    // 9 Search, 10 Clipboard history. 7 and 8 open Settings. Keep the existing settings.json names.
     in-out property <int> top: self.private-build ? 0 : 1;
+    out property <bool> search-ready: self.search || (self.dock-enabled && self.search-words != "Off");
     // Without it the Installed apps page is only in the list while Startup has it open.
     in property <bool> apps-page;
+    in property <bool> has-pc-map;
+    in property <bool> has-library;
+    callback open-pc-map(library: bool);
     callback windows-startup();
     // Whether Ctrl+Shift+Esc opens This PC, and whether this copy has what that takes.
     in property <bool> can-take-over;
@@ -433,7 +459,7 @@ component DeskPage inherits Rectangle {
         image-fit: fill;
         source: Desk.picture(root.width, root.height, root.width / root.k, Desk.picture-version);
     }
-    TouchArea { clicked => { Desk.select(0); } }
+    TouchArea { clicked => { if (Desk.panel == "setup") { Desk.back(); } else { Desk.select(0); } } }
     for d in [{ i: 2, x: 22, y: 58, w: 920, h: 294, r: 9 }, { i: 1, x: 66, y: 118, w: 466, h: 155, r: 7 }, { i: 3, x: 982, y: 50, w: 317, h: 305, r: 5 }, { i: 4, x: 670, y: 128, w: 88, h: 132, r: 34 }]: Rectangle {
         property <bool> on: Desk.selected == d.i;
         property <length> out: 7.2 * root.k;
@@ -1013,7 +1039,7 @@ component TaskbarSwitch inherits Press {
     in property <bool> settings;
     in property <bool> tray;
     init => { Desk.check-dock(); }
-    Timer { interval: 3s; running: !Desk.dock-busy && (root.settings || Desk.panel != "setup"); triggered => { Desk.check-dock(); } }
+    Timer { interval: 3s; running: !Desk.asleep && (!Desk.dock-busy && (root.settings || Desk.panel != "setup")); triggered => { Desk.check-dock(); } }
     property <length> unit: T.rem / 14;
     property <bool> extra: Desk.dock-error != "" || Desk.dock-note != "" || (!root.settings && Desk.dock-upgrade != "");
     property <string> status: Desk.dock-busy ? (Desk.dock-pending ? "Canceling the switch…" : Desk.dock-selected ? "Restoring Windows’ taskbar…" : "Switching to Rocker’s taskbar…")
@@ -1060,198 +1086,209 @@ component TaskbarSwitch inherits Press {
 }
 
 component Setup inherits Panel {
+    // Decision (28 December 2026): nothing he can press moves because he pressed something else. Each tab had a height of its
+    // own and the box stands on the bottom of the window, so the tabs jumped as one was picked, and the next press missed
+    // them and shut the box. Now it's as tall as its tallest tab, with every line that can come and go counted in.
+    property <float> line: 2.9;
+    property <float> general: (Desk.dock-available ? 68 / 14 : 0) + ((Desk.has-sign-in ? 1 : 0) + (Desk.private-build ? 3 : 0) + 3) * root.line;
+    property <float> shortcuts: ((Desk.can-take-over ? 1 : 0) + 7) * root.line;
+    property <length> tabs: T.rem * 26.8;
     width: T.rem * (Desk.setup-wide ? 50 : 29);
     height: list.preferred-height;
     init => { Desk.setup-opened(); }
     // The tray takes Alt+Space by itself once another program lets go of it.
-    Timer { interval: 1s; running: Desk.setup-tab == 2; triggered => { Desk.setup-opened(); } }
+    Timer { interval: 1s; running: !Desk.asleep && (Desk.setup-tab == 2); triggered => { Desk.setup-opened(); } }
     list := VerticalLayout {
         padding: T.rem * 1.1;
         padding-top: T.rem * 0.9;
         padding-bottom: T.rem;
         Heading { text: "Settings"; }
         Rectangle { height: T.rem * 0.7; }
-        if Desk.private-build: Seg { options: ["General", "Colour match", "Shortcuts", "About"]; chosen: Desk.setup-tab; picked(n) => { Desk.setup-tab = n; } }
+        if Desk.private-build: Seg { width: root.tabs; options: ["General", "Colour match", "Shortcuts", "About"]; chosen: Desk.setup-tab; picked(n) => { Desk.setup-tab = n; } }
         if !Desk.private-build: Seg {
+            width: root.tabs;
             options: ["General", "Shortcuts", "About"];
             chosen: Desk.setup-tab == 0 ? 0 : Desk.setup-tab - 1;
             picked(n) => { Desk.setup-tab = n == 0 ? 0 : n + 1; }
         }
         Rectangle { height: T.rem * 0.6; }
-        if Desk.setup-tab == 0: VerticalLayout {
-            if Desk.dock-available: TaskbarSwitch { settings: true; }
-            if Desk.has-sign-in: WideSwitch { text: "Start with Windows"; on: Desk.sign-in; clicked => { Desk.flip("sign-in"); } }
-            if Desk.private-build: WideSwitch { text: "Lights off while the PC is locked"; on: Desk.lock-off; clicked => { Desk.flip("lock-off"); } }
-            WideSwitch { text: "Keep running when I close the window"; on: Desk.stay; clicked => { Desk.flip("stay"); } }
-            WideSwitch {
-                text: "Mic controls and tray icon";
-                tip: "Which apps are listening, and one switch that mutes every microphone";
-                on: Desk.mic;
-                clicked => { Desk.flip("mic"); }
-            }
-            if Desk.private-build: WideSwitch { text: "Keyboard and mousemat red while an app is listening"; on: Desk.red-listening; clicked => { Desk.flip("red-listening"); } }
-            if Desk.private-build: WideSwitch {
-                text: "Exit Steam after I close its window";
-                tip: "Leaves Steam running during games, downloads, and calls";
-                on: Desk.steam-leaves;
-                clicked => { Desk.flip("steam-leaves"); }
-            }
-            Rectangle {
-                height: T.rem * 2.9;
-                Rectangle { y: 0; height: 1px; background: T.line; }
-                Txt { x: 0; text: "Rocker's icon by the clock"; }
-                Btn {
-                    x: parent.width - self.width;
-                    text: "Windows taskbar settings";
-                    label: "Open Windows taskbar settings";
-                    tip: "Choose which icons appear by the clock.";
-                    clicked => { Desk.show-icon(); }
+        tab := VerticalLayout {
+            if Desk.setup-tab == 0: VerticalLayout {
+                if Desk.dock-available: TaskbarSwitch { settings: true; }
+                if Desk.has-sign-in: WideSwitch { text: "Start with Windows"; on: Desk.sign-in; clicked => { Desk.flip("sign-in"); } }
+                if Desk.private-build: WideSwitch { text: "Lights off while the PC is locked"; on: Desk.lock-off; clicked => { Desk.flip("lock-off"); } }
+                WideSwitch { text: "Keep running when I close the window"; on: Desk.stay; clicked => { Desk.flip("stay"); } }
+                WideSwitch {
+                    text: "Mic controls and tray icon";
+                    tip: "Which apps are listening, and one switch that mutes every microphone";
+                    on: Desk.mic;
+                    clicked => { Desk.flip("mic"); }
+                }
+                if Desk.private-build: WideSwitch { text: "Keyboard and mousemat red while an app is listening"; on: Desk.red-listening; clicked => { Desk.flip("red-listening"); } }
+                if Desk.private-build: WideSwitch {
+                    text: "Exit Steam after I close its window";
+                    tip: "Leaves Steam running during games, downloads, and calls";
+                    on: Desk.steam-leaves;
+                    clicked => { Desk.flip("steam-leaves"); }
+                }
+                Rectangle {
+                    height: T.rem * 2.9;
+                    Rectangle { y: 0; height: 1px; background: T.line; }
+                    Txt { x: 0; text: "Rocker's icon by the clock"; }
+                    Btn {
+                        x: parent.width - self.width;
+                        text: "Windows taskbar settings";
+                        label: "Open Windows taskbar settings";
+                        tip: "Choose which icons appear by the clock.";
+                        clicked => { Desk.show-icon(); }
+                    }
                 }
             }
-        }
-        if Desk.private-build && Desk.setup-tab == 1: VerticalLayout {
-            spacing: T.rem * 0.5;
-            Seg { options: Desk.memory-count == 2 ? ["Keyboard", "Mousemat", "Motherboard", "Memory"] : ["Keyboard", "Mousemat", "Motherboard"]; chosen: Desk.match-light; picked(n) => { Desk.match-picked(n); } }
-            HorizontalLayout {
-                spacing: T.rem * 1.6;
-                VerticalLayout {
-                    alignment: start;
-                    width: Desk.setup-wide ? T.rem * 23.1 : T.rem * 26.8;
-                    FixRow { which: 0; name: "Depth"; value: Desk.depth / 100; says: round(Desk.depth) + "%"; }
-                    FixRow {
-                        which: 1;
-                        name: "Warmth";
-                        value: Desk.warmth / 100 + 0.5;
-                        says: Desk.warmth > 0 ? round(Desk.warmth) + " warmer" : Desk.warmth < 0 ? round(-Desk.warmth) + " cooler" : "0";
-                    }
-                    FixRow {
-                        which: 2;
-                        name: "Tint";
-                        value: Desk.tint / 100 + 0.5;
-                        says: Desk.tint > 0 ? round(Desk.tint) + " pinker" : Desk.tint < 0 ? round(-Desk.tint) + " greener" : "0";
-                    }
-                    Rectangle { height: T.rem * 0.4; }
-                    HorizontalLayout {
+            if Desk.private-build && Desk.setup-tab == 1: VerticalLayout {
+                spacing: T.rem * 0.5;
+                Seg { width: root.tabs; options: Desk.memory-count == 2 ? ["Keyboard", "Mousemat", "Motherboard", "Memory"] : ["Keyboard", "Mousemat", "Motherboard"]; chosen: Desk.match-light; picked(n) => { Desk.match-picked(n); } }
+                HorizontalLayout {
+                    spacing: T.rem * 1.6;
+                    VerticalLayout {
                         alignment: start;
-                        spacing: T.rem * 0.5;
-                        Btn { text: "Show white"; clicked => { Desk.try-colour("FFFFFF"); } }
-                        Btn { text: "Reset"; clicked => { Desk.tune-reset(); } }
+                        width: Desk.setup-wide ? T.rem * 23.1 : T.rem * 26.8;
+                        FixRow { which: 0; name: "Depth"; value: Desk.depth / 100; says: round(Desk.depth) + "%"; }
+                        FixRow {
+                            which: 1;
+                            name: "Warmth";
+                            value: Desk.warmth / 100 + 0.5;
+                            says: Desk.warmth > 0 ? round(Desk.warmth) + " warmer" : Desk.warmth < 0 ? round(-Desk.warmth) + " cooler" : "0";
+                        }
+                        FixRow {
+                            which: 2;
+                            name: "Tint";
+                            value: Desk.tint / 100 + 0.5;
+                            says: Desk.tint > 0 ? round(Desk.tint) + " pinker" : Desk.tint < 0 ? round(-Desk.tint) + " greener" : "0";
+                        }
+                        Rectangle { height: T.rem * 0.4; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: T.rem * 0.5;
+                            Btn { text: "Show white"; clicked => { Desk.try-colour("FFFFFF"); } }
+                            Btn { text: "Reset"; clicked => { Desk.tune-reset(); } }
+                        }
+                    }
+                    if Desk.setup-wide: VerticalLayout {
+                        alignment: start;
+                        width: T.rem * 23.1;
+                        HorizontalLayout {
+                            height: T.rem * 1.75;
+                            Press {
+                                width: order.preferred-width;
+                                label: "Colour order, 5V headers";
+                                tip: "Change this if red shows as another colour. The two 12V headers have no order to set.";
+                                order := Bold { x: 0; text: "Colour order, 5V headers"; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Btn { height: T.rem * 1.75; text: "Show red"; clicked => { Desk.try-colour("FF0000"); } }
+                        }
+                        for o[i] in Desk.orders: HorizontalLayout {
+                            padding-top: T.rem * 0.35;
+                            Txt { text: "5V " + (i + 1); width: T.rem * 4.4; }
+                            Seg {
+                                width: T.rem * 18.7;
+                                options: Desk.order-names;
+                                chosen: o;
+                                picked(n) => { Desk.order-picked(i, n); }
+                            }
+                        }
                     }
                 }
-                if Desk.setup-wide: VerticalLayout {
+            }
+            if Desk.setup-tab == 2: VerticalLayout {
+                if Desk.can-take-over: WideSwitch {
+                    text: "Open Running now instead of Task Manager";
+                    tip: "Windows asks before switching. If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
+                    on: Desk.takes-over;
+                    clicked => { Desk.take-over(); }
+                }
+                WideSwitch {
+                    // It says the one that works, because PowerToys Run or another program may have Alt+Space.
+                    property <bool> other: Desk.search && Desk.search-words == "Ctrl+Alt+Space";
+                    // While it's on and the tray hasn't said, it claims no shortcut.
+                    text: self.other ? "Search with Ctrl+Alt+Space" : !Desk.search || Desk.search-words == "Alt+Space" ? "Search with Alt+Space"
+                        : Desk.search-words == "No shortcut" ? "Search shortcut unavailable" : "Search with a shortcut";
+                    tip: self.other ? "Rocker will switch back to Alt+Space when it’s available."
+                        : Desk.search && Desk.search-words == "No shortcut" ? "Rocker will keep trying Alt+Space and Ctrl+Alt+Space."
+                        : "If Alt+Space is busy, Rocker tries Ctrl+Alt+Space.";
+                    on: Desk.search;
+                    clicked => { Desk.flip("search"); }
+                }
+                if Desk.search: Rectangle {
+                    height: T.rem * 2.9;
+                    Rectangle { y: 0; height: 1px; background: T.line; }
+                    Txt { x: 0; text: "Search history"; }
+                    Btn { x: parent.width - self.width; text: "Clear history"; clicked => { Desk.ask-tray("forget"); } }
+                }
+                WideSwitch {
+                    text: "Preview a file with Space";
+                    tip: "Press Space again to close the preview in File Explorer or on the desktop. Rocker pauses previews while PowerToys runs.";
+                    on: Desk.space;
+                    clicked => { Desk.flip("space"); }
+                }
+                WideSwitch {
+                    text: "Clipboard history with Win+V";
+                    tip: "Turning this on disables Windows clipboard history and may clear older copies. Rocker pauses the shortcut in games and full-screen apps.";
+                    on: Desk.win-v;
+                    clicked => { Desk.flip-win-v(); }
+                }
+                Rectangle {
+                    height: T.rem * 2.9;
+                    Rectangle { y: 0; height: 1px; background: T.line; }
+                    Txt { x: 0; width: history.x - T.rem * 0.5; wrap: word-wrap; text: Desk.win-v-needs-history ? "Turn on clipboard history to use Win+V." : "Clipboard history, Ctrl+Alt+V"; }
+                    history := Btn { x: parent.width - self.width; text: "Open history"; label: "Open clipboard history"; clicked => { Desk.win-v-needs-history = false; Desk.panel = ""; Desk.ask-tray("clips"); } }
+                }
+                Rectangle {
+                    height: T.rem * 2.9;
+                    Rectangle { y: 0; height: 1px; background: T.line; }
+                    Txt { x: 0; text: Desk.output-keys == "" ? "Switch the sound output" : "Switch the sound output, " + Desk.output-keys; }
+                    Btn {
+                        x: parent.width - self.width;
+                        text: Desk.output-keys == "" ? "Set a shortcut" : "Change";
+                        label: Desk.output-keys == "" ? "Set a shortcut that switches the sound output" : "Change the shortcut that switches the sound output";
+                        clicked => { Desk.ask-tray("output-keys"); }
+                    }
+                }
+                Rectangle {
+                    height: T.rem * 2.9;
+                    Rectangle { y: 0; height: 1px; background: T.line; }
+                    Txt { x: 0; text: "Windows Task Manager"; }
+                    Btn { x: parent.width - self.width; text: "Open Task Manager"; label: "Open Windows Task Manager"; clicked => { Desk.panel = ""; Desk.windows-own(); } }
+                }
+            }
+            if Desk.setup-tab == 3: VerticalLayout {
+                padding-top: T.rem * 0.7;
+                spacing: T.rem * 0.45;
+                HorizontalLayout {
                     alignment: start;
-                    width: T.rem * 23.1;
-                    HorizontalLayout {
-                        height: T.rem * 1.75;
-                        Press {
-                            width: order.preferred-width;
-                            label: "Colour order, 5V headers";
-                            tip: "Change this if red shows as another colour. The two 12V headers have no order to set.";
-                            order := Bold { x: 0; text: "Colour order, 5V headers"; }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Btn { height: T.rem * 1.75; text: "Show red"; clicked => { Desk.try-colour("FF0000"); } }
+                    spacing: T.rem * 0.75;
+                    Image {
+                        width: T.rem * 2.8;
+                        height: T.rem * 2.8;
+                        source: Theme.mark(-1, 0, self.width, Theme.version);
+                        accessible-role: image;
+                        accessible-label: "Rocker";
                     }
-                    for o[i] in Desk.orders: HorizontalLayout {
-                        padding-top: T.rem * 0.35;
-                        Txt { text: "5V " + (i + 1); width: T.rem * 4.4; }
-                        Seg {
-                            width: T.rem * 18.7;
-                            options: Desk.order-names;
-                            chosen: o;
-                            picked(n) => { Desk.order-picked(i, n); }
-                        }
+                    Text {
+                        height: T.rem * 2.8;
+                        text: "Rocker";
+                        color: T.ink;
+                        font-size: T.rem * 2.2;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        accessible-role: none;
                     }
                 }
+                Rectangle { height: T.rem * 0.3; }
+                Txt { height: T.rem * 1.3; text: "Version 0.1.0"; }
             }
         }
-        if Desk.setup-tab == 2: VerticalLayout {
-            if Desk.can-take-over: WideSwitch {
-                text: "Open Running now instead of Task Manager";
-                tip: "Windows asks before switching. If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
-                on: Desk.takes-over;
-                clicked => { Desk.take-over(); }
-            }
-            WideSwitch {
-                // It says the one that works, because PowerToys Run or another program may have Alt+Space.
-                property <bool> other: Desk.search && Desk.search-words == "Ctrl+Alt+Space";
-                // While it's on and the tray hasn't said, it claims no shortcut.
-                text: self.other ? "Search with Ctrl+Alt+Space" : !Desk.search || Desk.search-words == "Alt+Space" ? "Search with Alt+Space"
-                    : Desk.search-words == "No shortcut" ? "Search shortcut unavailable" : "Search with a shortcut";
-                tip: self.other ? "Rocker will switch back to Alt+Space when it’s available."
-                    : Desk.search && Desk.search-words == "No shortcut" ? "Rocker will keep trying Alt+Space and Ctrl+Alt+Space."
-                    : "If Alt+Space is busy, Rocker tries Ctrl+Alt+Space.";
-                on: Desk.search;
-                clicked => { Desk.flip("search"); }
-            }
-            if Desk.search: Rectangle {
-                height: T.rem * 2.9;
-                Rectangle { y: 0; height: 1px; background: T.line; }
-                Txt { x: 0; text: "Search history"; }
-                Btn { x: parent.width - self.width; text: "Clear history"; clicked => { Desk.ask-tray("forget"); } }
-            }
-            WideSwitch {
-                text: "Preview a file with Space";
-                tip: "Press Space again to close the preview in File Explorer or on the desktop. Rocker pauses previews while PowerToys runs.";
-                on: Desk.space;
-                clicked => { Desk.flip("space"); }
-            }
-            WideSwitch {
-                text: "Clipboard history with Win+V";
-                tip: "Turning this on disables Windows clipboard history and may clear older copies. Rocker pauses the shortcut in games and full-screen apps.";
-                on: Desk.win-v;
-                clicked => { Desk.flip-win-v(); }
-            }
-            Rectangle {
-                height: T.rem * 2.9;
-                Rectangle { y: 0; height: 1px; background: T.line; }
-                Txt { x: 0; width: history.x - T.rem * 0.5; wrap: word-wrap; text: Desk.win-v-needs-history ? "Turn on clipboard history to use Win+V." : "Clipboard history, Ctrl+Alt+V"; }
-                history := Btn { x: parent.width - self.width; text: "Open history"; label: "Open clipboard history"; clicked => { Desk.win-v-needs-history = false; Desk.panel = ""; Desk.ask-tray("clips"); } }
-            }
-            Rectangle {
-                height: T.rem * 2.9;
-                Rectangle { y: 0; height: 1px; background: T.line; }
-                Txt { x: 0; text: Desk.output-keys == "" ? "Switch the sound output" : "Switch the sound output, " + Desk.output-keys; }
-                Btn {
-                    x: parent.width - self.width;
-                    text: Desk.output-keys == "" ? "Set a shortcut" : "Change";
-                    label: Desk.output-keys == "" ? "Set a shortcut that switches the sound output" : "Change the shortcut that switches the sound output";
-                    clicked => { Desk.ask-tray("output-keys"); }
-                }
-            }
-            Rectangle {
-                height: T.rem * 2.9;
-                Rectangle { y: 0; height: 1px; background: T.line; }
-                Txt { x: 0; text: "Windows Task Manager"; }
-                Btn { x: parent.width - self.width; text: "Open Task Manager"; label: "Open Windows Task Manager"; clicked => { Desk.panel = ""; Desk.windows-own(); } }
-            }
-        }
-        if Desk.setup-tab == 3: VerticalLayout {
-            padding-top: T.rem * 0.7;
-            spacing: T.rem * 0.45;
-            HorizontalLayout {
-                alignment: start;
-                spacing: T.rem * 0.75;
-                Image {
-                    width: T.rem * 2.8;
-                    height: T.rem * 2.8;
-                    source: Theme.mark(-1, 0, self.width, Theme.version);
-                    accessible-role: image;
-                    accessible-label: "Rocker";
-                }
-                Text {
-                    height: T.rem * 2.8;
-                    text: "Rocker";
-                    color: T.ink;
-                    font-size: T.rem * 2.2;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-            }
-            Rectangle { height: T.rem * 0.3; }
-            Txt { height: T.rem * 1.3; text: "Version 0.1.0"; }
-        }
+        Rectangle { height: max(0px, T.rem * max(root.general, root.shortcuts) - tab.preferred-height); }
     }
 }
 
@@ -1903,17 +1940,118 @@ component ToolLine inherits Press {
     if root.of != "" && root.says != "": Soft { x: end.x - self.width - T.rem * 0.25; width: self.preferred-width; text: root.of; }
 }
 
-// Words along the bottom of the panel that do something.
-component FootLine inherits Press {
+// Wi-Fi, and Bluetooth: the line opens Windows' page for it, and the switch at its end turns it on or off.
+component RadioLine inherits Rectangle {
+    in property <bool> wifi;
     in property <string> text;
-    in property <length> before: T.rem * 8 / 14;
-    width: root.before + words.preferred-width + T.rem * 8 / 14;
+    in property <string> shape;
+    in property <bool> on;
+    in property <string> says;
+    in property <string> wrong;
     height: T.rem * 34 / 14;
-    corner: T.rem * 6 / 14;
-    label: root.text;
-    background: self.hover ? T.ctl-hover : transparent;
-    words := Txt { x: root.before; width: self.preferred-width; text: root.text; }
-    @children
+    line := Press {
+        x: 0; width: flip.x - T.rem * 4 / 14; height: 100%;
+        corner: T.rem * 6 / 14;
+        label: root.text + (root.wrong != "" ? ", " + root.wrong : root.says != "" ? ", " + root.says : "") + ". " + self.tip;
+        tip: root.wifi ? "Choose a network in Windows Settings" : "Add a device in Windows Settings";
+        background: self.hover ? T.ctl : transparent;
+        clicked => { Desk.radio-page(root.wifi); }
+        Icon { x: T.rem * 10 / 14; size: T.rem * 20 / 14; shape: root.shape; opacity: root.on ? 1 : 0.4; }
+        name := Txt { x: T.rem * 46 / 14; width: self.preferred-width; text: root.text; }
+        Txt { x: parent.width - self.width - T.rem * 4 / 14; width: self.preferred-width; text: root.wrong != "" ? root.wrong : root.says; color: root.wrong != "" ? T.bad : T.soft; }
+    }
+    flip := Press {
+        x: parent.width - self.width - T.rem * 8 / 14;
+        width: T.rem * 2.7; height: T.rem * 22 / 14;
+        label: root.text;
+        accessible-role: switch;
+        accessible-checkable: true;
+        on: root.on;
+        clicked => { Desk.switch-radio(root.wifi, !root.on); }
+        Knob { x: 0; on: root.on; }
+    }
+}
+
+component Radios inherits Rectangle {
+    height: Desk.panel-radios;
+    init => { Desk.check-radios(); }
+    Timer { interval: 3s; running: !Desk.asleep && (Desk.panel-only || Desk.quick); triggered => { Desk.check-radios(); } }
+    if Desk.has-wifi: RadioLine {
+        x: T.rem * 6 / 14; width: parent.width - 2 * self.x; y: T.rem * 6 / 14;
+        wifi: true; text: "Wi-Fi"; shape: I.wifi; on: Desk.wifi;
+        wrong: Desk.wifi-error;
+        says: !Desk.wifi ? "" : Desk.wifi-joined ? "Connected" : "Not connected";
+    }
+    if Desk.has-bluetooth: RadioLine {
+        x: T.rem * 6 / 14; width: parent.width - 2 * self.x; y: T.rem * (6 + (Desk.has-wifi ? 34 : 0)) / 14;
+        text: "Bluetooth"; shape: I.bluetooth; on: Desk.bluetooth; wrong: Desk.bluetooth-error;
+    }
+}
+
+// Opens the whole window. The only bright button on the panel, so it can't be taken for one of its own lines.
+component OpenApp inherits Press {
+    property <length> one: T.rem / 14;
+    label: "Open the Rocker app";
+    width: words.x + words.width + 14 * root.one;
+    height: 32 * root.one;
+    corner: 6 * root.one;
+    background: T.ink;
+    opacity: self.hover ? 0.88 : 1;
+    Icon { x: 14 * root.one; size: 16 * root.one; shape: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7 -7"; colour: T.on-ink; }
+    words := Txt { x: 38 * root.one; width: self.preferred-width; text: "Open"; color: T.on-ink; font-weight: 600; }
+}
+
+// Under the three dots. What stops the whole of Rocker is in here, away from what he reaches for all day.
+component MoreMenu inherits Rectangle {
+    property <length> one: T.rem / 14;
+    if Desk.panel-more: TouchArea { clicked => { Desk.panel-more = false; } }
+    if Desk.panel-more: Rectangle {
+        // The keyboard goes into the menu with him. A menu that was only hidden never got it.
+        init => { settings.focus-tab(); }
+        x: parent.width - self.width - 8 * root.one;
+        y: 2 * root.one;
+        width: 316 * root.one;
+        height: 126 * root.one;
+        border-radius: 8 * root.one;
+        border-width: 1px;
+        border-color: T.line;
+        background: T.ctl;
+        drop-shadow-color: #00000099;
+        drop-shadow-blur: 24 * root.one;
+        drop-shadow-offset-y: 8 * root.one;
+        // A click between the lines isn't a click outside.
+        TouchArea { }
+        settings := Press {
+            upright: true;
+            tab-arrow(delta) => { off.focus-tab(); return true; }
+            x: 6 * root.one; y: 6 * root.one;
+            width: parent.width - 2 * self.x; height: 34 * root.one; corner: 6 * root.one;
+            label: "Settings";
+            background: self.hover ? T.ctl-hover : transparent;
+            clicked => { Desk.panel-done("setup"); }
+            Icon { x: 10 * root.one; size: 20 * root.one; shape: I.setup; }
+            Txt { x: 46 * root.one; text: "Settings"; }
+        }
+        Rectangle { y: 46 * root.one; height: 1px; background: T.line; }
+        off := Press {
+            upright: true;
+            tab-arrow(delta) => { settings.focus-tab(); return true; }
+            x: 6 * root.one; y: 52 * root.one;
+            width: parent.width - 2 * self.x; height: 68 * root.one; corner: 6 * root.one;
+            label: "Turn Rocker off, " + note.text;
+            background: self.hover ? T.ctl-hover : transparent;
+            clicked => { Desk.panel-done("quit"); }
+            Icon { x: 10 * root.one; y: 7 * root.one; size: 20 * root.one; shape: I.power; }
+            Txt { x: 46 * root.one; y: 6 * root.one; height: 20 * root.one; text: "Turn Rocker off"; }
+            note := Soft {
+                x: 46 * root.one; y: 26 * root.one;
+                width: parent.width - self.x - 8 * root.one; height: 38 * root.one;
+                vertical-alignment: top;
+                wrap: word-wrap; overflow: clip;
+                text: Desk.dock-enabled ? "Search and clipboard history stop, and Windows’ taskbar comes back" : "Search and clipboard history stop until you open it again";
+            }
+        }
+    }
 }
 
 component QuickLights inherits Rectangle {
@@ -2011,7 +2149,7 @@ component QuickPage inherits Rectangle {
             PlanLines { y: 43 * root.one; width: 100%; }
         }
     }
-    Rectangle {
+    side := Rectangle {
         x: root.half + 6 * root.one; y: 11 * root.one;
         width: root.half - 12 * root.one; height: root.height - self.y;
         if Desk.mic: MicRow { x: T.rem; y: 0; width: parent.width - 2 * T.rem; fixed-open: true; }
@@ -2020,66 +2158,101 @@ component QuickPage inherits Rectangle {
             y: max(Desk.panel-mic, 48 * root.one) + 5 * root.one; width: 100%;
             height: (Desk.blocked != "" ? 44 : Desk.looks.length == 0 ? 66 : 161) * root.one;
         }
+        property <length> under: max(Desk.panel-mic, 48 * root.one) + (!Desk.private-build ? 5 : Desk.blocked != "" ? 49 : Desk.looks.length == 0 ? 71 : 166) * root.one;
+        if Desk.panel-radios > 0: Rectangle { x: T.rem; width: parent.width - 2 * T.rem; y: side.under; height: 1px; background: T.line; }
+        Radios { y: side.under; width: 100%; }
         if Desk.dock-available: TaskbarSwitch {
             x: T.rem; width: parent.width - 2 * T.rem;
-            y: max(Desk.panel-mic, 48 * root.one) + (Desk.blocked != "" ? 49 : Desk.looks.length == 0 ? 71 : 166) * root.one;
+            y: side.under + Desk.panel-radios;
         }
     }
     VolumeMenu { x: 0; width: 100%; height: 100%; column: root.half; }
     WaitingMenu { x: 0; width: root.half; height: 100%; }
 }
 
-// Over the tray icon: sound, the lights, who's waiting, every tool, and a bar along the bottom.
+// Quick controls, over the tray icon: sound, the lights, who's waiting, what opens on its own, and the app's pages last.
 //
+// Decision (28 December 2026): distinguish the tray panel from the full window. The
+// panel says its own name on top, the R stands only for the app, everything that opens the app is in one dark part under
+// that R, and what stops Rocker is behind the three dots with its real name.
 // Decision (28 December 2026): everything starts on one of two edges, 16 for icons and 52 for the rest, and ends on one, 14 from
 // the right. There were five on the left, and he saw it: "why is the edge of where every day is not align up with the edge
 // of the other?" Every tool is a line here, because either button on the icon opens this. What's known about a tool is on
 // its own line, so the memory is on Running now's and the free space on Storage's.
-// Brightness and the first four looks stay (26 Dec 2026). He uses them.
+// Keep brightness and the first four looks.
 component TrayPanel inherits Rectangle {
+    property <bool> showing-more: Desk.panel-more;
+    changed showing-more => { if (!root.showing-more) { more.focus-tab(); } }
     property <length> one: T.rem / 14;
     property <length> words: 52 * root.one;
+    property <length> head: 44 * root.one;
     property <length> details: (Desk.panel-mic + Desk.panel-looks) / T.rem * 14px;
     changed details => { Desk.remeasure(); }
+    property <length> radios-tall: Desk.panel-radios / T.rem * 14px;
+    changed radios-tall => { Desk.remeasure(); }
     // The top of each part, which is where the line above it is.
-    property <length> lamps: sound.height + 9 * root.one + Desk.panel-mic;
+    property <length> lamps: root.head + sound.height + 9 * root.one + Desk.panel-mic;
     property <length> chats: root.lamps + Desk.panel-lights - Desk.panel-mic - Desk.panel-waiting;
     property <length> kit: root.chats + Desk.panel-waiting + Desk.panel-plans;
-    property <length> foot: root.kit + Desk.panel-jobs + (2 * 6 + 4 * 34) * root.one + Desk.taskbar-height;
+    property <length> radios: root.kit + (2 * 6 + 2 * 34) * root.one;
+    property <length> bar: root.radios + Desk.panel-radios;
+    property <length> app: root.bar + Desk.taskbar-height;
 
     background: T.panel;
-    sound := VolumeSection { x: 0; y: 0; width: 100%; }
-    if Desk.mic: MicRow { x: T.rem; y: sound.height + 4 * root.one; width: parent.width - 2 * T.rem; open => { Mic.expanded = !Mic.expanded; } }
+    Rectangle {
+        y: 0; height: root.head;
+        Icon { x: T.rem; size: 20 * root.one; shape: I.sliders; }
+        Bold { x: root.words; width: self.preferred-width; text: "Quick controls"; font-size: T.rem * 16 / 14; }
+        more := Press {
+            x: shut.x - self.width - 2 * root.one;
+            width: 34 * root.one; height: 30 * root.one; corner: 6 * root.one;
+            label: "More"; tip: Desk.panel-more ? "" : "More";
+            background: self.hover || Desk.panel-more ? T.ctl : transparent;
+            clicked => { Desk.panel-more = !Desk.panel-more; }
+            for i in 3: Rectangle { x: (9 + i * 6.5) * root.one; width: 3 * root.one; height: self.width; border-radius: self.width / 2; background: T.ink; }
+        }
+        // Decision (28 December 2026): the X closes only the panel.
+        // Exit Rocker is a separate action in the menu.
+        shut := Press {
+            x: parent.width - self.width - 6 * root.one;
+            width: 34 * root.one; height: 30 * root.one; corner: 6 * root.one;
+            label: "Close Quick controls"; tip: "Close";
+            background: self.hover ? T.ctl : transparent;
+            clicked => { Desk.panel-done(""); }
+            Icon { x: (parent.width - self.width) / 2; size: 18 * root.one; shape: I.close; }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
+    }
+    sound := VolumeSection { x: 0; y: root.head; width: 100%; }
+    if Desk.mic: MicRow { x: T.rem; y: root.head + sound.height + 4 * root.one; width: parent.width - 2 * T.rem; open => { Mic.expanded = !Mic.expanded; } }
     if Desk.private-build: QuickLights { y: root.lamps; width: 100%; height: root.chats - self.y; }
     if Desk.private-build: Rectangle { y: root.chats; height: 1px; background: T.line; }
     if Desk.private-build: WaitingRow { x: T.rem; y: root.chats + root.one; width: parent.width - 2 * T.rem; }
     if Desk.private-build: PlanLines { y: root.chats + 43 * root.one; width: 100%; }
     Rectangle { y: root.kit; height: 1px; background: T.line; }
     ToolLine { y: root.kit + 6 * root.one; text: "Search"; shape: I.search; keys: Desk.search-words; clicked => { Desk.panel-done("search"); } }
-    ToolLine { y: root.kit + 40 * root.one; text: "Clipboard history"; shape: I.clipboard; keys: "Ctrl+Alt+V"; clicked => { Desk.panel-done("clips"); } }
-    ToolLine { y: root.kit + 74 * root.one; text: "Running now"; shape: I.monitor; of: "Memory"; says: Volume.memory; clicked => { Desk.panel-done("pc"); } }
-    ToolLine { y: root.kit + 108 * root.one; text: "Storage"; shape: I.drive; says: Volume.free; clicked => { Desk.panel-done("disk"); } }
-    if Desk.apps-page: ToolLine { y: root.kit + 142 * root.one; text: "Installed apps"; shape: I.grid; clicked => { Desk.panel-done("apps"); } }
-    if Pc.has-jobs: ToolLine { y: root.kit + 142 * root.one + Desk.panel-apps; text: "Jobs"; shape: I.list; clicked => { Desk.panel-done("jobs"); } }
-    if Desk.dock-available: TaskbarSwitch { tray: true; y: root.foot - Desk.taskbar-height; width: 100%; }
+    ToolLine { y: root.kit + 40 * root.one; text: "Clipboard history"; shape: I.clipboard; keys: Desk.win-v ? "Win+V" : "Ctrl+Alt+V"; clicked => { Desk.panel-done("clips"); } }
+    if Desk.panel-radios > 0: Rectangle { y: root.radios; height: 1px; background: T.line; }
+    Radios { y: root.radios; width: 100%; }
+    if Desk.dock-available: TaskbarSwitch { tray: true; y: root.bar; width: 100%; }
     Rectangle {
-        y: root.foot;
+        y: root.app;
         width: 100%;
-        height: 46 * root.one;
+        height: parent.height - self.y;
         background: T.strip;
         Rectangle { y: 0; height: 1px; background: T.line; }
-        FootLine {
-            x: 6 * root.one;
-            before: 46 * root.one;
-            text: "Open Rocker";
-            clicked => { Desk.panel-done("open"); }
-            Image { x: 10 * root.one; width: 20 * root.one; height: self.width; source: Desk.mark; }
-        }
-        exit := FootLine { x: parent.width - self.width - 6 * root.one; text: "Exit Rocker"; clicked => { Desk.panel-done("quit"); } }
+        Image { x: T.rem; y: 16 * root.one; width: 20 * root.one; height: self.width; source: Desk.mark; }
+        Bold { x: root.words; y: 10 * root.one; width: self.preferred-width; height: 32 * root.one; text: "Rocker app"; font-size: T.rem * 16 / 14; }
+        OpenApp { x: parent.width - self.width - 14 * root.one; y: 10 * root.one; clicked => { Desk.panel-done("open"); } }
+        ToolLine { y: 50 * root.one; text: "Running now"; shape: I.monitor; of: "Memory"; says: Volume.memory; clicked => { Desk.panel-done("pc"); } }
+        ToolLine { y: 84 * root.one; text: "Storage"; shape: I.drive; says: Volume.free; clicked => { Desk.panel-done("disk"); } }
+        if Desk.apps-page: ToolLine { y: 118 * root.one; text: "Installed apps"; shape: I.grid; clicked => { Desk.panel-done("apps"); } }
+        if Pc.has-jobs: ToolLine { y: 118 * root.one + Desk.panel-apps; text: "Jobs"; shape: I.list; clicked => { Desk.panel-done("jobs"); } }
     }
     // Last, because each list covers all of it.
-    VolumeMenu { width: 100%; height: 100%; }
-    WaitingMenu { width: 100%; height: 100%; }
+    VolumeMenu { y: root.head; width: 100%; height: parent.height - self.y; }
+    WaitingMenu { y: root.head; width: 100%; height: parent.height - self.y; }
+    MoreMenu { y: root.head; width: 100%; height: parent.height - self.y; }
 }
 
 // One line of the list down the side.
@@ -2097,7 +2270,7 @@ component SideLine inherits ArrowTab {
     label: root.text;
     // The shortcut that opens it, when it has one.
     in property <string> keys;
-    tip: !root.small ? root.keys : root.keys != "" ? root.text + ": " + root.keys : root.text;
+    tip: root.on ? "" : !root.small ? root.keys : root.keys != "" ? root.text + ": " + root.keys : root.text;
     x: T.rem * 6 / 14;
     height: T.rem * 34 / 14;
     corner: T.rem * 6 / 14;
@@ -2112,65 +2285,80 @@ component SideTool inherits SideLine {
     accessible-item-selectable: false;
 }
 
-// Everything Rocker does, in one list down the side: the pages, the tools that open by themselves, and the settings.
+// Everything Rocker does, in one list down the side: the search and the other tools, the pages, and the settings.
 //
 // Decision (28 December 2026): each name says what's behind it, and the panel over the tray icon uses the same names and
-// icons. "This PC and disk I don't know are those the same thing", and "you would never know that there's more to rocker".
+// icons.
 component SideList inherits Rectangle {
     in property <bool> small;
     property <int> requested: -1;
     property <length> each: T.rem * 34 / 14;
-    // Where each part starts, counted in lines. Lights and mouse, and Theme, are only in the private build.
-    property <int> first: Desk.private-build ? 1 : 0;
+    // Decision (28 December 2026): Search comes first. The three tools are above the line, and the
+    // pages are below it. Lights and mouse, and Theme, are only in the private build.
+    property <int> lights: 3;
+    property <int> first: root.lights + (Desk.private-build ? 1 : 0);
     property <int> storage: root.first + (Pc.has-jobs ? 2 : 1);
     // Startup opens it even while it's off, so it's in the list for as long as he's on it.
     property <bool> apps: Desk.apps-page || Desk.top == 3;
-    property <int> tools: root.storage + (root.apps ? 2 : 1);
-    property <int> settings: root.tools + 3 + root.first;
+    property <int> map-at: root.storage + (root.apps ? 2 : 1);
+    property <int> settings: root.map-at + (Desk.has-pc-map ? 1 : 0) + (Desk.has-library ? 1 : 0) + (Desk.private-build ? 1 : 0);
     property <int> count: root.settings + 1;
     property <int> regain: Desk.focus-list;
     changed regain => {
-        root.requested = Desk.launcher == "search" ? root.tools : Desk.launcher == "quick" ? root.tools + 2 : root.settings;
+        root.requested = Desk.launcher == "search" ? 0 : Desk.launcher == "quick" ? 2 : root.settings;
     }
-    property <length> tools-at: T.rem * 27 / 14 + root.tools * root.each;
+    property <length> tools-at: T.rem * 10 / 14;
+    // Where the first page would be if nothing were above it, so a page's line is its place in the list.
+    property <length> pages-at: T.rem * 27 / 14;
     background: T.strip;
     function page(n: int) {
         Desk.top-picked(n);
     }
+    SideLine {
+        y: root.tools-at; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 0; requested <=> root.requested;
+        text: "Search"; shape: I.search; on: Desk.top == 9; keys: Desk.search || Desk.dock-enabled ? Desk.search-words : "Off";
+        clicked => { root.page(9); }
+    }
+    SideLine {
+        y: root.tools-at + root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 1; requested <=> root.requested;
+        text: "Clipboard history"; shape: I.clipboard; on: Desk.top == 10; keys: Desk.win-v ? "Win+V" : "Ctrl+Alt+V"; clicked => { root.page(10); }
+    }
+    SideLine {
+        y: root.tools-at + 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 2; requested <=> root.requested;
+        text: "Quick controls"; shape: I.sliders; on: Desk.quick; clicked => { root.page(6); }
+    }
+    Rectangle { x: T.rem * 16 / 14; y: root.pages-at + 3 * root.each - T.rem * 9 / 14; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
     if Desk.private-build: SideLine {
-        y: T.rem * 10 / 14; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 0; requested <=> root.requested;
+        y: root.pages-at + root.lights * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.lights; requested <=> root.requested;
         text: "Lights and mouse"; shape: I.sun; on: Desk.top == 0; clicked => { root.page(0); }
     }
     SideLine {
-        y: T.rem * 10 / 14 + root.first * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first; requested <=> root.requested;
+        y: root.pages-at + root.first * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first; requested <=> root.requested;
         text: "Running now"; shape: I.monitor; on: Desk.top == 1 && Pc.page != "jobs"; clicked => { root.page(1); }
     }
     if Pc.has-jobs: SideLine {
-        y: T.rem * 10 / 14 + (root.first + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first + 1; requested <=> root.requested;
+        y: root.pages-at + (root.first + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first + 1; requested <=> root.requested;
         text: "Jobs"; shape: I.list; on: Desk.top == 1 && Pc.page == "jobs"; clicked => { root.page(5); }
     }
     SideLine {
-        y: T.rem * 10 / 14 + root.storage * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.storage; requested <=> root.requested;
+        y: root.pages-at + root.storage * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.storage; requested <=> root.requested;
         text: "Storage"; shape: I.drive; on: Desk.top == 2; clicked => { root.page(2); }
     }
     if root.apps: SideLine {
-        y: T.rem * 10 / 14 + (root.storage + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.storage + 1; requested <=> root.requested;
+        y: root.pages-at + (root.storage + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.storage + 1; requested <=> root.requested;
         text: "Installed apps"; shape: I.grid; on: Desk.top == 3; clicked => { root.page(3); }
     }
-    Rectangle { x: T.rem * 16 / 14; y: root.tools-at - T.rem * 9 / 14; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
-    SideTool {
-        y: root.tools-at; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.tools; requested <=> root.requested;
-        text: "Search"; shape: I.search; keys: Desk.search || Desk.dock-enabled ? Desk.search-words : "Off";
-        // While it's off there's nothing to open, so this shows its switch.
-        clicked => { if (Desk.search || (Desk.dock-enabled && Desk.search-words != "Off")) { Desk.keep-focus = Tip.clicks; self.focus-tab(); Desk.ask-tray("search"); } else { Desk.settings-from("search"); } }
+    if Desk.has-pc-map: SideTool {
+        y: root.pages-at + root.map-at * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.map-at; requested <=> root.requested;
+        text: "Map"; shape: "M9 3L3 6V21L9 18L15 21L21 18V3L15 6L9 3ZM9 3V18M15 6V21";
+        clicked => { Desk.keep-focus = Tip.clicks; self.focus-tab(); Desk.open-pc-map(false); }
     }
-    SideTool {
-        y: root.tools-at + root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.tools + 1; requested <=> root.requested;
-        text: "Clipboard history"; shape: I.clipboard; keys: "Ctrl+Alt+V"; clicked => { Desk.keep-focus = Tip.clicks; self.focus-tab(); Desk.ask-tray("clips"); }
-    }
-    SideLine {
-        y: root.tools-at + 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.tools + 2; requested <=> root.requested;
-        text: "Quick controls"; shape: I.sliders; on: Desk.quick; clicked => { root.page(6); }
+    // Decision (28 December 2026): the map and its library are two plain names in the
+    // list. They're one program of their own, so they add nothing to Rocker's start or memory.
+    if Desk.has-library: SideTool {
+        y: root.pages-at + (root.map-at + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.map-at + 1; requested <=> root.requested;
+        text: "Library"; shape: "M4 4H8V20H4ZM8 4H12V20H8ZM13 5L17 4L21 19L17 20Z";
+        clicked => { Desk.keep-focus = Tip.clicks; self.focus-tab(); Desk.open-pc-map(true); }
     }
     if Desk.private-build: SideLine {
         y: parent.height - T.rem * 10 / 14 - 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.settings - 1; requested <=> root.requested;
@@ -2232,7 +2420,7 @@ export component DeskWindow inherits Window {
     default-font-family: "Barlow";
     default-font-size: T.rem;
     out property <length> panel-wide: Volume.panel-wide;
-    property <length> panel-rest: Desk.panel-lights + Desk.panel-plans + Desk.panel-jobs + Desk.taskbar-height;
+    property <length> panel-rest: Desk.panel-lights + Desk.panel-plans + Desk.panel-jobs + Desk.panel-radios + Desk.taskbar-height;
     out property <length> panel-tall: Volume.panel-tall + root.panel-rest;
     // As small as it gets with the looks still there: everything that can't scroll.
     out property <length> panel-least: Volume.least + root.panel-rest + (Desk.panel-low ? Desk.panel-looks : 0px);
@@ -2272,22 +2460,39 @@ export component DeskWindow inherits Window {
     changed width => { root.scale(); }
     property <float> words: T.text;
     changed words => { root.scale(); }
+    property <bool> search-ready: Desk.search-ready;
+    changed search-ready => { if (!Desk.panel-only && Desk.top == 9) { Finder.availability-changed(); } }
+    // Search also runs for Rocker’s taskbar, and Ctrl+Alt+D can turn that off while this page is open.
+    Timer { interval: 3s; running: !Desk.asleep && (!Desk.panel-only && Desk.top == 9 && Desk.panel != "setup" && !Desk.dock-busy); triggered => { Desk.check-dock(); } }
     property <int> clicks: Tip.clicks;
     // A list that's open keeps the keyboard, also after its own Back and Next.
-    changed clicks => { if (Desk.keep-focus != Tip.clicks && !Desk.recording && !Waiting.choosing && !Volume.choosing) { scope.focus(); } }
+    // A press opening More sets focus inside the menu. Keep it there when
+    // the click notification arrives, just as with the other two pickers.
+    changed clicks => { if (Desk.keep-focus != Tip.clicks && !Desk.recording && !Waiting.choosing && !Volume.choosing && !Desk.panel-more && (Desk.panel != "" || (Desk.top != 9 && Desk.top != 10))) { scope.focus(); } }
     public function regain() { scope.focus(); }
 
     // A page that's gone can't take its tip with it.
     property <int> page: Desk.top;
-    changed page => { Tip.text = ""; if (!Desk.panel-only) { Desk.read-quick(Desk.quick); } }
+    property <bool> lights-keys: !Desk.panel-only && Desk.top == 0 && Desk.panel != "setup";
+    property <bool> undo-keys: root.lights-keys || Desk.panel == "setup" || Desk.top == 4 || Desk.quick || Desk.panel-only;
+    changed page => { Tip.text = ""; if (Desk.top == 9 && !Desk.panel-only) { Desk.check-dock(); } if (!Desk.panel-only) { Desk.observe-window(); } }
     property <string> beside-page: Desk.panel;
     changed beside-page => { Tip.text = ""; }
 
     // Under everything, so it only hears a press on a spot with nothing on it. Any of those moves the window, or the panel.
-    // "I can't like drag it around my screen", he said, when only the title bar did (28 December 2026).
-    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Desk.drag(); } } }
+    // Allow dragging outside the title bar too (28 December 2026).
+    // With Settings open it shuts them too, on every page. A press on something that does anything still does it the first time.
+    function blank() {
+        if (Desk.panel == "setup" && !Desk.panel-only) { Desk.back(); }
+        Desk.drag();
+    }
+    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.blank(); } } }
+    // The empty spots inside a list.
+    property <int> blanks: Tip.blanks;
+    changed blanks => { root.blank(); }
     bar := TitleBar {
-        page: root.named ? "" : Desk.top == 1 && Pc.page == "jobs" ? "Jobs" : ["Lights and mouse", "Running now", "Storage", "Installed apps", "Theme", "Jobs", "Quick controls"][Desk.top];
+        page: root.named ? "" : Desk.top == 9 ? "Search" : Desk.top == 10 ? "Clipboard history"
+            : Desk.top == 1 && Pc.page == "jobs" ? "Jobs" : ["Lights and mouse", "Running now", "Storage", "Installed apps", "Theme", "Jobs", "Quick controls"][Desk.top];
         visible: !Desk.panel-only; x: 0; y: 0; width: 100%; height: root.bar-tall; }
     if !Desk.panel-only: FocusScope {
         x: 0;
@@ -2298,9 +2503,13 @@ export component DeskWindow inherits Window {
         focus-on-click: false;
         // Escape on one of its lines closes the settings it opened, and otherwise gives the keyboard back to the page.
         key-pressed(e) => {
-            if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { Desk.undo(); return accept; }
+            if (root.undo-keys && e.modifiers.control && (e.text == "z" || e.text == "Z")) { Desk.undo(); return accept; }
             if (e.text != Key.Escape) { return reject; }
-            if (!Desk.back()) { scope.focus(); }
+            if (!Desk.back()) {
+                if (Desk.top == 9 && Desk.search-ready) { Finder.focus-request += 1; }
+                else if (Desk.top == 10) { History.focus-request += 1; }
+                else { scope.focus(); }
+            }
             accept
         }
         SideList { width: 100%; height: 100%; small: !root.named; }
@@ -2314,10 +2523,19 @@ export component DeskWindow inherits Window {
         focus-on-click: false;
         key-pressed(e) => {
             if (e.text == Key.Escape && Desk.back()) { return accept; }
-            if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { Desk.undo(); return accept; }
+            if (root.undo-keys && e.modifiers.control && (e.text == "z" || e.text == "Z")) { Desk.undo(); return accept; }
             if (Desk.panel == "setup") { return reject; }
-            if (Desk.mouse-test && e.text == Key.Escape) { Desk.mouse-test-run(false); return accept; }
-            if (Desk.quick || Desk.panel-only) { return reject; }
+            if (root.lights-keys && Desk.mouse-test && e.text == Key.Escape) { Desk.mouse-test-run(false); return accept; }
+            if (Desk.quick || Desk.panel-only) {
+                // Children get first refusal. In particular the list of chats,
+                // a slider, or text being edited keeps its own arrow keys.
+                if (!e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta && !e.modifiers.shift
+                    && (e.text == Key.UpArrow || e.text == Key.DownArrow)) {
+                    if (!Desk.panel-more) { Desk.panel-step(e.text == Key.UpArrow); }
+                    return accept;
+                }
+                return reject;
+            }
             if (Desk.top == 1 && !Desk.panel-only) {
                 if (e.modifiers.control && (e.text == "f" || e.text == "F")) { Pc.page-picked("apps"); Look.asked += 1; return accept; }
                 if (e.text == Key.UpArrow || e.text == Key.DownArrow) {
@@ -2353,7 +2571,7 @@ export component DeskWindow inherits Window {
                 if (e.text == Key.Escape) { Theme.picking = 0; scope.focus(); return accept; }
                 return reject;
             }
-            if (e.text == Key.Escape) {
+            if (root.lights-keys && e.text == Key.Escape) {
                 if (Desk.recording) { Desk.recording = false; }
                 else if (Desk.selected != 0) { Desk.select(0); }
                 return accept;
@@ -2384,7 +2602,21 @@ export component DeskWindow inherits Window {
             }
         }
         if !Desk.panel-only && Desk.top == 1: ThisPc { width: 100%; height: 100%; focus-gear: Desk.focus-gear; setup => { if (Desk.panel == "setup") { Desk.keep-focus = Tip.clicks; } Desk.settings-from("gear"); } clear: root.clear; lift: Desk.message != "" && !Desk.beside-lights ? T.rem * 3.5 : 0px; startup => { Apps.find = ""; Desk.top-picked(3); Apps.tab-picked(3); } }
-        if !Desk.panel-only && Desk.top == 2: DiskPage { width: 100%; height: 100%; window-height: root.height; }
+        if !Desk.panel-only && Desk.top == 9 && Desk.search-ready: SearchPage { width: 100%; height: 100%; covered: Desk.panel == "setup"; }
+        if !Desk.panel-only && Desk.top == 9 && !Desk.search-ready: Rectangle {
+            x: T.rem * 2;
+            width: min(T.rem * 36, parent.width - 2 * self.x);
+            Head { x: 0; y: T.rem * 2; text: "Search is off"; }
+            enable := WideSwitch {
+                y: T.rem * 4.5;
+                text: "Search with Alt+Space";
+                tip: "If Alt+Space is busy, Rocker tries Ctrl+Alt+Space.";
+                clicked => { if (!Desk.search-ready) { Desk.flip("search"); } }
+            }
+            init => { if (Desk.panel != "setup") { enable.focus-tab(); } }
+        }
+        if !Desk.panel-only && Desk.top == 10: ClipPage { width: 100%; height: 100%; }
+        if !Desk.panel-only && Desk.top == 2: DiskPage { width: 100%; height: 100%; }
         if !Desk.panel-only && Desk.top == 3: AppsPage { width: 100%; height: 100%; windows-startup => { Desk.windows-startup(); } }
         if !Desk.panel-only && Desk.top == 4: ThemePage {
             width: 100%;
@@ -2435,7 +2667,7 @@ export component DeskWindow inherits Window {
         }
     }
     if Desk.panel-only && Desk.message != "" && !Desk.beside-lights: Note {
-        x: T.rem; y: parent.height - self.height - T.rem * 3.5 - Desk.taskbar-height;
+        x: T.rem; y: parent.height - self.height - T.rem * 133 / 14 - Desk.panel-jobs - Desk.taskbar-height;
         parent-width: parent.width - 2 * T.rem; bad: Desk.message-bad; text: Desk.message;
         acted => { Desk.message = ""; }
     }

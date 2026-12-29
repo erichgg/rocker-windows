@@ -77,8 +77,8 @@ export global Volume {
     out property <length> above: T.rem * (self.page ? 70 : 62) / 14;
     out property <length> each: T.rem * (self.page ? 60 : 52) / 14;
     out property <length> line: T.rem * 26 / 14;
-    // What every panel has under it: a gap, four tools with a little room round them, and the bar along the bottom.
-    property <length> below: self.page ? 0px : T.rem * (9 + 4 * 34 + 2 * 6 + 46) / 14;
+    // What every panel has round it: its name on top, a gap, Search and Clipboard history, and the Rocker app's part.
+    property <length> below: self.page ? 0px : T.rem * (44 + 9 + 2 * 34 + 2 * 6 + 50 + 2 * 34 + 8) / 14;
     property <length> say: self.wrong == "" ? 0px : self.line;
     // Five at a time at most, so the quiet ones never push the rest of the panel away.
     out property <bool> pages: self.apps.length > 5 || self.above + self.apps.length * self.each + self.say > self.room - self.below;
@@ -280,7 +280,7 @@ export component VolumeSection inherits Rectangle {
         width: root.width - root.words - root.edge;
         height: T.rem * 2.15;
         spacing: T.rem * 0.3;
-        Soft { text: (Volume.from + 1) + " to " + min(root.all, Volume.from + root.fit) + " of " + root.all; horizontal-stretch: 1; }
+        Soft { text: T.span(Volume.from, root.fit, root.all); horizontal-stretch: 1; }
         Btn { icon: I.before; label: "Back"; enabled: Volume.from > 0; clicked => { Volume.from = max(0, Volume.from - root.fit); } }
         Btn { icon: I.after; label: "Next"; enabled: Volume.from + root.fit < root.all; clicked => { Volume.from = min(root.all - root.fit, Volume.from + root.fit); } }
     }

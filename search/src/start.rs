@@ -108,10 +108,20 @@ impl Pins {
     }
 
     pub fn flip(&mut self, folder: &Path, apps: &[Found], key: &str) -> Result<(), String> {
-        if self.unreadable {
+        // The shortcut picker and the main page can both have a selection.
+        // Keep the requested state and merge it with the other view's changes.
+        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let current = Self::read(folder);
+        if self.unreadable || current.unreadable {
             return Err("Couldn’t read Start’s saved pins.".into());
         }
-        let mut pins = self.keys(apps);
+        let had = self.keys(apps).iter().any(|k| k == key);
+        let mut pins = current.keys(apps);
+        if pins.iter().any(|k| k == key) != had {
+            *self = current;
+            return Ok(());
+        }
         if let Some(i) = pins.iter().position(|pin| pin == key) {
             pins.remove(i);
         } else if pins.len() == MAX_PINS {

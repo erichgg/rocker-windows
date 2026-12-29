@@ -74,8 +74,8 @@ pub fn status(mic: Mic) -> Status {
 /// `count` apps. The first is our own File Explorer and is pinned with the next three, the third and fourth are
 /// closed, and the first is in front: the mockup's own row, with other names.
 pub fn view(count: usize, icons: &mut Icons, look: Look, scale: f32, text: TextSize) -> View {
-    let px = (40.0 * scale).round() as u32;
-    let small = (22.0 * scale).round() as u32;
+    let px = (crate::scene::ICON * scale).round() as u32;
+    let small = (17.0 * scale).round() as u32;
     let apps = (0..count)
         .map(|n| App {
             key: format!("made.{n}"),
@@ -88,7 +88,7 @@ pub fn view(count: usize, icons: &mut Icons, look: Look, scale: f32, text: TextS
         })
         .collect();
     let listener = face(12, icons, small);
-    View { apps, status: status(Mic::Listening { app: "Chatter".into(), face: listener, more: 0 }), look, scale, text, pointer: None, pressed: None, start_open: false }
+    View { apps, status: status(Mic::Listening { app: "Chatter".into(), face: listener, more: 0 }), look, scale, text, pointer: None, pressed: None, start_open: false, rocker_open: false, rocker_front: false, solid: false }
 }
 
 /// A plain picture in one colour, for tests that need an icon without asking Windows for one.

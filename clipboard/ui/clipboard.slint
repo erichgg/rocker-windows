@@ -1,11 +1,11 @@
 // What he's copied: tools.html, the clipboard. The frame, the box, the list, and the buttons are the search window's own.
 
 import { T, I, Txt, Soft, Bold, Icon, Shapes, Field, Go, Slot, KeyBtn, Buttons, Box, Rounded, Trouble } from "../../search/ui/frame.slint";
-import { Btn, Seg } from "../../app/ui/parts.slint";
+import { Blank, Btn, Seg } from "../../app/ui/parts.slint";
 
 export { T }
 
-export struct Row {
+export struct ClipRow {
     // The first line of it, or what it is.
     name: string,
     // The app it came from, for a screen reader.
@@ -15,6 +15,8 @@ export struct Row {
     kind: string,
     colour: color,
     pinned: bool,
+    // The copy it's about, whatever its words say.
+    id: int,
 }
 
 // Lucide icons (ISC licence), the ones in the mockup.
@@ -29,9 +31,12 @@ global Marks {
 }
 
 component Line inherits Slot {
-    in property <Row> item;
+    in property <ClipRow> item;
+    in property <bool> copy-only;
+    in property <bool> copied;
     callback run();
     label: root.item.name + (root.item.from != "" ? ", from " + root.item.from : "") + ", " + root.item.when + (root.item.pinned ? ", pinned" : "");
+    row-id: root.item.id;
     opened => { root.run(); }
     if root.item.kind != "colour": Icon {
         x: T.rem * 0.6;
@@ -75,7 +80,9 @@ component Line inherits Slot {
         go := Go {
             x: 0;
             visible: root.on;
-            text: "Paste";
+            text: root.copy-only ? "Copy" : "Paste";
+            row-id: root.item.id;
+            feedback: root.on && root.copied ? "Copied" : "";
             clicked => { root.run(); }
         }
     }
@@ -219,16 +226,12 @@ component Settings inherits Rectangle {
     }
 }
 
-export component ClipWindow inherits Window {
-    title: "Rocker clipboard";
-    no-frame: true;
-    always-on-top: true;
+export component ClipBody inherits Rectangle {
     background: T.panel;
-    default-font-family: "Barlow";
-    default-font-size: T.rem;
-
+    in property <bool> copy-only;
+    in property <bool> copied;
     in-out property <string> typed <=> field.text;
-    in property <[Row]> rows;
+    in property <[ClipRow]> rows;
     // Which row of the whole list is at the top, which is chosen, and how many there are.
     in property <int> from;
     in property <int> chosen;
@@ -256,6 +259,9 @@ export component ClipWindow inherits Window {
 
     in-out property <bool> settings;
     in property <int> keep: 7;
+    // Zero is the empty page frame, before the first reply or after disconnect.
+    property <bool> known: root.keep > 0;
+    changed known => { if (!root.known && root.settings) { root.hide-settings(); } }
     in property <int> all;
     in property <int> loose;
 
@@ -294,10 +300,10 @@ export component ClipWindow inherits Window {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape && root.settings) { root.hide-settings(); return accept; }
             if (root.settings) { return reject; }
-            if (e.text == Key.Return && e.modifiers.shift && !e.modifiers.control) { root.do("plain"); return accept; }
-            if (e.modifiers.control && e.text == "p") { root.do("pin"); return accept; }
-            if (e.text == Key.Delete && (root.typed == "" || e.modifiers.shift)) { root.do("forget"); return accept; }
-            if (e.text == Key.Tab) {
+            if (e.text == Key.Return && e.modifiers.shift && !e.modifiers.control) { root.do(root.copy-only ? "enter-plain" : "plain"); return accept; }
+            if (e.modifiers.control && e.text == "p") { root.do(root.copy-only ? "key-pin" : "pin"); return accept; }
+            if (e.text == Key.Delete && (root.typed == "" || e.modifiers.shift)) { root.do(root.copy-only ? "key-forget" : "forget"); return accept; }
+            if (e.text == Key.Tab && root.known) {
                 if (extra.visible && !extra.has-focus && (root.offer || change.has-focus)) { extra.focus(); } else { change.focus(); }
                 return accept;
             }
@@ -325,7 +331,7 @@ export component ClipWindow inherits Window {
                 status: root.found;
                 edited => { root.settings = false; root.edited(); }
                 moved(by, page) => { root.settings = false; root.move(by, page); }
-                pressed(what) => { if (what == "run") { root.do("paste"); } }
+                pressed(what) => { if (what == "run") { root.do(root.copy-only ? "enter" : "paste"); } }
                 escaped => { root.escape(); }
             }
             Rectangle {
@@ -334,7 +340,7 @@ export component ClipWindow inherits Window {
                 width: root.list-wide;
                 height: root.body-tall;
                 clip: true;
-                TouchArea {
+                Blank {
                     scroll-event(e) => {
                         if (e.delta-y != 0) { root.move(e.delta-y > 0 ? -1 : 1, false); }
                         accept
@@ -345,11 +351,13 @@ export component ClipWindow inherits Window {
                     y: T.rem * 0.7 + i * T.rem * 2.6;
                     width: parent.width - T.rem * 1.4;
                     item: row;
+                    copy-only: root.copy-only;
+                    copied: root.copied;
                     on: root.from + i == root.chosen;
                     number: root.from + i;
                     count: root.count;
                     picked => { root.settings = false; root.pick(root.from + i); }
-                    run => { root.do("paste"); }
+                    run => { root.do(root.copy-only ? "copy" : "paste"); }
                 }
                 if root.note != "": Say {
                     x: T.rem * 1.3;
@@ -460,7 +468,7 @@ export component ClipWindow inherits Window {
             y: root.flat ? 0 : field.height;
             width: root.width - self.x;
             height: root.body-tall + (root.flat ? field.height : 0px);
-            visible: root.settings;
+            visible: root.settings && root.known;
             background: T.panel;
             flat: root.flat;
             keep: root.keep;
@@ -504,11 +512,93 @@ export component ClipWindow inherits Window {
                 clicked => { if (root.offer) { root.keep-firefox(); } else { root.show-settings(); } }
             }
             change := Link {
+                visible: root.known;
                 x: parent.width - self.width - T.rem * 1.2;
                 y: (parent.height - self.height) / 2;
                 text: root.on || root.retry-off ? "Change" : "Turn on";
                 clicked => { if (root.on || root.retry-off) { root.show-settings(); } else { root.hide-settings(); root.turn(true); } }
             }
         }
+    }
+}
+
+export component ClipWindow inherits Window {
+    title: "Rocker clipboard";
+    no-frame: true;
+    always-on-top: true;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+
+    in-out property <string> typed <=> body.typed;
+    in-out property <int> copied;
+    in property <[ClipRow]> rows;
+    in property <int> from;
+    in property <int> chosen;
+    in property <int> count;
+    in property <string> found;
+    in property <string> note;
+    in property <string> trouble;
+    in property <string> foot;
+    in property <bool> offer;
+    in property <bool> on: true;
+    in property <bool> retry-off;
+    in property <bool> manage;
+    in property <bool> any;
+    in property <string> text;
+    in property <bool> is-colour;
+    in property <color> colour;
+    in property <image> picture;
+    in property <length> picture-wide;
+    in property <string> about;
+    in property <bool> pinned;
+    in-out property <bool> settings <=> body.settings;
+    in property <int> keep: 7;
+    in property <int> all;
+    in property <int> loose;
+    out property <length> trouble-tall: body.trouble-tall;
+    callback keep-firefox();
+    callback edited();
+    callback move(int, bool);
+    callback pick(int);
+    callback do(string);
+    callback escape();
+    callback turn(bool);
+    callback keep-for(int);
+    callback clear(bool);
+    public function start() { body.start(); }
+    body := ClipBody {
+        rows: root.rows;
+        from: root.from;
+        chosen: root.chosen;
+        count: root.count;
+        found: root.found;
+        note: root.note;
+        trouble: root.trouble;
+        foot: root.foot;
+        offer: root.offer;
+        on: root.on;
+        retry-off: root.retry-off;
+        manage: root.manage;
+        any: root.any;
+        text: root.text;
+        is-colour: root.is-colour;
+        colour: root.colour;
+        picture: root.picture;
+        picture-wide: root.picture-wide;
+        about: root.about;
+        pinned: root.pinned;
+        keep: root.keep;
+        all: root.all;
+        loose: root.loose;
+        keep-firefox => { root.keep-firefox(); }
+        edited => { root.edited(); }
+        move(a, b) => { root.move(a, b); }
+        pick(a) => { root.pick(a); }
+        do(a) => { root.do(a); }
+        escape => { root.escape(); }
+        turn(a) => { root.turn(a); }
+        keep-for(a) => { root.keep-for(a); }
+        clear(a) => { root.clear(a); }
     }
 }

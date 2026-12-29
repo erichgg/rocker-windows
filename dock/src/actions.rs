@@ -10,11 +10,11 @@ pub enum Press {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Start,
-    Mic,
-    Sound,
-    Network,
+    Rocker,
+    Quick,
     Notifications,
-    RunningNow,
+    Page(usize, &'static str),
+    SystemSettings(&'static str),
     UseWindows,
     Always,
     Launch(String),
@@ -30,6 +30,9 @@ pub enum Open {
     Act(Action),
     AppMenu(String),
     DockMenu,
+    RockerMenu,
+    QuickMenu,
+    ClockMenu,
     TrayMenu,
     Windows(String),
     Overflow,
@@ -50,12 +53,14 @@ pub fn pressed(cell: CellId, press: Press, apps: &[App]) -> Option<Open> {
             }
         }
         (CellId::Start, Press::Right) => Some(Open::DockMenu),
+        (CellId::Rocker, Press::Right) => Some(Open::RockerMenu),
+        (CellId::Quick, Press::Right) => Some(Open::QuickMenu),
+        (CellId::Clock, Press::Right) => Some(Open::ClockMenu),
         (CellId::Start, Press::Left) => act(Start),
+        (CellId::Rocker, Press::Left) => act(Rocker),
         (CellId::More, Press::Left) => Some(Open::Overflow),
         (CellId::Arrow, Press::Left) => Some(Open::TrayMenu),
-        (CellId::Mic, Press::Left) => act(Mic),
-        (CellId::Network, Press::Left) => act(Network),
-        (CellId::Sound, Press::Left) => act(Sound),
+        (CellId::Quick, Press::Left) => act(Quick),
         (CellId::Bell | CellId::Clock, Press::Left) => act(Notifications),
         _ => None,
     }

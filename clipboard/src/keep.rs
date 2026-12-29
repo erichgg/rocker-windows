@@ -210,6 +210,7 @@ impl Keeper {
             if skipped > 0 {
                 let today = win::today((self.clock)());
                 self.change(|s| s.skipped = (today, if s.skipped.0 == today { s.skipped.1 } else { 0 } + skipped));
+                self.host.rows_changed();
             }
             self.catch_up();
             for tell in done {
@@ -266,7 +267,11 @@ impl Keeper {
 
     pub(crate) fn offer(&self, stamp: Stamp, number: u32) {
         let mut p = lock(&self.policy);
-        if p.settings.on && p.session == stamp.session && p.removed.len() == stamp.removed { p.firefox = number; }
+        let new = p.settings.on && p.session == stamp.session && p.removed.len() == stamp.removed && p.firefox != number;
+        if new { p.firefox = number; }
+        drop(p);
+        // A page that's open shows "Keep it", or takes it away.
+        if new { self.host.rows_changed(); }
     }
 
     pub(crate) fn firefox(&self) -> u32 { lock(&self.policy).firefox }
@@ -325,17 +330,23 @@ impl Keeper {
             let policy = lock(&self.policy);
             if policy.allows(c.stamp, &c.apps) {
                 s.add(head, side, c.copy.when)?;
+                return Ok(true);
             }
-            Ok(())
-        })
+            Ok(false)
+        }).map(|saved| { if saved { self.host.rows_changed(); } })
     }
 
     /// Save what was waiting for room, forget what's due, and set the alarm for the next one.
     fn catch_up(&self) {
         let now = (self.clock)();
         let keep = lock(&self.policy).settings.keep as u64 * DAY;
-        if let Err(e) = self.with(|s| s.expire(now, keep)) {
-            self.host.log(&format!("clipboard: FAILED to forget what's due: {e}"));
+        match self.with(|s| s.expire(now, keep)) {
+            Ok(0) => {}
+            Ok(_) => {
+                crate::window::erased();
+                self.host.rows_changed();
+            }
+            Err(e) => self.host.log(&format!("clipboard: FAILED to forget what's due: {e}")),
         }
         let mut waiting = lock(&self.waiting);
         // A full disk can stall the first copy indefinitely. Revoke later copies too.
@@ -394,25 +405,46 @@ impl Keeper {
 
     // Invalidate reads and queued messages as well as disk retries. Take the
     // locks in the same order as keep(), and don't block settings during I/O.
-    fn clear(&self, erase: impl FnOnce(&mut Store) -> io::Result<()>) -> io::Result<()> {
+    fn clear(&self, shown: Option<&[(u64, bool)]>, erase: impl FnOnce(&mut Store) -> io::Result<()>) -> io::Result<()> {
         let mut waiting = lock(&self.waiting);
-        {
+        let mut cancel = || {
             let mut policy = lock(&self.policy);
             policy.firefox = 0;
             policy.session += 1;
             policy.cleared_at = Some(win::uptime());
             policy.removed.clear();
-        }
-        waiting.clear();
-        self.with(erase)
+            waiting.clear();
+        };
+        let result = if let Some(rows) = shown {
+            self.with(|s| {
+                // Check and erase under one lock. A confirmation belongs to
+                // this set of copies, not just its count.
+                if s.len() != rows.len() || !rows.iter().all(|&(id, pin)| s.state(id).is_some_and(|state| state.pinned == pin)) {
+                    return Err(io::Error::other("The list changed. Check it before clearing."));
+                }
+                cancel();
+                erase(s)
+            })
+        } else {
+            cancel(); // Even a failed store open must revoke pending copies.
+            self.with(erase)
+        };
+        drop(waiting);
+        crate::window::erased();
+        self.host.rows_changed();
+        result
     }
 
     pub fn wipe(&self) -> io::Result<()> {
-        self.clear(Store::wipe)
+        self.clear(None, Store::wipe)
     }
 
     pub fn clear_unpinned(&self) -> io::Result<()> {
-        self.clear(|s| s.clear(false))
+        self.clear(None, |s| s.clear(false))
+    }
+
+    pub(crate) fn clear_shown(&self, all: bool, shown: &[(u64, bool)]) -> io::Result<()> {
+        self.clear(Some(shown), |s| if all { s.wipe() } else { s.clear(false) })
     }
 
     fn retained(&self) -> impl Fn(&State) -> bool + use<> {
@@ -475,7 +507,18 @@ impl Keeper {
     }
 
     pub(crate) fn restore(&self, id: u64, head: &Head, plain: bool) -> Result<Back, String> {
-        let part = |p| self.with(|s| Ok(s.part(id, p))).ok().flatten();
+        // Both windows cache short text. Neither cache proves that the
+        // copy still exists or that its retention time hasn't elapsed.
+        self.with(|s| {
+            if s.one(id).as_ref() != Some(head) || !s.state(id).as_ref().is_some_and(self.retained()) {
+                return Ok(Err("That copy is gone.".into()));
+            }
+            Ok(Self::read_back(s, id, head, plain))
+        }).map_err(|e| e.to_string())?
+    }
+
+    fn read_back(store: &Store, id: u64, head: &Head, plain: bool) -> Result<Back, String> {
+        let part = |p| store.part(id, p);
         let whole = || if head.cut { part(Part::Text).and_then(|b| String::from_utf8(b).ok()) } else { Some(head.text.clone()) };
         let gone = |what: &str| format!("The rest of this {what} was damaged on the disk, so it can't be pasted.");
         Ok(match head.kind {

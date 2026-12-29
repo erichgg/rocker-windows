@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::device::Given;
 use crate::record::Record;
@@ -68,6 +68,7 @@ pub fn run<D: Devices>(dev: D, inbox: Receiver<Msg>, log: Log, record: io::Resul
         Record::nowhere()
     });
     let mut keeper = Keeper::new(dev, log, record, mute_all);
+    let mut discord = crate::discord::Heard::default();
     let mut last = keeper.now();
     changed(last.clone());
     let mut wait = AGAIN;
@@ -77,6 +78,8 @@ pub fn run<D: Devices>(dev: D, inbox: Receiver<Msg>, log: Log, record: io::Resul
             inbox.recv_timeout(wait)
         } else if last.mute_all || (!last.mics.is_empty() && last.all_muted()) {
             inbox.recv_timeout(VERIFY_MUTED)
+        } else if last.discord.is_some() {
+            inbox.recv_timeout(crate::discord::STALE)
         } else {
             inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
@@ -98,17 +101,27 @@ pub fn run<D: Devices>(dev: D, inbox: Receiver<Msg>, log: Log, record: io::Resul
         };
         // Everything that's waiting is answered at once. Plugging one thing in sends a handful.
         let mut look = false;
+        let mut news = false;
         for msg in std::iter::once(first).chain(inbox.try_iter()) {
             match msg {
                 Msg::Stop => return,
-                Msg::Look => look = true,
-                msg => keeper.hear(msg),
+                Msg::Look => (look, news) = (true, true),
+                Msg::Discord(muted) => discord.hear(muted, Instant::now()),
+                msg => {
+                    news = true;
+                    keeper.hear(msg);
+                }
             }
         }
         if look {
             keeper.look();
         }
-        let now = keeper.now();
+        // It says the same every few seconds, and that's nothing new.
+        if !news && discord.says(Instant::now()) == last.discord {
+            continue;
+        }
+        let mut now = keeper.now();
+        discord.put(&mut now, Instant::now());
         if now != last {
             last = now.clone();
             changed(now);
@@ -140,7 +153,7 @@ impl<D: Devices> Keeper<D> {
                 }
             }
             Msg::Look => self.look(),
-            Msg::Mute { .. } | Msg::State | Msg::Stop => {}
+            Msg::Mute { .. } | Msg::State | Msg::Discord(_) | Msg::Stop => {}
         }
     }
 
@@ -261,7 +274,7 @@ impl<D: Devices> Keeper<D> {
         }
         apps.sort_by_key(|a| (a.state, a.name.to_lowercase(), a.key.clone()));
         let wrong = self.wrong.clone().or_else(|| (!self.refused.is_empty()).then(|| if self.mute_all { "A microphone didn't mute.".into() } else { "A microphone didn't unmute.".into() }));
-        Now { mics, apps, mute_all: self.mute_all, unread: self.unread + blind, wrong }
+        Now { mics, apps, mute_all: self.mute_all, unread: self.unread + blind, wrong, discord: None, discord_was: None }
     }
 }
 

@@ -9,10 +9,11 @@ use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, PlatformError, SharedPixelBuffer};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::tools::steady;
 use crate::{Desk, DeskWindow, Volume};
 use desk_mic::screens::Handle as PanelAnchor;
 
@@ -137,8 +138,8 @@ fn screen((x, y): (i32, i32)) -> ([i32; 4], f32) {
 /// Make this window the panel, and say how tall it may get: what the icon's screen has.
 pub fn room(ui: &DeskWindow, icon: (i32, i32)) -> f32 {
     ui.global::<Desk>().set_panel_only(true);
-    let ([_, top, _, bottom], scale) = screen(icon);
-    (bottom - top) as f32 / scale - if icon == PanelAnchor::DOCK { 90.0 + GAP } else { 2.0 * GAP }
+    let (work @ [_, top, _, bottom], scale) = screen(icon);
+    if icon == PanelAnchor::DOCK { (PanelAnchor::dock_top(work, scale) - top) as f32 / scale - 8.0 - GAP } else { (bottom - top) as f32 / scale - 2.0 * GAP }
 }
 
 /// Make what's in it fit a panel at most this tall, and give the volume what the rest leaves. It counts what's really there,
@@ -169,10 +170,13 @@ fn fit(all: f32, least: f32, looks: f32) -> (f32, bool) {
 /// The smallest the main window may be, as window.slint has it.
 pub const LEAST: (f32, f32) = (1240.0, 591.0);
 
+/// winit counts Windows' own title bar in the least height, but ours is inside the picture.
+const TITLE: f32 = 32.0;
+
 /// Let the window be smaller than its least, for a screen with less room than that, so all of it can be reached.
 pub fn allow(ui: &DeskWindow, wide: f32, tall: f32) {
     ui.set_least_wide(LEAST.0.min(wide));
-    ui.set_least_tall(LEAST.1.min(tall));
+    ui.set_least_tall(LEAST.1.min(tall - TITLE));
 }
 
 /// Windows draws nothing in the edge it keeps for resizing, at the sides and below.
@@ -195,20 +199,50 @@ pub fn keep_to_screen(ui: &DeskWindow) {
     allow(ui, wide, tall);
 }
 
-/// The window opens at the size it likes best, unless the screen is too narrow for that. Then it opens as wide as the screen,
-/// and the list down the side shows icons if it has to.
+/// How far the edge he can see goes past the picture. It's one pixel, or two when Windows is scaled up.
+fn line(scale: f32) -> i32 {
+    scale.ceil() as i32
+}
+
+/// Where a window goes that's this big and wants to be here: all of it on the screen, and no bigger than there's room for.
+/// All of it is what he can see, without the edge Windows keeps for resizing.
+fn whole(at: (i32, i32), [w, h]: [i32; 2], work @ [left, top, right, bottom]: [i32; 4]) -> [i32; 4] {
+    let size = [w.min(right - left), h.min(bottom - top)];
+    let (x, y) = within(at, size, work);
+    [x, y, x + size[0], y + size[1]]
+}
+
+/// The edge Windows keeps for resizing, with the line he can see in it.
+fn resize_edge(scale: f32) -> i32 {
+    let dpi = (scale * 96.0).round() as u32;
+    // SAFETY: plain numbers.
+    unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) }
+}
+
+/// The window opens at the size it likes best, in the middle of the main screen, unless there isn't room for that. Then it
+/// opens as big as the screen, and the list down the side shows icons if it has to.
+///
+/// Windows' own place for a new window is a step down and right of the last one, and at 125% on a laptop that put the close
+/// button off the screen in about half of the openings. It's said here because after this the window shows before anything of
+/// ours runs again.
 pub fn first_size(ui: &DeskWindow) {
-    let (work @ [left, top, ..], scale) = screen((0, 0));
-    let text = ui.global::<crate::T>().get_text();
-    let (wide, tall) = ((1416.0 * text * scale) as i32, (640.0 * text * scale) as i32);
-    let edge = (EDGE * scale) as i32;
+    let (work, scale) = screen((0, 0));
+    let k = ui.global::<crate::T>().get_text() * scale;
     let room = room_on(work, scale);
     allow(ui, room.0, room.1);
-    let (room_wide, room_tall) = ((room.0 * scale) as i32, (room.1 * scale) as i32);
-    if wide + 2 * edge > room_wide || tall > room_tall {
-        ui.window().set_size(PhysicalSize::new(wide.min(room_wide) as u32, tall.min(room_tall) as u32));
-        ui.window().set_position(PhysicalPosition::new(left - edge, top));
+    let (size, at) = opening([(1416.0 * k) as i32, (640.0 * k) as i32], work, line(scale), resize_edge(scale));
+    if let Some([w, h]) = size {
+        ui.window().set_size(PhysicalSize::new(w as u32, h as u32));
     }
+    ui.window().set_position(PhysicalPosition::new(at.0, at.1));
+}
+
+/// The picture's size if it can't have the one it likes, and where the window goes, counted from its invisible edge.
+fn opening([w, h]: [i32; 2], work @ [left, top, right, bottom]: [i32; 4], line: i32, edge: i32) -> (Option<[i32; 2]>, (i32, i32)) {
+    let all = [w + 2 * line, h + line];
+    let [x, y, x2, y2] = whole(((left + right - all[0]) / 2, (top + bottom - all[1]) / 2), all, work);
+    let size = [x2 - x - 2 * line, y2 - y - line];
+    ((size != [w, h]).then_some(size), (x + line - edge, y))
 }
 
 /// Put the panel by the icon, on the icon's own screen and clear of the taskbar, wherever that is. Once he's dragged it away, it
@@ -222,7 +256,7 @@ pub fn place(ui: &DeskWindow, icon: (i32, i32)) {
     let (x, y) = if moved {
         within((at.x, at.y), size, work)
     } else if icon == PanelAnchor::DOCK {
-        PanelAnchor::above_dock(work, scale, size)
+        PanelAnchor::above_dock(work, scale, size, PanelAnchor::dock_top(work, scale))
     } else {
         beside(icon, size, work, (GAP * scale) as i32)
     };
@@ -242,6 +276,11 @@ fn within((x, y): (i32, i32), [w, h]: [i32; 2], [left, top, right, bottom]: [i32
 // Winit reports both clicks separately. After opening a list, the second press
 // can land on the list itself, so catch that pair before Slint dispatches it.
 // Keep ordinary repeated presses (including sliders) and keyboard input intact.
+//
+// Decision (28 December 2026): only a real double-click is one. It went by Windows' own limit, half a second, so Settings
+// opened and then pressed again to shut it did nothing.
+const PAIR: std::time::Duration = std::time::Duration::from_millis(200);
+
 #[derive(Default)]
 pub(crate) struct Clicks {
     pointer: Option<(i32, i32)>,
@@ -252,7 +291,7 @@ pub(crate) struct Clicks {
 impl Clicks {
     fn down(&mut self, at: (i32, i32), layers: [bool; 4], now: std::time::Instant) -> bool {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-        let limit = std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+        let limit = PAIR.min(std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64));
         let repeat = self.last.take().is_some_and(|(when, (x, y), was)| {
             was != layers && now.duration_since(when) <= limit
                 && (at.0 - x).abs() * 2 <= unsafe { GetSystemMetrics(SM_CXDOUBLECLK) }
@@ -279,7 +318,7 @@ impl Clicks {
                 if let Some((x, y)) = self.pointer {
                     let origin = ui.window().position();
                     let d = ui.global::<Desk>();
-                    let layers = [d.get_panel() == "setup", d.get_panel_only() && ui.global::<crate::Mic>().get_expanded(),
+                    let layers = [d.get_panel() == "setup", d.get_panel_only() && (d.get_panel_more() || ui.global::<crate::Mic>().get_expanded()),
                                   ui.global::<Volume>().get_choosing(), ui.global::<crate::Waiting>().get_choosing()];
                     return self.down((origin.x + x, origin.y + y), layers, std::time::Instant::now());
                 }
@@ -288,6 +327,18 @@ impl Clicks {
             _ => {}
         }
         false
+    }
+}
+
+/// Nothing on the screen changes between the button going down and coming up again (tools/join/steady.rs).
+pub(crate) fn note_press(event: &WindowEvent) {
+    use slint::winit_030::winit::event::{ElementState, MouseButton, TouchPhase};
+    match event {
+        WindowEvent::MouseInput { button: MouseButton::Left, state, .. } => steady::pressed(*state == ElementState::Pressed),
+        WindowEvent::Touch(touch) if touch.phase == TouchPhase::Started => steady::pressed(true),
+        WindowEvent::Touch(touch) if touch.phase != TouchPhase::Moved => steady::pressed(false),
+        WindowEvent::Focused(false) => steady::pressed(false),
+        _ => {}
     }
 }
 
@@ -317,7 +368,29 @@ fn double_click_only_counts_once_when_a_layer_changes() {
         assert!(!clicks.down((24, 25), opened, now));
         assert!(!clicks.down((240, 25), [false; 4], now));
         assert!(!clicks.down((240, 25), opened, now + Duration::from_secs(6)));
+        // Two presses he meant, one to open it and one to shut it.
+        let mut clicks = Clicks::default();
+        assert!(!clicks.down((24, 25), [false; 4], now));
+        assert!(!clicks.down((24, 25), opened, now + Duration::from_millis(250)));
+        assert!(!clicks.skip_up);
     }
+}
+
+/// Close the small panel. First it says that it has been up, so the tray never takes it for one that's still opening once it
+/// has gone. It's looked at every quarter of a second to say that, so one he closed sooner never said it, and the tray dropped
+/// every press until this program had ended.
+pub fn put_away(ui: &DeskWindow) {
+    crate::tray::panel_shown();
+    let _ = ui.hide();
+}
+
+/// When he pressed Esc, if that's still waiting for the panel. Windows hands a program what another one sends it before the keys
+/// he pressed. So when the taskbar's own button closes a busy panel, that comes first, also when he pressed Esc before it.
+fn esc_waiting() -> Option<i32> {
+    let mut next = MSG::default();
+    // SAFETY: Windows writes one MSG, and leaves the message where it is. Only keys are looked for, and nothing is run meanwhile.
+    let found = unsafe { PeekMessageW(&mut next, std::ptr::null_mut(), WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE | PM_QS_INPUT | PM_QS_POSTMESSAGE) } != 0;
+    (found && next.wParam == VK_ESCAPE as usize).then_some(next.time as i32)
 }
 
 /// It closes as soon as something else is clicked. The tray hears that it was that, and not Esc, because the click may have
@@ -328,6 +401,7 @@ pub fn close_when_left(ui: &DeskWindow) {
     let mut clicks = Clicks::default();
     ui.window().on_winit_window_event(move |_, event| {
         if let Some(p) = panel.upgrade() && clicks.repeat(&p, event) { return EventResult::PreventDefault; }
+        note_press(event);
         if let WindowEvent::Focused(now) = event {
             if had_it && !now && let Some(p) = panel.upgrade() {
                 // Explorer can take focus while switching bars. That isn’t a click away.
@@ -336,9 +410,15 @@ pub fn close_when_left(ui: &DeskWindow) {
                 if p.window().is_visible() {
                     crate::tray::ask("left");
                 }
-                let _ = p.hide();
+                put_away(&p);
             }
             had_it |= now;
+        }
+        if matches!(event, WindowEvent::CloseRequested) {
+            if let Some(at) = esc_waiting().filter(|_| panel.upgrade().is_some_and(|p| super::esc_closes(&p))) {
+                crate::tray::panel_put_away(at);
+            }
+            crate::tray::panel_shown();
         }
         EventResult::Propagate
     });
@@ -394,6 +474,61 @@ mod tests {
         assert!(wide < LEAST.0 && tall < LEAST.1);
         // One to the left of the first screen has the same room as anywhere else.
         assert_eq!(room_on([-1920, 0, 0, 1032], 1.0), (1920.0, 1024.0));
+    }
+
+    /// A 1920 by 1200 screen with the taskbar on each edge, at each scaling, and screens to the left of and above the first.
+    fn works() -> Vec<([i32; 4], f32)> {
+        let mut all = vec![];
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let bar = (48.0 * scale) as i32;
+            for (x, y) in [(0, 0), (-1920, 0), (0, -1200), (1920, 300)] {
+                for [l, t, r, b] in [[0, 0, 0, bar], [0, bar, 0, 0], [bar, 0, 0, 0], [0, 0, bar, 0]] {
+                    all.push(([x + l, y + t, x + 1920 - r, y + 1200 - b], scale));
+                }
+            }
+        }
+        all
+    }
+
+    fn inside([x, y, x2, y2]: [i32; 4], [left, top, right, bottom]: [i32; 4]) -> bool {
+        x >= left && y >= top && x2 <= right && y2 <= bottom && x2 > x && y2 > y
+    }
+
+    #[test]
+    fn it_opens_whole_with_the_taskbar_on_any_edge() {
+        for (work, scale) in works() {
+            for text in [1.0, 1.15, 1.3] {
+                let (line, edge) = (line(scale), resize_edge(scale));
+                let likes = [(1416.0 * text * scale) as i32, (640.0 * text * scale) as i32];
+                let (size, (x, y)) = opening(likes, work, line, edge);
+                let [w, h] = size.unwrap_or(likes);
+                // What he can see of it, from where the window goes and how big its picture is.
+                let seen = [x + edge - line, y, x + edge + w + line, y + h + line];
+                assert!(inside(seen, work), "{scale} {text} {work:?}: {seen:?}");
+                assert_eq!(size.is_none(), likes[0] + 2 * line <= work[2] - work[0] && likes[1] + line <= work[3] - work[1], "only smaller when it has to be");
+            }
+        }
+    }
+
+    #[test]
+    fn all_of_it_goes_back_on_its_screen_and_a_good_place_is_kept() {
+        for (work @ [left, top, right, bottom], _) in works() {
+            for at in [(left - 900, top - 50), (right - 100, bottom - 100), (-32000, -32000), (right + 5000, 0)] {
+                for size in [[1774, 802], [2124, 960], [4000, 4000]] {
+                    assert!(inside(whole(at, size, work), work), "{at:?} {size:?} {work:?}");
+                }
+            }
+            assert_eq!(whole((left + 7, top + 9), [900, 700], work), [left + 7, top + 9, left + 907, top + 709]);
+        }
+    }
+
+    #[test]
+    fn the_least_height_leaves_room_for_the_title_bar_winit_counts() {
+        // 1366 by 768 at 125%, and 1920 by 1200 at 200%, each with its taskbar. The bar is 31 high, and the edge below it 8.
+        for (work, scale) in [([0, 0, 1366, 708], 1.25), ([0, 0, 1920, 1104], 2.0)] {
+            let least = LEAST.1.min(room_on(work, scale).1 - TITLE);
+            assert!((least + 31.0 + EDGE) * scale <= (work[3] - work[1]) as f32, "{least}");
+        }
     }
 
     #[test]

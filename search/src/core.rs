@@ -29,6 +29,7 @@ pub struct Core {
     items: RwLock<Items>,
     used: Mutex<Used>,
     icons: Mutex<HashMap<(String, u32), Arc<Picture>>>,
+    pages: std::sync::atomic::AtomicUsize,
     /// T3's list couldn't be read, which is only worth saying once.
     t3_told: AtomicBool,
 }
@@ -49,6 +50,7 @@ impl Core {
             used: Mutex::new(Used::load(config.folder.join(crate::used::FILE))),
             items: RwLock::new(items),
             icons: Mutex::default(),
+            pages: Default::default(),
             t3_told: AtomicBool::new(false),
             config,
             host,
@@ -58,7 +60,7 @@ impl Core {
         core
     }
 
-    fn items(&self) -> RwLockReadGuard<'_, Items> {
+    pub(crate) fn items(&self) -> RwLockReadGuard<'_, Items> {
         self.items.read().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -303,11 +305,32 @@ impl Core {
         self.used().clear()
     }
 
-    /// Pictures of apps are only kept while the window's open.
+    pub(crate) fn page_images(self: &Arc<Self>) -> PageImages {
+        self.pages.fetch_add(1, Relaxed);
+        PageImages(self.clone())
+    }
+
+    fn release_images(&self) {
+        let mut icons = self.icons.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pages.load(Relaxed) == 0 && !self.watch.shared.busy.load(Relaxed) {
+            *icons = HashMap::new();
+        }
+    }
+
+    /// The main page and a shortcut can be open at the same time. Only the
+    /// popup holds up index maintenance. Either may still need the icons.
     pub fn closed(&self) {
-        *self.icons.lock().unwrap_or_else(|e| e.into_inner()) = HashMap::new();
         self.watch.shared.busy.store(false, Relaxed);
+        self.release_images();
         self.watch.closed();
+    }
+}
+
+pub(crate) struct PageImages(Arc<Core>);
+
+impl Drop for PageImages {
+    fn drop(&mut self) {
+        if self.0.pages.fetch_sub(1, Relaxed) == 1 { self.0.release_images(); }
     }
 }
 

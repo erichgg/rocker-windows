@@ -8,6 +8,20 @@ struct Catalogue { root: PathBuf, dock: bool }
 
 const DESKTOP_FILES: [&str; 3] = ["Shelf notes.txt", "Cut list.txt", "Paint colors.txt"];
 
+fn record_action(home: &std::path::Path, action: &str) {
+    use std::io::Write;
+    if std::env::var_os("DESK_TEST_PICKER_ACTIONS").is_some()
+        && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(home.join("test-actions.txt"))
+    {
+        let _ = writeln!(f, "{action}");
+    }
+}
+
+impl Catalogue {
+    /// A test can open and close Notebook with this file.
+    fn notebook_open(&self) -> bool { self.dock || self.root.parent().is_some_and(|p| p.join("notebook-open").exists()) }
+}
+
 impl Doer for Catalogue {
     fn apps(&self) -> Result<Vec<App>, String> {
         let mut names = vec!["Notebook", "Sketchbook", "Recorder"];
@@ -17,9 +31,9 @@ impl Doer for Catalogue {
         }).collect())
     }
 
-    fn still_open(&self, hwnd: isize) -> bool { self.dock && hwnd == 7 }
+    fn still_open(&self, hwnd: isize) -> bool { self.notebook_open() && hwnd == 7 }
     fn open_now(&self, _: &[App]) -> HashMap<String, isize> {
-        if self.dock { HashMap::from([("fixture.Notebook".into(), 7)]) } else { HashMap::new() }
+        if self.notebook_open() { HashMap::from([("fixture.Notebook".into(), 7)]) } else { HashMap::new() }
     }
     fn icon(&self, id: &str, px: u32) -> Option<Picture> {
         if !self.dock { return None; }
@@ -37,10 +51,35 @@ impl Doer for Catalogue {
         Some(Picture { wide: px, tall: px, pixels })
     }
     fn recent_files(&self, app: &str) -> Vec<PathBuf> {
+        if let Some(home) = self.root.parent().filter(|p| p.join("delay-recent").exists()) {
+            use std::io::Write;
+            if let Ok(mut calls) = fs::OpenOptions::new().create(true).append(true).open(home.join("recent-calls")) {
+                let _ = writeln!(calls, "{app}");
+            }
+            if app == "fixture.Notebook" {
+                std::thread::sleep(std::time::Duration::from_millis(6500));
+            }
+        }
         if self.dock && app == "fixture.Notebook" { DESKTOP_FILES.map(|file| self.root.join(file)).into() }
         else { Vec::new() }
     }
-    fn run(&self, _: &Deed) -> Result<(), String> { Err("External actions are off in this test".into()) }
+    fn run(&self, deed: &Deed) -> Result<(), String> {
+        record_action(self.root.parent().unwrap(), match deed {
+            Deed::App(id) if id == "fixture.Sketchbook" => "sketchbook",
+            Deed::SwitchTo(7) => "notebook",
+            _ => "other",
+        });
+        if matches!(deed, Deed::App(id) if id == "fixture.Sketchbook") {
+            let _ = fs::write(self.root.parent().unwrap().join("opened-sketchbook"), "yes");
+        }
+        let notebook = match deed {
+            Deed::SwitchTo(7) => Some("switched"),
+            Deed::App(id) if id == "fixture.Notebook" => Some("started"),
+            _ => None,
+        };
+        if let Some(how) = notebook { let _ = fs::write(self.root.parent().unwrap().join("ran-notebook"), how); }
+        Err("External actions are off in this test".into())
+    }
 }
 
 fn config(folder: PathBuf) -> Config {
@@ -55,7 +94,7 @@ fn config(folder: PathBuf) -> Config {
     Config { home: folder.clone(), folder, roots, t3: None }
 }
 
-pub(super) fn start(folder: PathBuf, host: Arc<dyn Host>) -> Search {
+pub(crate) fn start(folder: PathBuf, host: Arc<dyn Host>) -> Search {
     let fixture = config(folder);
     let dock = fixture.folder.join("dock-fixture.txt").is_file();
     let root = fixture.folder.join("search-fixtures");
@@ -72,6 +111,58 @@ pub(super) fn start(folder: PathBuf, host: Arc<dyn Host>) -> Search {
     let search = Search::start_with(fixture, host, Arc::new(Catalogue { root, dock }));
     Search::warm_up();
     search
+}
+
+/// Only for the hidden two-process walkthrough. Record a match against a
+/// known sample, never the text or image. Neither method uses Windows input.
+pub(crate) fn history(folder: &std::path::Path, log: Arc<dyn desk_clipboard::Host>) -> desk_clipboard::Clipboard {
+    use desk_clipboard::{Clipboard, board::{Copied, Raw, What}, picture::{Picture, to_png}, win::{Back, now}};
+    // The second picture's red, which Windows' own kind keeps in the last of the three places.
+    const OTHER: [u8; 4] = [201, 90, 40, 255];
+    struct Sample(PathBuf);
+    impl desk_clipboard::Doer for Sample {
+        fn put(&self, back: Back) -> Result<(), String> {
+            let result = match back.text.as_deref() {
+                Some("Shelf dimensions") if back.html.is_some() => "rich",
+                Some("Shelf dimensions") => "plain",
+                Some("Paint samples") => "paint",
+                _ if back.png.is_some() && back.dib.as_ref().is_some_and(|d| d.windows(3).any(|c| c == [OTHER[2], OTHER[1], OTHER[0]])) => "other-picture",
+                _ if back.png.is_some() && back.dib.is_some() => "picture",
+                _ => return Err("Unexpected fixture".into()),
+            };
+            record_action(self.0.parent().unwrap(), result);
+            std::fs::write(self.0.join("put.txt"), result).map_err(|e| e.to_string())
+        }
+        fn paste(&self, _: isize) -> Result<(), String> {
+            let _ = std::fs::write(self.0.join("paste.txt"), "unexpected");
+            Err("Paste disabled in this test".into())
+        }
+        fn turn(&self, _: bool) {}
+    }
+    let clips = Clipboard::with_doer(folder, log, Arc::new(Sample(folder.to_owned())));
+    clips.turn(true);
+    let keeper = &clips.core().keeper;
+    if folder.parent().is_some_and(|p| p.join("long-history").exists()) {
+        for i in (1..=50).rev() {
+            let what = What::Text { text: format!("Workshop sample {i:02}"), rich: [None, None] };
+            keeper.copied(Copied { what, from: None, when: now() - 120 - i * 60 });
+        }
+    }
+    // The same words and age as the picture below, and another picture.
+    if folder.parent().is_some_and(|p| p.join("two-pictures").exists()) {
+        let other = Picture { wide: 160, tall: 90, dots: OTHER.repeat(160 * 90) };
+        keeper.copied(Copied { what: What::Picture(Raw::Png(to_png(&other).unwrap())), from: None, when: now() - 120 });
+    }
+    let image = Picture { wide: 160, tall: 90, dots: [61, 182, 160, 255].repeat(160 * 90) };
+    for (age, what) in [
+        (120, What::Picture(Raw::Png(to_png(&image).unwrap()))),
+        (60, What::Text { text: "Paint samples".into(), rich: [None, None] }),
+        (0, What::Text { text: "Shelf dimensions".into(), rich: [Some(b"<b>Shelf dimensions</b>".to_vec()), None] }),
+    ] {
+        keeper.copied(Copied { what, from: None, when: now() - age });
+    }
+    keeper.finish();
+    clips
 }
 
 pub(crate) fn check(folder: PathBuf) -> i32 {

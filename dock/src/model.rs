@@ -46,6 +46,8 @@ pub enum Mic {
     /// An app has the mic open and it isn't muted. `more` is how many other apps do too.
     Listening { app: String, face: Face, more: usize },
     Quiet,
+    /// Only Discord has the mic open. What's known about his mute there, in the panel's words.
+    Discord(String),
     Muted,
     /// It can't be read. Treated as on, so he's never told he's safe when he might not be.
     Unknown,
@@ -77,14 +79,13 @@ pub struct Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CellId {
     Start,
+    Rocker,
     /// By its place in `View::apps`.
     App(usize),
     /// The "+4" at the end, when more apps are open than fit.
     More,
     Arrow,
-    Mic,
-    Network,
-    Sound,
+    Quick,
     Bell,
     Clock,
 }
@@ -118,6 +119,9 @@ pub struct View {
     pub pointer: Option<CellId>,
     pub pressed: Option<CellId>,
     pub start_open: bool,
+    pub rocker_open: bool,
+    pub rocker_front: bool,
+    pub solid: bool,
 }
 
 /// A box on the screen, in pixels.

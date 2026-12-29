@@ -9,6 +9,9 @@ use crate::actions::{self, Action, Open, Press};
 use crate::popup::{Card, Popup, Row};
 use super::*;
 
+#[path = "focus.rs"]
+pub(super) mod focus;
+
 pub(super) const HOVER: usize = 10;
 pub(super) const CARD_LEAVE: usize = 11;
 pub(super) const WM_CARD_PRESS: u32 = WM_APP + 27;
@@ -22,9 +25,10 @@ pub(super) fn mouse_delay() -> u32 {
 
 impl Dock {
     // The dock never takes keyboard focus. As on the tray icon, listen
-    // only over Sound, and check the real target again on delivery.
+    // over Sound, or briefly during a pending request to cancel on an outside click.
     pub(super) fn listen_sound(&mut self, on: bool) {
         use windows::Win32::UI::Input::*;
+        let on = on || self.pending.is_some();
         if on == self.sound_listening || self.options.made_up.is_some() { return; }
         let mouse = RAWINPUTDEVICE {
             usUsagePage: 1, usUsage: 2,
@@ -41,13 +45,8 @@ impl Dock {
         use windows::Win32::UI::Input::*;
         if !self.sound_listening { return; }
         let mut pt = POINT::default();
-        // Safety: Windows provides a message-scoped input handle. Only
-        // the mouse wheel field is used, after checking the input type.
+        // Safety: Windows provides a message-scoped input handle.
         unsafe {
-            if GetCursorPos(&mut pt).is_err() || !self.over_sound(WindowFromPoint(pt), pt.x, pt.y) {
-                self.stop_sound();
-                return;
-            }
             let mut raw = RAWINPUT::default();
             let mut size = size_of::<RAWINPUT>() as u32;
             if GetRawInputData(HRAWINPUT(value.0 as _), RID_INPUT, Some((&raw mut raw).cast()),
@@ -55,7 +54,16 @@ impl Dock {
                 return;
             }
             let mouse = raw.data.mouse.Anonymous.Anonymous;
-            if mouse.usButtonFlags as u32 & RI_MOUSE_WHEEL != 0 {
+            let flags = mouse.usButtonFlags as u32;
+            let down = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN;
+            if flags & (down | RI_MOUSE_WHEEL) == 0 { return; }
+            if GetCursorPos(&mut pt).is_err() { self.cancel_focus(); return; }
+            let window = WindowFromPoint(pt);
+            if flags & down != 0 && (self.shown.which(window.0 as isize).is_none() || flags & RI_MOUSE_LEFT_BUTTON_DOWN == 0) {
+                self.cancel_focus();
+            }
+            if !self.over_sound(window, pt.x, pt.y) { self.stop_sound(); return; }
+            if flags & RI_MOUSE_WHEEL != 0 {
                 self.turn_sound(mouse.usButtonData as i16);
             }
         }
@@ -63,7 +71,7 @@ impl Dock {
 
     pub(super) fn over_sound(&self, window: HWND, x: i32, y: i32) -> bool {
         self.handed_over && self.shown.which(window.0 as isize) == Some(show::Which::Status)
-            && self.shown.laid().and_then(|l| l.cell_at(x, y)).is_some_and(|c| c.id == CellId::Sound)
+            && self.shown.laid().and_then(|l| l.cell_at(x, y)).is_some_and(|c| c.id == CellId::Quick)
     }
 
     pub(super) fn turn_sound(&mut self, delta: i16) {
@@ -104,11 +112,12 @@ impl Dock {
                 self.view.status.mic = match text("mode") {
                     "live" => {
                         let program = text("program");
-                        let size = (22.0 * self.view.scale).round() as u32;
+                        let size = (17.0 * self.view.scale).round() as u32;
                         let face = if program.is_empty() { Face::Blank } else { self.icons.get(program, size).map_or(Face::Blank, Face::Real) };
                         Mic::Listening { app: text("app").into(), face, more: status["more"].as_u64().unwrap_or(0) as usize }
                     }
                     "quiet" => Mic::Quiet,
+                    "discord" => Mic::Discord(text("app").into()),
                     "muted" => Mic::Muted,
                     _ => Mic::Unknown,
                 };
@@ -129,8 +138,11 @@ impl Dock {
 
     pub(super) fn press(&mut self, cell: CellId, how: Press) {
         if self.foreground_full() { return; }
+        if how != Press::Left || self.pending.as_ref().is_some_and(|p| p.cell != cell) { self.cancel_focus(); }
         self.timer(HOVER, None);
         if let Some(action) = actions::pressed(cell, how, &self.view.apps) {
+            if how == Press::Left && let Open::Act(Action::Launch(key)) = &action
+                && !self.opening_pin(key, cell) { return; }
             self.open_action(cell, action);
         }
     }
@@ -166,13 +178,33 @@ impl Dock {
             Open::DockMenu => {
                 let always = self.wants_always();
                 (String::new(), vec![
-                    Row::new("running-now", "Running now", Some(Action::RunningNow)),
+                    Row::new("running-now", "Running now", Some(Action::Page(host::RUNNING_NOW, "running-now"))),
                     Row::new(if always { "always-on" } else { "always" }, "Keep visible with maximized windows", Some(Action::Always)),
                     Row::new("windows", "Rocker’s taskbar", Some(Action::UseWindows)),
                 ], false)
             }
+            Open::RockerMenu => (String::new(), vec![
+                Row::new("running-now", "Running now", Some(Action::Page(host::RUNNING_NOW, "running-now"))),
+                Row::new("storage", "Storage", Some(Action::Page(host::STORAGE, "storage"))),
+                Row::new("apps", "Installed apps", Some(Action::Page(host::INSTALLED_APPS, "apps"))),
+                Row::new("settings", "Settings", Some(Action::Page(host::SETTINGS, "settings"))),
+            ], false),
+            Open::QuickMenu => (String::new(), vec![
+                Row::new("sound", "Sound settings", Some(Action::SystemSettings("ms-settings:sound"))),
+                Row::new("network", "Network settings", Some(Action::SystemSettings("ms-settings:network-status"))),
+                Row::new("microphone", "Microphone privacy", Some(Action::SystemSettings("ms-settings:privacy-microphone"))),
+            ], false),
+            Open::ClockMenu => (String::new(), vec![
+                Row::new("time", "Date and time settings", Some(Action::SystemSettings("ms-settings:dateandtime"))),
+            ], false),
             Open::TrayMenu => {
-                if !self.ask_watcher(host::PEEK) { self.peek_failed(); }
+                let at = (anchor.x + anchor.w / 2) as u32 as usize | ((anchor.y as u32 as usize) << 32);
+                if !self.handed_over || self.watcher.is_invalid() || unsafe {
+                    PostMessageW(Some(self.watcher), host::PEEK, WPARAM(at), LPARAM(self.heart.0 as isize)).is_err()
+                } {
+                    self.failed_status("hidden icons", "watcher unavailable");
+                    self.peek_failed();
+                }
                 return;
             }
             Open::Windows(key) => {
@@ -196,7 +228,7 @@ impl Dock {
     fn anchor(&self, cell: CellId) -> Option<Rect> {
         let laid = self.shown.laid()?;
         let at = laid.cell(cell).map(|c| c.at)?;
-        let top = if matches!(cell, CellId::Mic | CellId::Network | CellId::Sound | CellId::Bell | CellId::Clock | CellId::Arrow) { laid.status.at.y } else { laid.apps.at.y };
+        let top = if matches!(cell, CellId::Quick | CellId::Bell | CellId::Clock | CellId::Arrow) { laid.status.at.y } else { laid.apps.at.y };
         Some(Rect { y: top + self.down, ..at })
     }
 
@@ -214,7 +246,14 @@ impl Dock {
                 let Some(app) = self.view.apps.get(i) else { return };
                 (title(app), window_rows(app, self.options.made_up.is_none()), true)
             }
-            CellId::Mic | CellId::Network | CellId::Sound | CellId::Clock => (laid_cell.name.clone(), Vec::new(), false),
+            CellId::Quick => {
+                let name = match &self.view.status.mic {
+                    Mic::Listening { .. } => format!("Quick controls. {}", scene::mic_words(&self.view.status.mic)),
+                    _ => "Quick controls".to_string(),
+                };
+                (name, Vec::new(), false)
+            }
+            CellId::Rocker | CellId::Clock => (laid_cell.name.clone(), Vec::new(), false),
             _ => return self.close_card(),
         };
         self.show_card(Card { title, rows, previews, anchor, active: false });
@@ -280,21 +319,28 @@ impl Dock {
         }
         if self.sandboxed() {
             log(|| format!("fake action: {}", match action {
-                Action::Start => "start", Action::Mic => "mic", Action::Sound => "sound",
-                Action::Network => "network", Action::Notifications => "notifications", Action::RunningNow => "running-now",
+                Action::Start => "start", Action::Rocker => "rocker", Action::Quick => "quick-controls", Action::Notifications => "notifications", Action::Page(_, name) | Action::SystemSettings(name) => name,
                 Action::UseWindows => "windows-taskbar", Action::Always => "always", Action::Launch(_) => "launch",
                 Action::Pin(_) => "pin", Action::CloseAll(_) => "close-all", Action::Focus(..) => "focus",
                 Action::Close(..) => "close", Action::Pick(_) => unreachable!(),
             }));
+            #[cfg(not(feature = "released"))]
+            if let Action::Focus(ref key, id, toggle) = action
+                && self.options.made_up.is_some() && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
+                return self.request_focus(Some((key, id)), toggle);
+            }
             if action == Action::Start {
                 if !self.host(super::host::START) {
                     self.start_open(!self.view.start_open);
                 }
-            } else if cfg!(not(feature = "released")) && matches!(action, Action::Sound | Action::Mic)
+            } else if cfg!(not(feature = "released")) && action == Action::Quick
                 && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
-                self.host(if action == Action::Mic { host::MIC } else { host::VOLUME });
-            } else if action == Action::RunningNow && cfg!(not(feature = "released")) && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
-                self.host(host::RUNNING_NOW);
+                self.host(host::VOLUME);
+            } else if action == Action::Rocker && cfg!(not(feature = "released")) && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
+                self.request_focus(None, true);
+            } else if let Action::Page(operation, _) = action
+                && cfg!(not(feature = "released")) && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
+                self.host(operation);
             } else if action == Action::UseWindows {
                 self.host(super::host::USE_WINDOWS);
             } else if action == Action::Always && self.options.host.is_some() {
@@ -302,17 +348,25 @@ impl Dock {
             }
             return;
         }
-        if matches!(action, Action::Start | Action::Mic | Action::Sound | Action::RunningNow) && let Some(host) = self.options.host {
+        if matches!(action, Action::Start | Action::Quick | Action::Page(..)) && let Some(host) = self.options.host {
             // Pass the foreground right only for an explicit panel press.
             unsafe { let _ = AllowSetForegroundWindow(host.pid); }
         }
         let ok = match action {
             Action::Start => self.host(super::host::START),
-            Action::Mic => self.host(super::host::MIC),
-            Action::Sound => self.host(super::host::VOLUME),
-            Action::Network => windows_panel(b'A'),
-            Action::Notifications => windows_panel(b'N'),
-            Action::RunningNow => self.host(host::RUNNING_NOW),
+            Action::Quick => {
+                let sent = self.host(host::VOLUME);
+                if !sent { self.failed_status("Quick controls", "Rocker.exe did not accept the panel request"); }
+                sent
+            }
+            Action::Notifications => self.windows_panel(b'N'),
+            Action::Page(operation, name) => {
+                let sent = self.host(operation);
+                if !sent { self.failed_status(name, "Rocker.exe did not accept the page request"); }
+                sent
+            }
+            Action::SystemSettings(uri) => launch(uri.into(), self.heart, self.options.data.clone(), "SystemSettings.exe".into(), None),
+            Action::Rocker => return self.request_focus(None, true),
             Action::UseWindows => {
                 if !self.host(super::host::USE_WINDOWS) {
                     if let Some(data) = &self.options.data
@@ -326,17 +380,16 @@ impl Dock {
                 true
             }
             Action::Always => self.change_always(),
-            Action::Launch(key) => self.pin(&key).is_some_and(|pin| launch(pin.open.clone(), self.heart)),
+            Action::Launch(key) => {
+                let Some(pin) = self.pin(&key) else { return };
+                let index = self.view.apps.iter().position(|app| app.key == key);
+                let program = Path::new(&pin.exe).file_name().and_then(|s| s.to_str()).unwrap_or("application");
+                launch(pin.open, self.heart, self.options.data.clone(), program.into(), index)
+            }
             Action::Pin(key) => self.toggle_pin(&key),
-            Action::Focus(key, id, toggle) => self.window_for(&key, id).is_some_and(|hwnd| focus(hwnd, toggle)),
-            Action::Close(key, id) => self.window_for(&key, id).is_some_and(close),
-            Action::CloseAll(key) => self.view.apps.iter().find(|a| a.key == key).is_some_and(|app| {
-                let mut ok = true;
-                for window in &app.windows {
-                    ok &= self.window_for(&key, window.id).is_some_and(close);
-                }
-                ok
-            }),
+            Action::Focus(key, id, toggle) => return self.request_focus(Some((&key, id)), toggle),
+            Action::Close(key, id) => return self.close_app(&key, Some(id)),
+            Action::CloseAll(key) => return self.close_app(&key, None),
             Action::Pick(_) => unreachable!(),
         };
         if !ok {
@@ -357,9 +410,68 @@ impl Dock {
         }
     }
 
+    fn windows_panel(&self, key: u8) -> bool {
+        let (sent, error) = windows_panel(key);
+        if sent != 4 {
+            self.failed_status(if key == b'N' { "notifications" } else { "network" },
+                &format!("explorer.exe, SendInput accepted {sent}/4, Windows error {error}"));
+        }
+        sent == 4
+    }
+
+    fn close_app(&mut self, key: &str, only: Option<isize>) {
+        let Some(i) = self.view.apps.iter().position(|app| app.key == key) else { return };
+        let ids: Vec<_> = self.view.apps[i].windows.iter().map(|w| w.id).filter(|id| only.is_none_or(|n| n == *id)).collect();
+        for id in ids {
+            // A window that is already gone needs no Close. A queued
+            // WM_CLOSE may open Save As, so never retry it.
+            let Some(w) = self.window_for(key, id) else { continue };
+            if let Err(e) = unsafe { PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+                && unsafe { IsWindow(Some(w)).as_bool() } {
+                self.program_failed("close", &self.program(id), ("WM_CLOSE", e.code().0 as u32 & 0xffff), CellId::App(i));
+            }
+        }
+    }
+
+    pub(super) fn launch_failed(&mut self, index: usize) {
+        if self.pending.as_ref().is_some_and(|p| matches!(p.cell, CellId::App(i) if i + 1 == index)) {
+            self.cancel_focus();
+        }
+        if let Some(i) = index.checked_sub(1)
+            && let Some(app) = self.view.apps.get(i)
+            && let Some(pin) = self.pin(&app.key)
+            && let Some(name) = Path::new(&pin.exe).file_stem().and_then(|s| s.to_str())
+            && let Some(anchor) = self.anchor(CellId::App(i)) {
+            self.show_card(Card { title: format!("Couldn’t open {name}"), rows: vec![], previews: false, active: false, anchor });
+        } else { self.action_failed(); }
+    }
+
+    fn program(&self, id: isize) -> String {
+        self.live.as_ref().and_then(|live| live.list.windows().iter().find(|w| w.id == id))
+            .and_then(|w| Path::new(&w.exe).file_name()).and_then(|s| s.to_str())
+            .unwrap_or("unknown application").to_owned()
+    }
+
+    fn program_failed(&mut self, action: &str, program: &str, (step, error): (&str, u32), cell: CellId) {
+        self.failed_status(action, &format!("{program}, {step}, Windows error {error}"));
+        let name = program.strip_suffix(".exe").unwrap_or(program);
+        if let Some(anchor) = self.anchor(cell).or_else(|| self.anchor(CellId::More)) {
+            let title = if action == "bring forward" { format!("Couldn’t bring {name} forward") }
+                else { format!("Couldn’t {action} {name}") };
+            self.show_card(Card { title, rows: vec![], previews: false, active: false, anchor });
+            self.timer(CARD_LEAVE, Some(3000));
+        }
+    }
+
+    fn failed_status(&self, what: &str, reason: &str) {
+        if let Some(home) = &self.options.data { failed(home, what, reason); }
+    }
+
     pub(super) fn peek_failed(&mut self) {
-        self.failure_at(Some(CellId::Arrow));
-        self.timer(CARD_LEAVE, Some(3000));
+        if let Some(anchor) = self.anchor(CellId::Arrow) {
+            self.show_card(Card { title: "Couldn’t open hidden icons".into(), rows: vec![], previews: false, active: false, anchor });
+            self.timer(CARD_LEAVE, Some(3000));
+        }
     }
 
     pub(super) fn action_failed(&mut self) {
@@ -400,6 +512,7 @@ impl Dock {
         }
         let cover = self.cover();
         self.event(Event::Cover(cover));
+        if cover == Cover::Clear && self.shown.is_up() { self.draw(); }
     }
 
     fn pin(&self, key: &str) -> Option<group::Pin> {
@@ -488,17 +601,20 @@ fn write_state(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Start an app away from the dock's own thread. Windows keeps the caller until the app has started or he has answered
 /// its prompt, and hands the caller other messages meanwhile, which the dock would have been too busy to hear.
-fn launch(target: String, heart: HWND) -> bool {
+fn launch(target: String, heart: HWND, home: Option<PathBuf>, program: String, index: Option<usize>) -> bool {
     let heart = heart.0 as isize;
     std::thread::Builder::new().name("start-app".into()).spawn(move || {
-        if !shell(&target) {
+        if let Err(e) = shell(&target) {
+            if let Some(home) = home {
+                failed(&home, "open", &format!("{program}, ShellExecuteExW, Windows error {}", e.code().0 as u32 & 0xffff));
+            }
             // Safety: plain numbers go to our own window. One that has gone only makes it fail.
-            unsafe { let _ = PostMessageW(Some(HWND(heart as *mut _)), WM_NOT_STARTED, WPARAM(0), LPARAM(0)); }
+            unsafe { let _ = PostMessageW(Some(HWND(heart as *mut _)), WM_NOT_STARTED, WPARAM(index.map_or(0, |i| i + 1)), LPARAM(0)); }
         }
     }).is_ok()
 }
 
-fn shell(target: &str) -> bool {
+fn shell(target: &str) -> windows::core::Result<()> {
     let target = wide(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -516,29 +632,16 @@ fn shell(target: &str) -> bool {
         let done = ShellExecuteExW(&mut info);
         if com { CoUninitialize(); }
         // Saying No to Windows' prompt isn't a failure.
-        done.is_ok() || done.is_err_and(|e| e.code() == ERROR_CANCELLED.to_hresult())
+        done.or_else(|e| if e.code() == ERROR_CANCELLED.to_hresult() { Ok(()) } else { Err(e) })
     }
 }
 
-fn focus(window: HWND, toggle: bool) -> bool {
-    // Safety: the caller checked this is the current window of the selected app.
-    unsafe {
-        if toggle && GetForegroundWindow() == window {
-            return ShowWindowAsync(window, SW_MINIMIZE).as_bool();
-        }
-        if IsIconic(window).as_bool() {
-            let _ = ShowWindowAsync(window, SW_RESTORE);
-        }
-        SetForegroundWindow(window).as_bool()
-    }
+// The same property app/src/single.rs sets only on its full window.
+pub(super) fn main_window(window: HWND) -> bool {
+    unsafe { !GetPropW(window, w!("desk-control-main-window")).is_invalid() }
 }
 
-fn close(window: HWND) -> bool {
-    // Safety: asks the selected app to close a window, allowing it to prompt for its unsaved changes.
-    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() }
-}
-
-fn windows_panel(key: u8) -> bool {
+fn windows_panel(key: u8) -> (usize, u32) {
     let input = |key, up| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
@@ -546,10 +649,12 @@ fn windows_panel(key: u8) -> bool {
     let key = VIRTUAL_KEY(key.into());
     let gesture = [input(VK_LWIN, false), input(key, false), input(key, true), input(VK_LWIN, true)];
     // Safety: this only runs after the matching dock cell was invoked on a real dock.
+    unsafe { SetLastError(WIN32_ERROR(0)); }
     let sent = unsafe { SendInput(&gesture, size_of::<INPUT>() as i32) } as usize;
+    let error = unsafe { GetLastError().0 };
     if sent > 0 && sent < gesture.len() {
         // Windows accepted only part of the sequence. Release both keys so neither stays down.
         unsafe { SendInput(&gesture[2..], size_of::<INPUT>() as i32); }
     }
-    sent == gesture.len()
+    (sent, error)
 }

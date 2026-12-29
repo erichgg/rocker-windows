@@ -17,7 +17,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use desk_control::pc::read::wide;
-use desk_control::takeover::{State, Takeover, command_line, start_past, starter};
+use desk_control::takeover::{NO_LONGER, State, Takeover, command_line, start_past, starter};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::StationsAndDesktops::*;
@@ -70,11 +70,17 @@ thread_local! {
     /// What our pretend tray does when it's asked for This PC.
     static SHOWS: Cell<bool> = const { Cell::new(false) };
     static ASKED: Cell<u32> = const { Cell::new(0) };
+    /// How often it heard that he has Windows' own now.
+    static NEVER_MIND: Cell<u32> = const { Cell::new(0) };
 }
 
 unsafe extern "system" fn on_message(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     unsafe {
         if m == RegisterWindowMessageW(wide(&named("starter-tab")).as_ptr()) {
+            if a == NO_LONGER as usize {
+                NEVER_MIND.set(NEVER_MIND.get() + 1);
+                return 0;
+            }
             ASKED.set(ASKED.get() + 1);
             if SHOWS.get() {
                 window(&named("shown"), true);
@@ -200,6 +206,7 @@ fn every_way(stage: &Stage, line: &str) {
     let tray = window(&named("starter-tray"), false);
     let took = stage.run(line);
     assert_eq!(ASKED.replace(0), 1);
+    assert_eq!(NEVER_MIND.replace(0), 1, "the tray wasn't told he has Windows' own");
     // Two seconds, and then however long a busy PC takes to start two programs. On a quiet one that's under half a second.
     assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(5), "{took:?}");
     assert_eq!(stage.ran(), ONCE);
@@ -221,6 +228,7 @@ fn every_way(stage: &Stage, line: &str) {
     done.send(()).unwrap();
     other.join().unwrap();
     assert_eq!(ASKED.replace(0), 1);
+    assert_eq!(NEVER_MIND.replace(0), 1, "the tray wasn't told he has Windows' own");
     assert_eq!(stage.ran(), ONCE);
     println!("a stuck window:   Windows' own after {} ms", took.as_millis());
 
@@ -229,6 +237,7 @@ fn every_way(stage: &Stage, line: &str) {
     let took = stage.run(line);
     SHOWS.set(false);
     assert_eq!(ASKED.replace(0), 1);
+    assert_eq!(NEVER_MIND.replace(0), 0, "the tray was told to forget a window that came");
     assert!(stage.ran().is_empty());
     println!("ours works:       ours after {} ms, and Windows' own stayed shut", took.as_millis());
     unsafe {

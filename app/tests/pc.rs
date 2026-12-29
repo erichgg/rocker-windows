@@ -301,3 +301,20 @@ fn closing_is_the_same_as_its_own_x() {
     no_window.kill().unwrap();
     no_window.wait().unwrap();
 }
+
+#[test]
+fn what_hasnt_started_says_which_day() {
+    // Noon here, whatever the time zone is.
+    let some = 1_798_459_200u64;
+    let (hour, minute) = { let c = read::clock(some); (c[..2].parse::<u64>().unwrap(), c[3..].parse::<u64>().unwrap()) };
+    let noon = some + 12 * 3600 - hour * 3600 - minute * 60;
+    let says = |hours: f64, now: u64| read::coming(noon + (hours * 3600.0) as u64, now);
+    assert_eq!(says(2.0, noon), "Today 14:00");
+    assert_eq!(says(10.0, noon), "Tonight 22:00");
+    assert_eq!(says(12.5, noon), "Tomorrow 00:30");
+    assert_eq!(says(35.5, noon), "Tomorrow 23:30");
+    assert_eq!(says(12.5, noon + 23 * 1800), "Tomorrow 00:30", "half an hour before midnight");
+    assert_eq!(says(12.5, noon + 12 * 3600), "Today 00:30", "just after it");
+    assert!(says(36.5, noon).ends_with(", 00:30") && says(36.5, noon).len() == "Wed 30 Dec, 00:30".len());
+    assert_eq!(says(0.0, noon), "Due now");
+}

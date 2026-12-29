@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use desk_control::fake;
 use desk_control::pc::act::{self, Again};
 use desk_control::pc::apps::{self, Kind};
 use desk_control::pc::history::{self, History};
-use desk_control::pc::jobs::{Jobs, Load, how_long, work_name};
+use desk_control::pc::jobs::{Jobs, Load, Reservation, Told, how_long, work_name};
 use desk_control::pc::view::{self, Ask, Cell, Detail, Inside, Metric, Picture, Range, Row, Sort, Then};
 use desk_control::pc::warn::{self, Verdict};
 use desk_control::pc::watch::{self, Findings};
@@ -24,13 +24,14 @@ use desk_control::pc::{Key, Process, Reader, Snapshot, read};
 use desk_control::place;
 use desk_control::takeover::{self, Takeover};
 use rocker_theme::{graph, now};
-use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use crate::pc_paint;
-use crate::rows::{capital, refresh};
-use crate::{AppRow, BandLabel, DeskWindow, Fact, Figure, JobRow, LongRow, Pc, PieceRow, ThenLine, app_icon};
+use crate::rows::capital;
+use crate::tools::steady::{self, fill};
+use crate::{AppRow, BandLabel, DeskWindow, Fact, Figure, JobRow, LaterRow, LongRow, Pc, PieceRow, ThenLine, app_icon};
 
 const EVERY: Duration = Duration::from_secs(1);
 /// How soon the list moves again once Ctrl is up.
@@ -212,6 +213,16 @@ struct Shown {
     jobs_status: JobsStatus,
     jobs_feedback: String,
     stopping_job: bool,
+    later: Later,
+}
+
+/// What T3 Code will start by itself, as Rocker reads it. A newer queue sends this list, and then it isn't read here.
+#[derive(Clone, Default)]
+struct Later {
+    /// When, in seconds since 1970, what, and from whom.
+    starts: Vec<(u64, String, String)>,
+    known: bool,
+    failed: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -262,6 +273,56 @@ fn jobs_sentence(running: i32, paused: i32, waiting: i32, reason: Option<&str>) 
     }
 }
 
+/// How much of the memory should be in use while there's work: the queue's own aim.
+const AIM: (f64, f64) = (85.0, 90.0);
+
+/// The first job in line.
+#[derive(Clone, Copy)]
+struct Next<'a> {
+    name: &'a str,
+    why: Option<&'a str>,
+    /// The memory it needs, and what's free for it, in GB.
+    short: Option<(f64, f64)>,
+}
+
+/// When somebody has the whole PC, how much of it is free says nothing to anybody else. This is what the headline says then.
+fn whole_pc_taken(jobs: &Jobs, next: Option<&str>) -> Option<String> {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    let r = jobs.reservations.rows().iter().find(|r| {
+        r.whole_pc == Some(true) && r.state.as_deref() == Some("in_use") && r.ends().is_none_or(|end| end > now)
+    })?;
+    let until = r.ends().map_or_else(String::new, |end| format!(" until {}", read::job_time(end)));
+    Some(format!("The whole PC is reserved{until}.{}", next.map_or_else(String::new, |name| format!(" {name} is next in line."))))
+}
+
+/// Whether the PC is full, and otherwise what the first job in line needs. Empty when the queue hasn't said how full it is.
+fn how_full(load: &Load, waiting: i32, next: Option<Next>) -> String {
+    let Some(memory) = load.memory().map(|(used, total)| used / total * 100.0) else { return String::new() };
+    if memory >= AIM.0 {
+        return format!("The PC is full, with {memory:.0}% of its memory in use.");
+    }
+    if let Some(cpu) = load.cpu_utilization().filter(|n| *n >= AIM.1) {
+        return format!("The PC is full, with its processor {cpu:.0}% busy.");
+    }
+    match next {
+        // Room is rounded down, so it never looks like enough.
+        Some(Next { name, why, short: Some((need, room)) }) => {
+            let of = if why == Some("graphics memory") { " of graphics memory" } else { "" };
+            format!("The PC isn't full. {name} is next, but it needs {need:.1} GB{of} and {:.1} GB is free for jobs.", (room * 10.0).floor() / 10.0)
+        }
+        Some(Next { name, why: Some(why), .. }) => format!("The PC isn't full. {name} is next, and it's waiting for {why}."),
+        Some(Next { name, .. }) => format!("The PC isn't full. {name} is next in line."),
+        None if waiting > 0 => "The PC isn't full.".into(),
+        None => "The PC has room, and nothing is waiting.".into(),
+    }
+}
+
+/// The queue's own words, for the details. It calls a reservation quiet time, and on a screen that reads as time to stay
+/// off the PC. The reservation is for using the PC (28 December 2026).
+fn queue_words(raw: &str) -> String {
+    raw.replace("quiet time", "a reservation").replace("quiet:", "reserved:")
+}
+
 #[derive(Default)]
 struct QuietTime {
     until: Option<String>,
@@ -272,21 +333,33 @@ struct QuietTime {
 
 impl QuietTime {
     fn wait_reason(&self, job: &desk_control::pc::jobs::Job) -> String {
-        // Quiet time doesn't block every kind of work. Trust the gate's
+        // A reservation doesn't hold every kind of work. Trust the gate's
         // decision for this ticket, even when the whole PC has a booking.
-        if job.wait_reason().is_some_and(|why| why.starts_with("quiet:")) {
+        if job.wait_reason().is_some_and(|why| why.starts_with("quiet:") || why.starts_with("reserved:")) {
             if let Some(until) = &self.until {
-                return format!("This job is waiting for quiet time to end at {until}.");
+                return format!("The PC is reserved until {until}.");
             }
             if let Some(start) = &self.next {
                 if job.usual().is_none() {
-                    return format!("The queue doesn't know how long this job will take. Quiet time starts at {start}.");
+                    return format!("The queue doesn't know how long this job will take, and the PC is reserved from {start}.");
                 }
-                return format!("It might not finish before quiet time starts at {start}.");
+                return format!("It might not finish before the PC is reserved at {start}.");
             }
         }
         job.plain_wait()
     }
+}
+
+/// When the last one ended, and the queue's own words for how.
+fn last_reservation(jobs: &Jobs) -> Option<(String, String)> {
+    let last = jobs.last_reservation.as_ref()?;
+    Some((last.ended().map_or_else(String::new, |at| format!("{}, ", read::job_time(at))), last.text()?.to_owned()))
+}
+
+/// Rows that make no sense are counted, so a short list never looks like the whole one.
+fn cant_be_read(n: usize) -> LaterRow {
+    let what = format!("{n} more can't be read");
+    LaterRow { what: what.as_str().into(), tip: what.into(), from: SharedString::new(), time: SharedString::new(), coming: true }
 }
 
 fn quiet_time(jobs: &Jobs, now: f64) -> QuietTime {
@@ -295,27 +368,27 @@ fn quiet_time(jobs: &Jobs, now: f64) -> QuietTime {
         Some((start, end, q))
     }).collect();
     periods.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // One without its times could be going on now.
+    let damaged = jobs.quiet.iter().flatten().any(|q| q.times().is_none());
     let mut quiet = QuietTime::default();
     for (start, end, booking) in periods {
         let reason = booking.purpose();
         let owner = booking.booked_by();
         let (from, until) = (read::job_time(start as u64), read::job_time(end as u64));
-        let who = match (owner, reason) {
-            (Some(owner), Some(why)) => format!("{owner} booked this time for {}.", why.trim_end_matches('.')),
-            (Some(owner), None) => format!("{owner} booked this time."),
-            (None, Some(why)) => format!("Quiet time for {}.", why.trim_end_matches('.')),
-            (None, None) => String::new(),
-        };
+        let why = reason.map(|why| why.trim_end_matches('.'));
+        // What it's for says more than who asked, so that goes first.
+        let what = why.or(owner).map(|name| format!(" for {name}")).unwrap_or_default();
+        let who = owner.filter(|_| why.is_some()).map(|name| format!(" Booked by {name}.")).unwrap_or_default();
         if quiet.details.is_empty() {
             if start <= now {
                 quiet.until = Some(until.clone());
-                quiet.note = format!("Quiet time ends at {until}. {who}").trim().into();
+                quiet.note = format!("Reserved{what} until {until}.{who}");
             } else {
                 quiet.next = Some(from.clone());
-                quiet.note = format!("Quiet time is booked from {from} to {until}. {who}").trim().into();
+                quiet.note = format!("Open to everyone until {from}.");
             }
         }
-        quiet.details.push(format!("Quiet time from {from} to {until}. {who}").trim().into());
+        quiet.details.push(format!("Reserved{what} from {from} to {until}.{who}").into());
         if let Some(lead) = booking.lead_title() {
             quiet.details.push(format!("Lead, {lead}").into());
         }
@@ -323,18 +396,76 @@ fn quiet_time(jobs: &Jobs, now: f64) -> QuietTime {
             quiet.details.push(format!("Project, {project}").into());
         }
     }
+    // A queue that doesn't say isn't the same as one with nothing reserved.
+    if quiet.details.is_empty() && jobs.quiet.is_some() {
+        quiet.note = "Open to everyone.".into();
+    }
+    if damaged && quiet.until.is_none() {
+        quiet.note = "A reservation can't be read right now.".into();
+    }
     quiet
+}
+
+fn known(n: Option<f64>) -> Option<f64> {
+    n.filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn gb(n: Option<f64>) -> String {
+    known(n).map_or_else(|| "–".into(), |n| {
+        if n > 0.0 && n < 0.1 { format!("{:.0} MB", (n * 1024.0).ceil()) } else { format!("{n:.1} GB") }
+    })
+}
+
+/// "4 cores, 7 GB, 8 GB graphics", or in full. Nothing at all isn't worth a word.
+fn amounts(cores: Option<f64>, ram: Option<f64>, vram: Option<f64>, full: bool) -> String {
+    let some = |n: Option<f64>| known(n).filter(|n| *n > 0.0);
+    let short = |n| gb(Some(n)).replace(".0 GB", " GB");
+    let count = |n: f64| format!("{n:.1}").trim_end_matches(".0").to_owned();
+    [
+        some(cores).filter(|n| *n >= 0.05).map(|n| format!("{} {}", count(n), if count(n) == "1" { "core" } else { "cores" })),
+        some(ram).map(|n| if full { format!("{} of memory", short(n)) } else { short(n) }),
+        some(vram).map(|n| if full { format!("{} of graphics memory", short(n)) } else { format!("{} graphics", short(n)) }),
+    ].into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+/// Whether somebody has it now, when they get it, or that it holds nobody up. The sentence has the time too, but a long name
+/// can push that off the end.
+fn reserved_when(r: &Reservation, now: u64, fresh: bool) -> String {
+    let until = r.ends().map(|end| if end.saturating_sub(now) < 12 * 3600 { read::clock(end) } else { read::job_time(end) });
+    if r.ends().is_some_and(|end| end <= now) && (!fresh || r.state.as_deref() == Some("in_use")) {
+        return "Should be over".into();
+    }
+    match (r.state.as_deref(), until) {
+        (Some("in_use"), Some(until)) if fresh => format!("Now, until {until}"),
+        (Some("in_use"), None) if fresh => "Now".into(),
+        (Some("waiting"), _) => "Not running, holds nobody".into(),
+        (_, until) => match (r.starts().filter(|start| *start > now), until) {
+            (Some(start), Some(until)) => format!("{} to {until}", read::coming(start, now)),
+            (Some(start), None) => read::coming(start, now),
+            (None, Some(until)) => format!("Until {until}"),
+            (None, None) => "Not given".into(),
+        },
+    }
+}
+
+/// The queue's own sentence first, and then who asked and why.
+fn reservation_lines(r: &Reservation, several: bool) -> Vec<String> {
+    use desk_control::pc::jobs::Sentence;
+    let mut lines = vec![r.text().unwrap_or_default().to_owned()];
+    let named = [("Why", r.purpose()), ("From", r.chat_title()), ("Lead", r.lead_title()), ("Project", r.project()),
+        ("On", r.machine.as_deref().filter(|_| several))];
+    lines.extend(named.into_iter().filter_map(|(name, value)| Some(format!("{name}, {}", value?))));
+    lines
 }
 
 fn queue_guidance(load: &Load) -> Vec<SharedString> {
     let mut lines = Vec::new();
-    let known = |value: Option<f64>| value.filter(|n| n.is_finite() && *n >= 0.0);
     if let Some(profile) = load.profile.as_deref().filter(|s| !s.trim().is_empty()) {
         lines.push(format!("Queue settings, {profile}").into());
     }
     let capacity = [
         ("Processor", "cores", "after jobs start", load.cpu_after_starts(), load.keep_free_cpu_threads),
-        ("Graphics memory", "GB", "after reservations", load.vram_after_bookings(), load.keep_free_vram_gb),
+        ("Graphics memory", "GB", "after what's set aside", load.vram_after_bookings(), load.keep_free_vram_gb),
     ];
     for (name, unit, when, available, reserve) in capacity {
         let free = available.map(|n| {
@@ -387,7 +518,7 @@ fn queue_guidance(load: &Load) -> Vec<SharedString> {
             let name = work_name(class);
             if !names.contains(&name) { names.push(name); }
         }
-        lines.extend(groups.into_iter().map(|(reason, names)| SharedString::from(format!("{}, {reason}", names.join(", ")))));
+        lines.extend(groups.into_iter().map(|(reason, names)| SharedString::from(format!("{}, {}", names.join(", "), queue_words(reason)))));
     }
     lines
 }
@@ -407,6 +538,7 @@ struct Work {
     ask: Ask,
     reader: Reader,
     now: Option<Snapshot>,
+    rates_ready: bool,
     history: History,
     /// The last two minutes, second by second. Only as old as the window.
     seconds: History,
@@ -444,6 +576,8 @@ struct Work {
     jobs_feedback: String,
     pending_stop_result: Option<String>,
     stopping_job: bool,
+    later: Later,
+    later_asked: Option<Instant>,
     home: PathBuf,
     tell: Sender<Msg>,
 }
@@ -455,6 +589,7 @@ impl Work {
         Work {
             ask: Ask::default(),
             reader: Reader::new(false),
+            rates_ready: false,
             now: None,
             history: History::default(),
             seconds: History::default(),
@@ -483,6 +618,8 @@ impl Work {
             jobs_feedback: String::new(),
             pending_stop_result: None,
             stopping_job: false,
+            later: Later::default(),
+            later_asked: None,
             home: setup.home,
             tell: setup.tell,
         }
@@ -570,6 +707,28 @@ impl Work {
         }
     }
 
+    /// T3 Code's schedule, as often as the queue. A busy disk keeps the last answer, and the page says so when there's none.
+    #[cfg(feature = "jobs")]
+    fn ask_later(&mut self) {
+        use desk_control::t3_later;
+        if self.jobs.starts.sent() {
+            // The queue reads the same list. If it stops sending it, this one is read again at once.
+            self.later_asked = None;
+            return;
+        }
+        if self.jobs_view != JobsView::Jobs || self.later_asked.is_some_and(|t| t.elapsed() < ASK_JOBS) {
+            return;
+        }
+        self.later_asked = Some(Instant::now());
+        let home = fake::folder().or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)).unwrap_or_default();
+        match t3_later::read(&home.join(".t3/userdata")) {
+            None => self.later = Later { known: true, ..Later::default() },
+            Some(Ok(starts)) => self.later = Later { starts: starts.into_iter().map(|s| (s.at, s.what, s.from)).collect(), known: true, failed: false },
+            Some(Err(e)) if self.later.known && !self.later.failed && t3_later::slow(&e) => {}
+            Some(Err(_)) => self.later = Later { known: true, failed: true, ..Later::default() },
+        }
+    }
+
     fn cancel_jobs(&mut self) {
         if self.jobs_answer.take().is_some() {
             self.jobs_status = match self.jobs_status {
@@ -602,19 +761,26 @@ impl Work {
 
     fn look(&mut self) {
         self.ask_jobs();
+        #[cfg(feature = "jobs")]
+        self.ask_later();
         match self.reader.read() {
             Ok(mut now) => {
                 if let Some((app, mb)) = fake::staged() {
                     pretend(&mut now, &app, mb << 20);
                 }
-                self.history.push(history::now(), &now);
+                // The first reading is a baseline. Never draw or save it as
+                // a second of zero processor, file and network activity.
+                self.rates_ready = self.now.is_some();
+                if self.rates_ready {
+                    self.history.push(history::now(), &now);
+                }
                 // Linux's memory used to be counted under a row of its own, which any virtual machine shared.
                 let linux = |a: &desk_control::pc::App| a.name == apps::LINUX && a.parts.iter().flat_map(|p| &p.processes).any(|p| p.file.eq_ignore_ascii_case(apps::LINUX_MEMORY));
                 if now.apps.iter().any(linux) {
                     self.history.join("Virtual PCs", apps::LINUX);
                 }
                 let second = history::seconds();
-                self.seconds.push(second, &now);
+                if self.rates_ready { self.seconds.push(second, &now); }
                 self.seconds.moments.retain(|m| m.minute + 65 >= second);
                 // It goes through the whole day for every app, and its answer changes slowly.
                 if self.judged.is_none_or(|at| at.elapsed() > Duration::from_secs(10)) {
@@ -665,12 +831,28 @@ impl Work {
 
     fn shown(&mut self) -> Option<Shown> {
         self.fade(Instant::now());
+        if !self.rates_ready && (self.ask.metric != Metric::Memory || !matches!(self.ask.sort, Sort::Name | Sort::Memory)) {
+            return None;
+        }
         let now = self.now.take()?;
         let (history, end) = match self.ask.range {
             Range::Minute => (&self.seconds, history::seconds()),
             _ => (&self.history, history::now()),
         };
-        let rows = view::rows(&now, history, end, &self.ask, &self.verdict, &self.jobs);
+        let mut rows = view::rows(&now, history, end, &self.ask, &self.verdict, &self.jobs);
+        let mut tabs = view::tabs(&now);
+        let hide = |cells: &mut [Cell; 4]| {
+            if !self.rates_ready {
+                cells[1] = Cell::default();
+                cells[3] = Cell::default();
+            }
+            if now.totals.card.is_none() { cells[2] = Cell::default(); }
+        };
+        if !self.rates_ready {
+            tabs[1].clear();
+            tabs[3].clear();
+        }
+        for row in &mut rows { hide(&mut row.cells); }
         let then = self.moment.and_then(|at| view::then(history, end, self.ask.range, self.ask.metric, at));
         self.moment = then.as_ref().map(|t| t.at);
         for a in &now.apps {
@@ -687,6 +869,14 @@ impl Work {
         let mut detail = view::detail(&now, history, end, &ask, first.map(|r| r.id.as_str()), &self.verdict, &self.jobs);
         if let Some(d) = &mut detail {
             view::settle(d, &self.history, history::now(), &self.seconds, &self.verdict);
+            if !self.rates_ready { d.busy = None; }
+            for part in &mut d.pieces { hide(&mut part.cells); }
+            for (name, value) in &mut d.figures {
+                if (!self.rates_ready && matches!(name.as_str(), "Processor" | "Files"))
+                    || (now.totals.card.is_none() && name == "Graphics memory") {
+                    value.clear();
+                }
+            }
         }
         let (then_says, then_now) = then.as_ref().map(|t| view::since_then(t, &now)).unwrap_or_default();
         let picture = view::picture(&now, history, end, &self.ask);
@@ -733,8 +923,8 @@ impl Work {
         let shown = Shown {
             sentence,
             bad: self.verdict.is_bad(),
-            network: view::network(&now),
-            tabs: view::tabs(&now),
+            network: if self.rates_ready { view::network(&now) } else { String::new() },
+            tabs,
             count: format!("{count} app{}", if count == 1 { "" } else { "s" }),
             held: self.says_held,
             then,
@@ -769,6 +959,7 @@ impl Work {
             jobs_status: self.jobs_status,
             jobs_feedback: self.jobs_feedback.clone(),
             stopping_job: self.stopping_job,
+            later: self.later.clone(),
             ask: self.ask.clone(),
             rows,
             picture,
@@ -1213,6 +1404,11 @@ fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
     let started = Instant::now();
     w.history = History::load(&w.home);
     w.look();
+    // Memory and the app list are usable on the first sample. Don't wait for
+    // the second sample (rates), graphics driver or icons to open the window.
+    if let Some(shown) = w.shown() {
+        out.put(shown);
+    }
     let (mut seen, mut next) = (true, started + Duration::from_millis(120));
     let mut first = true;
     loop {
@@ -1291,6 +1487,7 @@ fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
 #[derive(Clone)]
 struct Out {
     shown: Arc<Mutex<Option<Shown>>>,
+    ready: Arc<Condvar>,
     ui: Arc<Mutex<Option<Weak<DeskWindow>>>>,
     icons: Arc<Mutex<HashSet<String>>>,
 }
@@ -1298,8 +1495,9 @@ struct Out {
 impl Out {
     fn put(&self, shown: Shown) {
         *self.shown.lock().expect("nothing panics holding it") = Some(shown);
+        self.ready.notify_one();
         let Some(ui) = self.ui.lock().expect("nothing panics holding it").clone() else { return };
-        let _ = ui.upgrade_in_event_loop(|ui| with(|t| t.take(&ui)));
+        let _ = steady::show(&ui, |ui| with(|t| t.take(&ui)));
     }
 
     /// An app's picture, once each.
@@ -1310,7 +1508,7 @@ impl Out {
             return;
         }
         if let Some(pixels) = app_icon::of(&program) {
-            let _ = ui.upgrade_in_event_loop(move |ui| {
+            let _ = steady::show(&ui, move |ui| {
                 with(|t| {
                     t.icons.borrow_mut().insert(program, pixels);
                     t.lay_out(&ui);
@@ -1352,7 +1550,7 @@ impl ThisPc {
     /// Starts reading at once, so there's something to show by the time there's a window.
     pub fn start(home: PathBuf, watch_file: Option<PathBuf>, jobs_command: Vec<String>, seen: bool) -> Rc<ThisPc> {
         let (tell, inbox) = channel();
-        let out = Out { shown: Arc::default(), ui: Arc::default(), icons: Arc::default() };
+        let out = Out { shown: Arc::default(), ready: Arc::default(), ui: Arc::default(), icons: Arc::default() };
         let has_jobs = cfg!(feature = "jobs") && !jobs_command.is_empty();
         let setup = Setup { home, watch_file, jobs_command, tell: tell.clone() };
         let page = ThisPc {
@@ -1407,9 +1605,10 @@ impl ThisPc {
     /// Give the first numbers a moment to arrive, so the window doesn't open empty and fill in after. On a PC too busy to
     /// answer in time, it opens anyway.
     pub fn first(&self, ui: &DeskWindow) {
-        let until = Instant::now() + Duration::from_millis(250);
-        while self.now.borrow().sentence.is_empty() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(3));
+        if self.now.borrow().sentence.is_empty() {
+            let slot = self.out.shown.lock().expect("nothing panics holding it");
+            drop(self.out.ready.wait_timeout_while(slot, Duration::from_millis(120), |s| s.is_none())
+                .expect("nothing panics holding it"));
             self.take(ui);
         }
     }
@@ -1521,26 +1720,48 @@ impl ThisPc {
     }
 
     fn lay_out_jobs(pc: &Pc, s: &Shown) {
-        let known = |n: Option<f64>| n.filter(|n| n.is_finite() && *n >= 0.0);
-        let gb = |n| known(n).map_or_else(|| "–".into(), |n| {
-            if n > 0.0 && n < 0.1 { format!("{:.0} MB", (n * 1024.0).ceil()) } else { format!("{n:.1} GB") }
-        });
         let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
-        let quiet = quiet_time(&s.jobs, now);
-        let ordered = s.jobs.ordered();
+        let seconds_old = s.jobs.at.and_then(|at| (now as u64).checked_sub(at));
+        let display = s.jobs_status.for_display(seconds_old);
+        let fresh = matches!(display, JobsStatus::Idle | JobsStatus::Ready);
+        let several = s.jobs.several_machines();
+        // Decision: `quiet` is only for a queue that doesn't send `reservations`. It leaves out the ones for a part of the PC.
+        let quiet = if s.jobs.reservations.sent() { QuietTime::default() } else { quiet_time(&s.jobs, now) };
+        let helpers: Vec<_> = s.jobs.jobs.iter().filter(|j| j.is_small_helper()).collect();
+        let with_helpers = pc.get_jobs_helpers_shown();
+        let held = helpers.iter().filter_map(|j| known(j.ram_gb)).sum::<f64>();
+        let held = if held < 0.05 { String::new() } else { format!(", {held:.1} GB") };
+        pc.set_jobs_helpers(match helpers.len() {
+            0 => String::new(),
+            1 => format!("1 small helper{held}"),
+            n => format!("{n} small helpers{held}"),
+        }.into());
+        // A newer queue counts them itself and sends no rows, so there's a line to read and nothing to open.
+        pc.set_jobs_helpers_open(!helpers.is_empty());
+        if helpers.is_empty() {
+            pc.set_jobs_helpers(s.jobs.small_helpers.as_ref().and_then(|h| h.text.as_deref()).map(str::trim).unwrap_or_default().into());
+        }
+        // What's running, with the most reserved first, then the line, then small helpers.
+        let group = |j: &desk_control::pc::jobs::Job| if j.waits() { 1 } else if j.is_small_helper() { 2 } else { 0 };
+        let mut ordered = s.jobs.ordered();
+        ordered.retain(|j| with_helpers || group(j) != 2);
+        let weight = |j: &desk_control::pc::jobs::Job| (known(j.reserved_ram_gb).unwrap_or(-1.0), known(j.reserved_vram_gb).unwrap_or(0.0));
+        ordered.sort_by(|a, b| group(a).cmp(&group(b)).then(if group(a) == 0 {
+            a.paused().cmp(&b.paused()).then(weight(b).partial_cmp(&weight(a)).unwrap_or(std::cmp::Ordering::Equal))
+        } else { std::cmp::Ordering::Equal }));
         let reports_why = ordered.iter().any(|job| job.why.is_some());
         let reports_ram = ordered.iter().any(|job| known(job.reserved_ram_gb).is_some());
-        pc.set_jobs_booking_heading(if reports_ram { "Reserved" } else { "Asked for" }.into());
         let mut waiting = ordered.iter().filter(|j| j.waits());
         let reason = waiting.next().and_then(|j| j.waiting_on())
             .filter(|why| waiting.all(|j| j.waiting_on() == Some(*why)));
+        let next = ordered.iter().copied().find(|j| j.waits());
         // The queue orders running programs by memory use, which changes on
         // each reading. Number twins by start time, with an exact tie breaker.
         let mut by_start = ordered.clone();
         by_start.sort_unstable_by_key(|j| (j.started.unwrap_or(u64::MAX), j.born_100ns, &j.id));
         let mut occurrences = HashMap::new();
         let mut labels = HashMap::new();
-        let mut booking_rows = HashMap::new();
+        let mut shares = HashMap::new();
         for job in by_start {
             let mut name = job.description();
             let n = occurrences.entry((name.clone(), job.title().or_else(|| job.project()))).or_insert(0);
@@ -1548,45 +1769,47 @@ impl ThisPc {
             if *n > 1 { name.push_str(&format!(" ({n})")); }
             labels.insert(&job.id, name);
             if let Some(id) = job.booking() {
-                *booking_rows.entry(id).or_insert(0) += 1;
+                *shares.entry(id).or_insert(0) += 1;
             }
         }
+        let mut rank = (0, None);
         let rows: Vec<JobRow> = ordered.into_iter().map(|j| {
             let running = j.runs();
-            let cpu = known(j.cores.filter(|_| running)).map(|n| format!("Using {n:.1} processor cores"));
-            let used = known(j.vram_gb.filter(|n| running && *n > 0.0)).map(|n| format!("{} in use", gb(Some(n))));
-            let reserved = known(j.reserved_vram_gb.or(j.asked_vram_gb)).filter(|n| *n > 0.0).map(|n| {
-                let kind = if running { "reserved" } else { "requested" };
-                format!("{} {kind}", gb(Some(n)))
-            });
-            let vram = [used, reserved].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let group = group(j);
+            if rank.1.is_some_and(|last| last != group) { rank.0 += 1; }
+            rank.1 = Some(group);
             let owner = j.whose();
+            let machine = j.machine().filter(|_| several).unwrap_or_default();
             let source = j.title().or_else(|| j.project()).unwrap_or("Unknown");
+            let source = if machine.is_empty() { source.to_owned() } else { format!("{source}, on {machine}") };
+            let reason = quiet.wait_reason(j);
+            let exact = queue_words(j.wait_reason().unwrap_or_default());
             let name = labels.remove(&j.id).unwrap();
             // Older queues show the amount requested from Windows. It isn't
             // the physical memory reserved for a running job.
             let ram = known(j.reserved_ram_gb);
-            let requested = j.waits() || ram.is_none();
-            let shared = j.booking().and_then(|id| booking_rows.get(id)).is_some_and(|n| *n > 1);
-            let amount = gb(ram.or_else(|| known(j.asked_gb)));
-            let (field, cell) = if j.asked == Some(false) {
-                ("", "Didn't ask".to_owned())
-            } else if amount == "–" {
-                ("", amount.clone())
-            } else if shared && !requested {
-                ("Shared", format!("shared {}", amount.replace(".0 GB", " GB")))
-            } else if requested {
-                let field = if j.waits() { "Asks for" } else { "Asked for" };
-                let prefix = if !reports_ram { "" } else if j.waits() { "asks " } else { "asked " };
-                (field, format!("{prefix}{amount}"))
-            } else {
-                ("Reserved", amount.clone())
+            let shared = j.booking().and_then(|id| shares.get(id)).is_some_and(|n| *n > 1);
+            let held = |full| amounts(j.reserved_cpu_threads, ram.or(j.asked_gb), j.reserved_vram_gb.or(j.asked_vram_gb), full);
+            let using = |full| if running { amounts(j.cores, j.ram_gb, j.vram_gb.filter(|_| full), full) } else { String::new() };
+            let unreserved = running && ram.is_none() && (j.asked == Some(false) || known(j.asked_gb).is_none());
+            let (field, cell) = match held(false) {
+                // Nothing's set aside for it. What it's using is in the next column.
+                _ if unreserved => ("", "–".into()),
+                amount if amount.is_empty() => ("", "–".into()),
+                amount if j.waits() => ("Wants", amount),
+                amount if ram.is_none() => ("Asked for", if reports_ram { format!("asked {amount}") } else { amount }),
+                amount if shared => ("Shared", format!("shared {amount}")),
+                // Not "reserved": that's what a chat asked for ahead of time, and it has a list of its own.
+                amount => ("Set aside", amount),
             };
+            let end = j.expected_end();
+            let late = end.filter(|end| *end <= now).map(|end| how_long((now - end) as i64));
             let state = if j.paused() { "Paused".into() } else if running { "Running".into() }
                 else { j.position().map_or_else(|| "Waiting".into(), |n| format!("Waiting {n}")) };
+            let clock = |end: f64| read::job_time(end as u64);
             JobRow {
                 id: j.selection().into(),
-                label: name.into(),
+                label: capital(&name).into(),
                 name: j.name().into(),
                 source: source.into(),
                 why: if reports_why { j.purpose().into() } else { SharedString::new() },
@@ -1594,59 +1817,115 @@ impl ThisPc {
                 lead: j.lead_title().unwrap_or_default().into(),
                 project: j.project().unwrap_or_default().into(),
                 since: j.since().map_or_else(SharedString::new, |start| read::job_time(start).into()),
-                forecast: j.expected_end().map_or_else(SharedString::new, |end| {
-                    if end <= now { "Longer than usual".into() }
-                    else { format!("Should end about {}", read::job_time(end as u64)).into() }
-                }),
+                until: match (&late, end) {
+                    _ if !running => String::new(),
+                    _ if j.paused() => "Paused".into(),
+                    (Some(over), _) => format!("{over} over"),
+                    (None, Some(end)) => clock(end),
+                    (None, None) => "Not known".into(),
+                }.into(),
+                until_words: match (&late, end) {
+                    _ if !running || group == 2 => String::new(),
+                    _ if j.paused() => "Paused, so not known".into(),
+                    (Some(over), Some(end)) => format!("{}, so it's {over} over", clock(end)),
+                    (_, Some(end)) => clock(end),
+                    _ => "Not known. It didn't say how long it takes.".into(),
+                }.into(),
+                late: late.is_some() && !j.paused(),
                 state: state.into(),
-                usual: j.usual().unwrap_or_else(|| "–".into()).into(),
+                usual: j.usual().unwrap_or_default().into(),
                 verified: j.verified_root().is_some(),
                 paused: j.paused(),
-                ram: gb(j.ram_gb.filter(|_| running)).into(),
-                booked: amount.into(),
-                booking_field: field.into(),
-                booking_cell: cell.into(),
-                unbooked: j.asked == Some(false),
+                reserved: cell.into(),
+                reserved_words: match held(true) {
+                    text if j.booked_by.as_deref() == Some("queue") && !text.is_empty() => format!("{text}, set aside by the queue"),
+                    text => text,
+                }.into(),
+                reserved_field: field.into(),
+                unreserved,
                 shared,
+                using: match using(false) { text if text.is_empty() => "–".into(), text => text.into() },
+                using_words: using(true).into(),
+                waits_for: j.waiting_on().map_or_else(|| "Not given".into(), capital).into(),
+                group,
+                rank: rank.0,
                 elapsed: j.age().unwrap_or_else(|| "–".into()).into(),
-                reason: quiet.wait_reason(j).into(),
-                exact_reason: j.wait_reason().unwrap_or_default().into(),
+                exact_reason: if exact == reason.trim_end_matches('.') { reason.as_str().into() } else { exact.into() },
+                reason: reason.into(),
+                machine: machine.into(),
                 owner: if owner.is_empty() { "Owner unknown".into() } else { owner.as_str().into() },
                 position: j.timing().into(),
                 memory: j.memory_detail().into(),
-                cpu: cpu.unwrap_or_default().into(),
-                vram: if vram.is_empty() { SharedString::new() } else { format!("Graphics memory, {vram}").into() },
                 waiting: j.waits(),
             }
         }).collect();
+        pc.set_jobs_groups(rows.last().map_or(0, |row| row.rank + 1));
         let counts = (rows.len() as i32, rows.iter().filter(|j| j.waiting).count() as i32);
         let paused = rows.iter().filter(|j| j.paused).count() as i32;
+        let small = rows.iter().filter(|j| j.group == 2).count() as i32;
         pc.set_jobs_known(s.jobs.has_snapshot());
         pc.set_jobs_paused(paused);
-        pc.set_jobs_running(counts.0 - counts.1 - paused);
+        pc.set_jobs_running(counts.0 - counts.1 - paused - small);
         pc.set_jobs_waiting(counts.1);
-        pc.set_jobs_memory(s.jobs.pc.memory().map_or_else(|| "–".into(), |(used, total)| format!("{used:.1} / {total:.1} GB")).into());
         let load = &s.jobs.pc;
-        let cores = load.busy_cores().map(|(busy, total)| format!("~{busy:.1} / {total} cores"));
-        let graphics = load.vram().map(|(used, total)| format!("{used:.1} / {total:.1} GB"));
-        let cpu = load.cpu_utilization().map(|pct| {
-            if pct.fract() == 0.0 { format!("{pct:.0}% busy") } else { format!("{pct:.1}% busy") }
-        }).or_else(|| cores.clone());
+        // What's reserved goes first, out of all there is, and then what's in use. An older queue only says the second.
+        let held = s.jobs.reserved();
+        let of = |n: f64, total: f64| format!("{n:.1} of {total:.1} GB").replace(".0 ", " ");
+        let reading = |held: Option<String>, used: String| match held {
+            Some(held) => (held, used),
+            None if used.is_empty() => ("–".to_owned(), used),
+            None => (used, String::new()),
+        };
+        let memory = load.memory();
+        let (first, then) = reading(held.ram_gb.zip(memory).map(|(n, (_, total))| format!("{} set aside", of(n, total))),
+            memory.map_or_else(String::new, |(used, total)| format!("{:.0}% in use, and the aim is {:.0} to {:.0}%", used / total * 100.0, AIM.0, AIM.1)));
+        pc.set_jobs_memory(first.into());
+        pc.set_jobs_memory_use(then.into());
+        // The sum over the queue's own jobs is far less than all that's running, so the share of the whole PC decides.
+        let cores = load.cpu_utilization().zip(load.cores_total.filter(|n| *n > 0))
+            .map(|(pct, total)| format!("{:.0} of {total} cores in use", pct / 100.0 * f64::from(total)))
+            .or_else(|| load.busy_cores().map(|(busy, total)| format!("{busy:.1} of {total} cores in use")));
+        let graphics = load.vram().map(|(used, total)| format!("{} in use", of(used, total)));
+        let threads = held.cores.zip(load.cores_total).map(|(n, total)| format!("{n:.0} of {total} cores set aside"));
+        let (first, then) = match load.cpu_utilization() {
+            Some(pct) if threads.is_none() => (format!("{pct:.0}% busy"), cores.clone().unwrap_or_default()),
+            _ => reading(threads, cores.clone().unwrap_or_default()),
+        };
+        pc.set_jobs_cpu(first.into());
+        pc.set_jobs_cpu_use(then.into());
         let gpu = [
             load.gpu_utilization().map(|pct| format!("{pct:.0}% busy")).or_else(|| graphics.clone()),
             load.gpu_temp_c.filter(|n| n.is_finite()).map(|n| format!("{n:.0} °C")),
         ].into_iter().flatten().collect::<Vec<_>>().join(", ");
-        pc.set_jobs_cpu(cpu.unwrap_or_else(|| "–".into()).into());
-        pc.set_jobs_gpu(if gpu.is_empty() { "–".into() } else { gpu.into() });
+        let (first, then) = reading(held.vram_gb.zip(load.vram_total_gb.filter(|n| *n > 0.0)).map(|(n, total)| format!("{} set aside", of(n, total))), gpu);
+        pc.set_jobs_gpu(first.into());
+        pc.set_jobs_gpu_use(then.into());
         pc.set_jobs_cores(cores.unwrap_or_default().into());
         pc.set_jobs_graphics(graphics.unwrap_or_default().into());
         pc.set_jobs_stopping(s.stopping_job);
-        pc.set_jobs_quiet(quiet.note.as_str().into());
+        // An old reading can't say it's still open.
+        let open = quiet.until.is_none() && quiet.note.starts_with("Open ");
+        pc.set_jobs_quiet(if open && !fresh { SharedString::new() } else { quiet.note.as_str().into() });
+        Self::lay_out_reservations(pc, s, now as u64, fresh);
+        Self::lay_out_later(pc, s, now, fresh);
         let mut guidance = quiet.details.clone();
+        guidance.extend(s.jobs.reservations_in_order().into_iter().map(|r| SharedString::from(reservation_lines(r, several).join("\n"))));
+        // Only when the page shows it too. It says the PC is open, which isn't so once it's old or something else is reserved.
+        if !pc.get_holds_last().is_empty() {
+            guidance.push(pc.get_holds_last());
+        }
         guidance.extend(queue_guidance(load));
         fill(pc.get_jobs_guidance(), guidance, |rows| pc.set_jobs_guidance(rows));
-        let seconds_old = s.jobs.at.and_then(|at| (now as u64).checked_sub(at));
-        let display = s.jobs_status.for_display(seconds_old);
+        // An old reading can't say how full the PC is now.
+        let current = fresh && s.jobs.has_snapshot() && s.jobs.unknown_states == 0;
+        let first = rows.iter().find(|row| row.waiting);
+        let name = first.map(|row| capital(&row.label)).unwrap_or_default();
+        let full = if current {
+            whole_pc_taken(&s.jobs, next.map(|_| name.as_str()))
+                .unwrap_or_else(|| how_full(load, counts.1, next.map(|job| Next { name: &name, why: job.waiting_on(), short: job.short_of() })))
+        } else { String::new() };
+        // The top line has the figures already, unless the PC is full or the queue gave none.
+        let told = full.contains(" is free for jobs.");
         let summary = match display {
             JobsStatus::Incompatible if s.jobs.has_snapshot() => "The queue format changed. These are the last known jobs.".into(),
             JobsStatus::Incompatible => "Rocker can't read this version of the queue.".into(),
@@ -1654,10 +1933,20 @@ impl ThisPc {
             JobsStatus::Unavailable if s.jobs.has_snapshot() => "The queue didn't update, so you're seeing the last known jobs.".into(),
             JobsStatus::Unavailable => "Rocker couldn't read the queue and will try again automatically.".into(),
             _ if s.jobs.unknown_states > 0 && rows.is_empty() => "Rocker doesn't recognise the status of these jobs.".into(),
-            _ if s.jobs.has_snapshot() => jobs_sentence(counts.0 - counts.1 - paused, paused, counts.1, reason),
+            _ if s.jobs.has_snapshot() => jobs_sentence(counts.0 - counts.1 - paused - small, paused, counts.1,
+                // The line above already says what the next one waits for.
+                reason.filter(|_| full.is_empty())),
             _ => "Checking what's running…".into(),
         };
         pc.set_jobs_summary(summary.into());
+        pc.set_jobs_full(full.into());
+        pc.set_jobs_why(first.filter(|_| current && !told).map_or_else(String::new, |row| {
+            // The reservation's own sentence is in the list just below, so only what's short beside it is said here.
+            let reason = if row.reason.starts_with("Reserved for ") {
+                row.reason.find(". It needs ").map_or("", |at| &row.reason[at + 2..])
+            } else { row.reason.as_str() };
+            match reason.strip_prefix("It ") { Some(rest) => format!("{name} {rest}"), None => reason.to_owned() }
+        }).into());
         let age = seconds_old.map(|age| how_long(age as i64));
         pc.set_jobs_busy(matches!(s.jobs_status, JobsStatus::Loading { .. }));
         let note = match display {
@@ -1677,7 +1966,8 @@ impl ThisPc {
         if matches!(s.jobs_status, JobsStatus::Loading { .. }) {
             pc.set_jobs_departed(false);
         } else if !selected.is_empty() && found.is_none() && matches!(s.jobs_status, JobsStatus::Ready) {
-            pc.set_jobs_departed(s.jobs_feedback.is_empty());
+            // The first job is chosen by itself, and that one coming and going isn't news.
+            pc.set_jobs_departed(s.jobs_feedback.is_empty() && pc.get_jobs_picked());
         }
         let feedback = if !s.jobs_feedback.is_empty() { s.jobs_feedback.as_str() }
             else if s.jobs.unknown_states > 0 && !rows.is_empty() { "Some jobs have an unknown status." }
@@ -1687,6 +1977,87 @@ impl ThisPc {
         pc.set_jobs_index(index);
         pc.set_jobs_first(index / fit * fit);
         fill(pc.get_jobs_rows(), rows, |m| pc.set_jobs_rows(m));
+    }
+
+    /// Who has the PC, or a part of it, from a queue that says so. An older one has its line above the figures instead.
+    fn lay_out_reservations(pc: &Pc, s: &Shown, now: u64, fresh: bool) {
+        use desk_control::pc::jobs::Sentence;
+        let told = &s.jobs.reservations;
+        let several = s.jobs.several_machines();
+        let mut rows: Vec<LaterRow> = s.jobs.reservations_in_order().into_iter().map(|r| LaterRow {
+            what: r.text().unwrap_or_default().into(),
+            from: if r.whole_pc == Some(true) { "The whole PC".into() } else {
+                match amounts(r.cores, r.ram_gb, r.vram_gb, false) { text if text.is_empty() => "Not given".into(), text => text.into() }
+            },
+            time: reserved_when(r, now, fresh).into(),
+            tip: reservation_lines(r, several).join("\n").into(),
+            coming: r.state.as_deref() != Some("in_use"),
+        }).collect();
+        let (note, bad) = match told {
+            Told::NotSent => ("", false),
+            Told::Unreadable => ("Reservations can't be read right now.", true),
+            Told::Rows { damaged, .. } if *damaged > 0 => {
+                rows.push(cant_be_read(*damaged));
+                ("", false)
+            }
+            // An old answer can't say it's open now.
+            Told::Rows { .. } if rows.is_empty() => (if fresh { "Open to everyone." } else { "Nothing was reserved at the last update." }, false),
+            Told::Rows { .. } => ("", false),
+        };
+        pc.set_holds_sent(told.sent());
+        pc.set_holds_note(note.into());
+        pc.set_holds_bad(bad);
+        // The queue's words end with "and the PC is open to everyone", so an old answer can't repeat them either.
+        pc.set_holds_last(last_reservation(&s.jobs).filter(|_| fresh && !note.is_empty() && !bad)
+            .map_or_else(SharedString::new, |(at, text)| format!("{at}{text}").into()));
+        if pc.get_holds_first() >= rows.len() as i32 {
+            pc.set_holds_first(0);
+        }
+        fill(pc.get_holds_rows(), rows, |m| pc.set_holds_rows(m));
+    }
+
+    /// What's set to start by itself: T3 Code's scheduled messages, and from an older queue the times the PC is reserved.
+    fn lay_out_later(pc: &Pc, s: &Shown, now: f64, fresh: bool) {
+        use desk_control::pc::jobs::Sentence;
+        let several = s.jobs.several_machines();
+        let row = |time: String, what: &str, from: &str, more: &[&str]| {
+            let what: SharedString = if what.is_empty() { "No name given".into() } else { capital(what).into() };
+            LaterRow { tip: [&[what.as_str(), from], more].concat().join("\n").into(), time: time.into(), what, from: from.into(), coming: false }
+        };
+        let mut rows: Vec<(u64, LaterRow)> = if s.jobs.starts.sent() {
+            s.jobs.starts.rows().iter().map(|r| {
+                let (text, on) = (r.text().unwrap_or_default(), r.machine.as_deref().filter(|_| several).map(|m| format!("On, {m}")));
+                let more = [Some(text), Some("Repeats").filter(|_| r.repeats == Some(true)), on.as_deref(), Some("Nothing is reserved for it")];
+                (r.starts().unwrap_or(u64::MAX - 1), row(text.into(), r.title().unwrap_or_default(), &r.from(), &more.into_iter().flatten().collect::<Vec<_>>()))
+            }).collect()
+        } else {
+            s.later.starts.iter().map(|(at, what, from)| {
+                (*at, row(read::coming(*at, now as u64), what, if from.is_empty() { "T3 Code" } else { from }, &[]))
+            }).collect()
+        };
+        if let Told::Rows { damaged, .. } = &s.jobs.starts && *damaged > 0 {
+            rows.push((u64::MAX, cant_be_read(*damaged)));
+        }
+        for q in s.jobs.quiet.iter().flatten().filter(|_| !s.jobs.reservations.sent()) {
+            let Some((start, end)) = q.upcoming(now).filter(|(start, _)| *start > now) else { continue };
+            let long = how_long((end - start) as i64);
+            let what = q.purpose().map_or_else(|| format!("Reserved for {long}"), |why| format!("Reserved for {long}: {}", why.trim_end_matches('.')));
+            rows.push((start as u64, row(read::coming(start as u64, now as u64), &what, q.booked_by().unwrap_or("Owner unknown"), &[])));
+        }
+        rows.sort_by_key(|(at, _)| *at);
+        let (note, bad) = match &s.jobs.starts {
+            Told::NotSent if s.later.failed => ("Rocker can't read T3 Code's schedule right now.", true),
+            Told::NotSent if rows.is_empty() && s.later.known && s.jobs.has_snapshot() => ("Nothing is set to start later.", false),
+            Told::Unreadable => ("T3 Code's schedules can't be read right now.", true),
+            Told::Rows { .. } if rows.is_empty() => (if fresh { "Nothing is set to start." } else { "Nothing was set to start at the last update." }, false),
+            _ => ("", false),
+        };
+        pc.set_later_note(note.into());
+        pc.set_later_bad(bad);
+        if pc.get_later_first() >= rows.len() as i32 {
+            pc.set_later_first(0);
+        }
+        fill(pc.get_later_rows(), rows.into_iter().map(|(_, row)| row).collect(), |m| pc.set_later_rows(m));
     }
 
     fn lay_out_right(&self, pc: &Pc, s: &Shown) {
@@ -1947,8 +2318,10 @@ impl ThisPc {
             pc.set_jobs_first(index / fit * fit);
             pc.set_jobs_index(index);
             pc.set_jobs_departed(false);
+            pc.set_jobs_picked(true);
             pc.set_jobs_focus(index);
         }));
+        on!(on_jobs_helpers_picked, |t| t.again());
         on!(on_jobs_stop, |t, id| {
             if *t.seen.borrow() && t.page() == "jobs" {
                 let id = id.to_string();
@@ -2091,21 +2464,6 @@ fn figure(c: &Cell) -> Figure {
     Figure { text: c.text.as_str().into(), faint: c.faint }
 }
 
-/// Change only the rows that differ, so what's under the pointer isn't made again.
-fn fill<T: Clone + PartialEq + 'static>(now: ModelRc<T>, items: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
-    if let Some(list) = now.as_any().downcast_ref::<VecModel<T>>() {
-        while list.row_count() > items.len() {
-            list.remove(list.row_count() - 1);
-        }
-        if refresh(&now, &items[..list.row_count()]).is_some() {
-            items.into_iter().skip(list.row_count()).for_each(|i| list.push(i));
-            return;
-        }
-        return;
-    }
-    set(ModelRc::new(VecModel::from(items)));
-}
-
 /// Where each label goes, in label heights from the top. They start beside their bands, and move just enough not to overlap.
 fn labels(middles: &[f32], room: f32) -> Vec<f32> {
     let mut at: Vec<f32> = middles.iter().map(|m| m * room - 0.5).collect();
@@ -2155,6 +2513,171 @@ fn shrunk(p: &app_icon::Pixels, to: usize) -> Image {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "try")]
+    #[test]
+    fn later_has_the_schedule_and_the_bookings_in_order_and_says_when_it_cant_be_read() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let pc = ui.global::<Pc>();
+        let jobs = Jobs::read(r#"{"version":1,"jobs":[],"quiet":[
+            {"owner":"Sam","why":"Timing check.","start":5000,"end":5720},
+            {"owner":"Sam","why":"Running now","start":900,"end":1200}
+        ]}"#).unwrap();
+        let starts = vec![(4000, "Morning review".into(), "Garden lead".into()), (6000, String::new(), String::new())];
+        let mut s = Shown { jobs, later: Later { starts, known: true, failed: false }, ..Shown::default() };
+        ThisPc::lay_out_later(&pc, &s, 1000.0, true);
+        let rows: Vec<_> = pc.get_later_rows().iter().map(|r| (r.what.to_string(), r.from.to_string())).collect();
+        let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(rows, [
+            row("Morning review", "Garden lead"),
+            row("Reserved for 12 min: Timing check", "Sam"),
+            row("No name given", "T3 Code"),
+        ]);
+        assert_eq!(pc.get_later_note(), "");
+        pc.set_later_first(2);
+        s.later = Later { known: true, failed: true, ..Later::default() };
+        ThisPc::lay_out_later(&pc, &s, 1000.0, true);
+        assert_eq!((pc.get_later_rows().row_count(), pc.get_later_first()), (1, 0), "the booking stays");
+        assert!(pc.get_later_bad() && pc.get_later_note().contains("can't read"));
+        s.later.failed = false;
+        ThisPc::lay_out_later(&pc, &s, 9000.0, true);
+        assert_eq!(pc.get_later_note(), "Nothing is set to start later.");
+        s.later.known = false;
+        ThisPc::lay_out_later(&pc, &s, 9000.0, true);
+        assert_eq!(pc.get_later_note(), "", "it never says nothing's coming before it has looked");
+    }
+
+    #[cfg(feature = "try")]
+    #[test]
+    fn reservations_from_a_newer_queue_are_a_list_of_their_own() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let pc = ui.global::<Pc>();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let show = |more: serde_json::Value, jobs_status| {
+            let mut data = serde_json::json!({"version":1,"at":now,"jobs":[],"quiet":[{"owner":"Old","reason":"old words","start":now-9,"end":now+900}]});
+            data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            // T3 Code's own list, read here, is never mixed with the queue's.
+            let later = Later { starts: vec![(now + 60, "Read here".into(), "Garden".into())], known: true, failed: true };
+            ThisPc::lay_out_jobs(&pc, &Shown { jobs: Jobs::read(&data.to_string()).unwrap(), jobs_status, later, ..Shown::default() });
+        };
+        let rows = |m: slint::ModelRc<LaterRow>| m.iter().map(|r| [r.what, r.from, r.time].map(|t| t.to_string())).collect::<Vec<_>>();
+        let row = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
+        let clock = read::clock;
+        show(serde_json::json!({
+            "reservations":[
+                {"text":"Reserved for Atlas from 23:00 until 23:30","whole_pc":true,"start":now+90000,"end":now+91800,"state":"set"},
+                {"text":"Reserved for Index until 22:50","whole_pc":false,"cores":1,"ram_gb":2.5,"vram_gb":0,"start":now-60,"end":now+700,"state":"waiting"},
+                {"text":"Reserved for Trestle's demo until 23:12","for":"The first look","whole_pc":false,"cores":8,"ram_gb":6,"vram_gb":6,
+                 "start":now-60,"end":now+900,"state":"in_use","chat_info":{"title":"Testing"},"lead":{"title":"Games"},"project":"trestle"},
+                {"title":"no sentence"}],
+            "starts":[{"title":"weekly tidy","text":"Set to start Thursday at 08:00","start":now+200000,"repeats":true,"chat":null,"project":"Garden"},
+                {"title":"Greenhouse","text":"Set to start at 05:00","start":now+20000,"chat":{"title":"Garden lead"}}]
+        }), JobsStatus::Ready);
+        let held = rows(pc.get_holds_rows());
+        assert_eq!(held[0], row("Reserved for Trestle's demo until 23:12", "8 cores, 6 GB, 6 GB graphics", &format!("Now, until {}", clock(now + 900))));
+        assert_eq!(held[1], row("Reserved for Index until 22:50", "1 core, 2.5 GB", "Not running, holds nobody"));
+        assert_eq!((&held[2][0][..], &held[2][1][..]), ("Reserved for Atlas from 23:00 until 23:30", "The whole PC"));
+        assert!(held[2][2].ends_with(&format!(" to {}", read::job_time(now + 91800))), "{}", held[2][2]);
+        assert_eq!(held[3], row("1 more can't be read", "", ""));
+        assert_eq!(pc.get_holds_rows().row_data(0).unwrap().tip, "Reserved for Trestle's demo until 23:12\nWhy, The first look\nFrom, Testing\nLead, Games\nProject, trestle");
+        assert_eq!((pc.get_holds_note(), pc.get_jobs_quiet()), ("".into(), "".into()), "the old list isn't shown as well");
+        assert!(pc.get_jobs_guidance().row_data(0).unwrap().starts_with("Reserved for Trestle's demo"), "the details are in the same order");
+        assert_eq!(rows(pc.get_later_rows()), [row("Greenhouse", "Garden lead", "Set to start at 05:00"),
+            row("Weekly tidy", "A new chat in Garden", "Set to start Thursday at 08:00")]);
+        assert_eq!((pc.get_later_note(), pc.get_later_bad()), ("".into(), false));
+        assert!(pc.get_later_rows().row_data(1).unwrap().tip.ends_with("Repeats\nNothing is reserved for it"));
+        // The same list again, so what's under the pointer isn't made anew.
+        let was = pc.get_holds_rows();
+        let last = serde_json::json!({"text":"Trestle's demo is done, and the PC is open to everyone","ended":now-60});
+        show(serde_json::json!({"reservations":[],"starts":[],"last_reservation":last}), JobsStatus::Ready);
+        assert!(was == pc.get_holds_rows());
+        assert_eq!((pc.get_holds_note(), pc.get_holds_bad()), ("Open to everyone.".into(), false));
+        assert_eq!(pc.get_holds_last(), format!("{}, Trestle's demo is done, and the PC is open to everyone", read::job_time(now - 60)));
+        let details = || pc.get_jobs_guidance().iter().map(String::from).collect::<Vec<_>>().join("\n");
+        assert!(details().contains("open to everyone"));
+        assert_eq!(pc.get_later_note(), "Nothing is set to start.");
+        let whole = "Reserved for Frame timing until 23:12";
+        let behind = |why: String| serde_json::json!([{"id":"line-1","state":"waiting","place":1,"name":"export","waiting_for":why}]);
+        let taken = |whole_pc: bool| serde_json::json!([{"text":whole,"whole_pc":whole_pc,"cores":8,"state":"in_use","start":now-60,"end":now+900}]);
+        let load = serde_json::json!({"ram_total_gb":32,"ram_free_gb":20});
+        show(serde_json::json!({"pc":load,"reservations":taken(true),"starts":[],"last_reservation":last}), JobsStatus::Ready);
+        assert!(!details().contains("open to everyone") && pc.get_holds_last().is_empty(), "somebody has it now");
+        let until = read::job_time(now + 900);
+        assert_eq!(pc.get_jobs_full(), format!("The whole PC is reserved until {until}."), "never that it has room");
+        show(serde_json::json!({"pc":load,"reservations":taken(true),"starts":[],"jobs":behind(whole.into())}), JobsStatus::Ready);
+        assert_eq!((pc.get_jobs_full(), pc.get_jobs_why()), (format!("The whole PC is reserved until {until}. Export is next in line.").into(), "".into()));
+        let short = format!("{whole}. This doesn't fit in what's left: RAM: 3.6 GB available; this job requests 8.0 GB");
+        show(serde_json::json!({"pc":load,"reservations":taken(false),"starts":[],"jobs":behind(short)}), JobsStatus::Ready);
+        assert_eq!(pc.get_jobs_full(), "The PC isn't full. Export is next, and it's waiting for a reservation to end.");
+        assert_eq!(pc.get_jobs_why(), "Export needs 8.0 GB of memory and only 3.6 GB is free.");
+        assert!(pc.get_jobs_rows().row_data(0).unwrap().reason.starts_with(whole), "the details have all of it");
+        show(serde_json::json!({"reservations":[],"starts":[],"last_reservation":last}), JobsStatus::Unavailable);
+        assert_eq!((pc.get_holds_note(), pc.get_holds_last()), ("Nothing was reserved at the last update.".into(), "".into()));
+        assert!(!details().contains("open to everyone"), "the details don't say it either");
+        for bad in [serde_json::json!(null), serde_json::json!("soon"), serde_json::json!([7])] {
+            show(serde_json::json!({"reservations":bad,"starts":bad}), JobsStatus::Ready);
+            assert_eq!((pc.get_holds_note(), pc.get_holds_bad()), ("Reservations can't be read right now.".into(), true));
+            assert_eq!((pc.get_later_note(), pc.get_later_bad()), ("T3 Code's schedules can't be read right now.".into(), true));
+            assert_eq!((pc.get_holds_rows().row_count(), pc.get_later_rows().row_count()), (0, 0));
+        }
+        show(serde_json::json!({}), JobsStatus::Ready);
+        assert!(!pc.get_holds_sent() && pc.get_jobs_quiet().starts_with("Reserved for old words until "), "an older queue is as it was");
+        assert_eq!(pc.get_later_rows().row_data(0).unwrap().what, "Read here");
+        assert!(pc.get_later_note().starts_with("Rocker can't read"));
+    }
+
+    /// The queue that's in use now sends only the list of reservations for the whole PC.
+    #[cfg(feature = "try")]
+    #[test]
+    fn an_older_queue_says_the_pc_is_open_only_when_it_knows() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let pc = ui.global::<Pc>();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let note = |quiet: serde_json::Value, jobs_status| {
+            let data = serde_json::json!({"version":1,"at":now,"jobs":[],"quiet":quiet});
+            ThisPc::lay_out_jobs(&pc, &Shown { jobs: Jobs::read(&data.to_string()).unwrap(), jobs_status, ..Shown::default() });
+            pc.get_jobs_quiet().to_string()
+        };
+        let later = serde_json::json!({"why":"checks","start":now + 600,"end":now + 900});
+        assert_eq!(note(serde_json::json!([]), JobsStatus::Ready), "Open to everyone.");
+        assert!(note(serde_json::json!([later]), JobsStatus::Ready).starts_with("Open to everyone until "));
+        for failed in [JobsStatus::Unavailable, JobsStatus::Incompatible, JobsStatus::Loading { was_ready: false }] {
+            assert_eq!(note(serde_json::json!([]), failed), "", "an old reading");
+            assert_eq!(note(serde_json::json!([later]), failed), "", "an old reading");
+        }
+        for damaged in [serde_json::json!({"why":"checks","start":now}), serde_json::json!({"why":"checks","start":now + 9,"end":now}),
+            serde_json::json!({"why":"checks","start":1,"end":253_402_300_800_u64})] {
+            assert_eq!(note(serde_json::json!([damaged]), JobsStatus::Ready), "A reservation can't be read right now.");
+            assert_eq!(note(serde_json::json!([damaged, later]), JobsStatus::Ready), "A reservation can't be read right now.");
+        }
+    }
+
+    #[test]
+    fn a_reservation_that_ended_doesnt_keep_the_whole_pc() {
+        let taken = |end: u64| Jobs::read(&serde_json::json!({"version":1,"jobs":[],"reservations":[
+            {"text":"Reserved","whole_pc":true,"state":"in_use","start":1000,"end":end}]}).to_string()).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert!(whole_pc_taken(&taken(now + 600), None).is_some());
+        assert!(whole_pc_taken(&taken(now - 3), None).is_none());
+    }
+
+    #[test]
+    fn a_reservation_says_when_without_calling_an_old_one_current() {
+        let r = |state: &str, start: f64, end: f64| Reservation { state: Some(state.into()), start: Some(start), end: Some(end), ..Default::default() };
+        let now = 1_798_500_000;
+        let at = |s: f64| read::clock(s as u64);
+        let (soon, end) = (now as f64 + 60.0, now as f64 + 900.0);
+        assert_eq!(reserved_when(&r("in_use", 5.0, end), now, true), format!("Now, until {}", at(end)));
+        assert_eq!(reserved_when(&r("in_use", 5.0, now as f64 - 1.0), now, false), "Should be over");
+        assert_eq!(reserved_when(&r("in_use", 5.0, now as f64 - 1.0), now, true), "Should be over", "the next reading is up to 20 seconds away");
+        assert_eq!(reserved_when(&r("in_use", 5.0, end), now, false), format!("Until {}", at(end)), "it may have been cancelled since");
+        assert!(reserved_when(&r("set", soon, end), now, true).ends_with(&format!(" to {}", at(end))));
+        assert_eq!(reserved_when(&r("something new", 5.0, end), now, true), format!("Until {}", at(end)));
+        assert_eq!(reserved_when(&Reservation::default(), now, true), "Not given");
+    }
+
     #[test]
     fn jobs_quiet_time_uses_the_queues_fractional_seconds_and_expires() {
         let jobs = Jobs::read(r#"{"version":1,"jobs":[],"quiet":[
@@ -2163,23 +2686,26 @@ mod tests {
         ]}"#).unwrap();
         let next = quiet_time(&jobs, 99.0);
         assert_eq!(next.details.len(), 2);
-        assert!(next.note.starts_with("Quiet time is booked from ") && next.until.is_none());
+        assert!(next.note.starts_with("Open to everyone until ") && next.until.is_none());
+        assert!(next.details[0].starts_with("Reserved for timing from "));
         let active = quiet_time(&jobs, 100.2);
-        assert!(active.note.ends_with("First booked this time for timing."));
+        assert!(active.note.starts_with("Reserved for timing until ") && active.note.ends_with(" Booked by First."));
         let mut waiting = desk_control::pc::jobs::Job {
             state: Some("waiting".into()), waiting_for: Some("RAM: short".into()), ..Default::default()
         };
         assert_eq!(next.wait_reason(&waiting), "There isn't enough free memory.");
         assert_eq!(active.wait_reason(&waiting), next.wait_reason(&waiting));
         waiting.waiting_for = Some("quiet: time booked".into());
-        assert!(next.wait_reason(&waiting).starts_with("The queue doesn't know how long this job will take."));
+        // Who has the PC and from when, never that it's a time to stay off it.
+        assert_eq!(next.wait_reason(&waiting), format!("The queue doesn't know how long this job will take, and the PC is reserved from {}.", read::job_time(100)));
         waiting.usual_s = Some(720.0);
-        assert!(next.wait_reason(&waiting).starts_with("It might not finish before quiet time starts at "));
-        assert!(active.wait_reason(&waiting).contains("quiet time to end"));
-        assert_eq!(jobs_sentence(17, 0, 2, waiting.waiting_on()), "17 jobs are running and 2 are waiting for quiet time.");
+        assert!(next.wait_reason(&waiting).starts_with("It might not finish before the PC is reserved at "));
+        assert!(active.wait_reason(&waiting).starts_with("The PC is reserved until "));
+        assert_eq!(jobs_sentence(17, 0, 2, waiting.waiting_on()), "17 jobs are running and 2 are waiting for a reservation to end.");
         assert_eq!(quiet_time(&jobs, 195.8).details.len(), 1);
-        assert!(quiet_time(&jobs, 300.9).details.is_empty());
-        assert!(quiet_time(&Jobs::read(r#"{"version":1,"jobs":[],"quiet":null}"#).unwrap(), 99.0).details.is_empty());
+        assert_eq!(quiet_time(&jobs, 300.9).note, "Open to everyone.");
+        let unknown = quiet_time(&Jobs::read(r#"{"version":1,"jobs":[],"quiet":null}"#).unwrap(), 99.0);
+        assert!(unknown.details.is_empty() && unknown.note.is_empty());
     }
 
     #[test]
@@ -2191,7 +2717,7 @@ mod tests {
         let lines = queue_guidance(&jobs.pc);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "Estimated starts by type\nBuild 1, Game 0");
-        assert_eq!(lines[1], "Build, Game, quiet: booked");
+        assert_eq!(lines[1], "Build, Game, reserved: booked");
     }
 
     #[test]
@@ -2279,8 +2805,8 @@ mod tests {
         let rows = pc.get_jobs_rows();
         assert_eq!(rows.row_count(), 40);
         assert!(rows.row_data(0).unwrap().why.is_empty(), "legacy provider without a purpose field");
-        assert_eq!(rows.row_data(0).unwrap().ram, "11 MB");
-        assert_eq!(rows.row_data(0).unwrap().label, "build code");
+        assert_eq!(rows.row_data(0).unwrap().using, "11 MB");
+        assert_eq!(rows.row_data(0).unwrap().label, "Build code");
         assert_eq!(rows.row_data(1).unwrap().exact_reason, "RAM: 1 GB");
         assert_eq!(rows.row_data(39).unwrap().exact_reason, "RAM: 39 GB");
         assert_eq!(rows.row_data(39).unwrap().name.as_str(), long);
@@ -2298,6 +2824,7 @@ mod tests {
         ThisPc::lay_out_jobs(&pc, &s);
         assert_eq!(pc.get_jobs_waiting(), 1);
         assert_eq!(pc.get_jobs_running(), 0);
+        pc.set_jobs_picked(true);
         s.jobs.jobs.clear();
         ThisPc::lay_out_jobs(&pc, &s);
         assert!(pc.get_jobs_chosen().is_empty());
@@ -2319,31 +2846,31 @@ mod tests {
         ]}"#).unwrap();
         let mut s = Shown { jobs, jobs_status: JobsStatus::Ready, ..Shown::default() };
         ThisPc::lay_out_jobs(&pc, &s);
-        assert_eq!(pc.get_jobs_booking_heading(), "Asked for");
         let selected = pc.get_jobs_current();
-        assert_eq!(selected.booking_field, "Asked for");
-        assert_eq!(selected.booking_cell, "8.2 GB");
+        assert_eq!(selected.reserved_field, "Asked for");
+        assert_eq!(selected.reserved, "8.2 GB");
         assert!(selected.since.contains(','), "previous dates need more than a clock");
-        assert_eq!(selected.label, "tests (2)");
-        assert_eq!(pc.get_jobs_rows().row_data(2).unwrap().booking_cell, "Didn't ask");
-        assert_eq!(pc.get_jobs_rows().row_data(3).unwrap().booking_field, "Asks for");
+        assert_eq!(selected.label, "Tests (2)");
+        assert_eq!(pc.get_jobs_rows().row_count(), 3, "a small helper is only counted");
+        assert_eq!(pc.get_jobs_helpers(), "1 small helper");
+        assert_eq!(pc.get_jobs_rows().row_data(2).unwrap().reserved_field, "Wants");
         for row in &mut s.jobs.jobs[..2] {
             row.booking_id = Some("a".into());
             row.reserved_ram_gb = Some(2.0);
         }
         s.jobs.jobs.swap(0, 1);
         ThisPc::lay_out_jobs(&pc, &s);
-        assert_eq!(pc.get_jobs_booking_heading(), "Reserved");
         assert_eq!(pc.get_jobs_index(), 1);
         assert_eq!(pc.get_jobs_chosen(), "2-56");
-        assert_eq!(pc.get_jobs_current().label, "tests (2)");
+        assert_eq!(pc.get_jobs_current().label, "Tests (2)");
         for i in [0, 1] {
             let row = pc.get_jobs_rows().row_data(i).unwrap();
             assert!(row.shared);
-            assert_eq!(row.booking_cell, "shared 2 GB");
-            assert_eq!(row.booked, "2.0 GB");
+            assert_eq!(row.reserved, "shared 2 GB");
+            assert_eq!(row.reserved_words, "2 GB of memory");
         }
-        assert_eq!(pc.get_jobs_rows().row_data(3).unwrap().booking_cell, "asks 5.6 GB");
+        assert_eq!(pc.get_jobs_rows().row_data(2).unwrap().reserved, "5.6 GB");
+        assert_eq!(s.jobs.reserved().ram_gb, Some(2.0), "two rows of one job hold it once");
         s.jobs.jobs.remove(0);
         ThisPc::lay_out_jobs(&pc, &s);
         assert_eq!(pc.get_jobs_current().id, "2-56");
@@ -2383,14 +2910,18 @@ mod tests {
         }"#).unwrap();
         let mut shown = Shown { jobs, jobs_status: JobsStatus::Ready, ..Shown::default() };
         ThisPc::lay_out_jobs(&pc, &shown);
-        assert_eq!(pc.get_jobs_memory(), "20.0 / 32.0 GB");
+        assert_eq!(pc.get_jobs_memory(), "3.6 of 32 GB set aside");
+        assert_eq!(pc.get_jobs_memory_use(), "62% in use, and the aim is 85 to 90%");
+        assert_eq!(pc.get_jobs_full(), "The PC is full, with its processor 100% busy.");
+        assert_eq!(pc.get_jobs_summary(), "1 job is running and 1 is waiting.");
+        assert_eq!(pc.get_jobs_why(), "Archive export needs 8.0 GB of memory and only 5.0 GB is free.");
         assert_eq!(pc.get_jobs_cpu(), "100% busy");
         assert_eq!(pc.get_jobs_gpu(), "48% busy");
-        assert_eq!(pc.get_jobs_graphics(), "11.0 / 12.0 GB");
-        assert_eq!(pc.get_jobs_cores(), "~23.8 / 24 cores");
+        assert_eq!(pc.get_jobs_graphics(), "11 of 12 GB in use");
+        assert_eq!(pc.get_jobs_cores(), "24 of 24 cores in use");
         let guidance = pc.get_jobs_guidance();
         assert_eq!(guidance.row_data(0).unwrap(), "Processor, 1.0 core short after jobs start, 2.0 cores kept free");
-        assert_eq!(guidance.row_data(1).unwrap(), "Graphics memory, 2.0 GB short after reservations, 1.0 GB kept free");
+        assert_eq!(guidance.row_data(1).unwrap(), "Graphics memory, 2.0 GB short after what's set aside, 1.0 GB kept free");
         assert_eq!(guidance.row_data(2).unwrap(), "Ollama, 1 process, 3.3 cores busy, 5.4 GB RAM");
         assert_eq!(guidance.row_data(3).unwrap(), "Estimated starts by type\nBuild 0");
         assert_eq!(guidance.row_data(4).unwrap(), "Build, CPU: queue backpressure");
@@ -2398,30 +2929,30 @@ mod tests {
         assert_eq!(pc.get_jobs_waiting(), 1);
         let running = pc.get_jobs_rows().row_data(0).unwrap();
         assert_eq!(running.why, "Prepare an image");
-        assert_eq!(running.booked, "3.6 GB");
+        assert_eq!(running.reserved, "3.6 GB, 1 GB graphics");
+        assert_eq!(running.reserved_words, "3.6 GB of memory, 1 GB of graphics memory");
         assert_eq!(running.lead, "Review");
-        assert_eq!(running.usual, "–");
-        assert!(running.forecast.is_empty());
-        assert_eq!(running.cpu, "Using 2.5 processor cores");
-        assert_eq!(running.vram, "Graphics memory, 0.5 GB in use, 1.0 GB reserved");
+        assert!(running.usual.is_empty());
+        assert_eq!(running.until, "Not known");
+        assert_eq!(running.using, "2.5 cores, 4.1 GB");
+        assert_eq!(running.using_words, "2.5 cores, 4.1 GB of memory, 0.5 GB of graphics memory");
         let waiting = pc.get_jobs_rows().row_data(1).unwrap();
         assert_eq!(waiting.why, "No reason given");
         assert!(waiting.lead.is_empty());
-        assert_eq!(waiting.ram, "–");
+        assert!(waiting.using_words.is_empty() && waiting.until.is_empty());
         assert_eq!(waiting.owner, "Fixture owner, Sample project");
         assert_eq!(waiting.position, "First in line, waiting 41 s");
         assert!(waiting.memory.is_empty());
-        assert_eq!(waiting.booked, "8.0 GB");
         assert_eq!(waiting.reason, "It needs 8.0 GB of memory and only 5.0 GB is free.");
         assert_eq!(waiting.exact_reason, "RAM: 5.0 GB available; this job requests 8.0 GB");
-        assert_eq!(waiting.booking_cell, "asks 8.0 GB");
-        assert_eq!(waiting.booking_field, "Asks for");
+        assert_eq!((waiting.reserved.as_str(), waiting.reserved_field.as_str()), ("8 GB", "Wants"));
+        assert_eq!(waiting.waits_for, "More memory");
         pc.set_jobs_index(1);
         shown.jobs_status = JobsStatus::Loading { was_ready: true };
         shown.jobs.at = Some(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 15);
         ThisPc::lay_out_jobs(&pc, &shown);
         assert!(pc.get_jobs_busy());
-        assert_eq!(pc.get_jobs_summary(), "1 job is running and 1 is waiting for more memory.");
+        assert_eq!(pc.get_jobs_summary(), "1 job is running and 1 is waiting.");
         assert!(pc.get_jobs_note().starts_with("Updated "));
         shown.jobs_status = JobsStatus::Loading { was_ready: false };
         ThisPc::lay_out_jobs(&pc, &shown);
@@ -2436,6 +2967,7 @@ mod tests {
         shown.jobs_status = JobsStatus::Incompatible;
         ThisPc::lay_out_jobs(&pc, &shown);
         assert!(pc.get_jobs_summary().contains("format changed"));
+        assert!(pc.get_jobs_full().is_empty(), "an old reading can't say how full the PC is");
         assert!(pc.get_jobs_bad());
         shown.jobs_status = JobsStatus::Unavailable;
         ThisPc::lay_out_jobs(&pc, &shown);
@@ -2445,8 +2977,8 @@ mod tests {
         assert!(pc.get_jobs_note().starts_with("Last update "));
         assert_eq!(pc.get_jobs_cpu(), "100% busy");
         assert_eq!(pc.get_jobs_gpu(), "48% busy");
-        assert_eq!(pc.get_jobs_graphics(), "11.0 / 12.0 GB");
-        assert_eq!(pc.get_jobs_cores(), "~23.8 / 24 cores");
+        assert_eq!(pc.get_jobs_graphics(), "11 of 12 GB in use");
+        assert_eq!(pc.get_jobs_cores(), "24 of 24 cores in use");
         assert!(pc.get_jobs_bad());
         assert!(!pc.get_jobs_empty());
         shown.jobs_status = JobsStatus::Ready;
@@ -2490,8 +3022,8 @@ mod tests {
             "gpu_util_pct":null,"vram_used_gb":3,"vram_total_gb":8,"coming_vram_gb":null,
             "model_server":{"processes":1,"cores":null,"vram_gb":null}
         }}"#);
-        assert_eq!(pc.get_jobs_cpu(), "~2.5 / 8 cores");
-        assert_eq!(pc.get_jobs_gpu(), "3.0 / 8.0 GB");
+        assert_eq!(pc.get_jobs_cpu(), "2.5 of 8 cores in use");
+        assert_eq!(pc.get_jobs_gpu(), "3 of 8 GB in use");
         assert_eq!(pc.get_jobs_guidance().row_count(), 1);
         assert_eq!(pc.get_jobs_guidance().row_data(0).unwrap(), "Ollama, 1 process");
 
@@ -2511,10 +3043,10 @@ mod tests {
         }}"#);
         assert_eq!(pc.get_jobs_cpu(), "0% busy");
         assert_eq!(pc.get_jobs_gpu(), "0% busy");
-        assert_eq!(pc.get_jobs_graphics(), "0.0 / 8.0 GB");
-        assert_eq!(pc.get_jobs_cores(), "~0.0 / 8 cores");
+        assert_eq!(pc.get_jobs_graphics(), "0 of 8 GB in use");
+        assert_eq!(pc.get_jobs_cores(), "0 of 8 cores in use");
         assert_eq!(pc.get_jobs_guidance().row_count(), 1);
-        assert_eq!(pc.get_jobs_guidance().row_data(0).unwrap(), "Graphics memory, 8.0 GB free after reservations");
+        assert_eq!(pc.get_jobs_guidance().row_data(0).unwrap(), "Graphics memory, 8.0 GB free after what's set aside");
 
         show(r#"{"version":1,"jobs":[],"pc":{
             "cpu_pct":-1,"cores_busy":-1,"cores_total":8,"starting_cpu_threads":0,
@@ -2542,17 +3074,15 @@ mod tests {
         assert_eq!((pc.get_jobs_running(), pc.get_jobs_paused(), pc.get_jobs_waiting()), (1, 1, 1));
         let rows = pc.get_jobs_rows();
         let waiting = rows.row_data(2).unwrap();
-        assert!(waiting.cpu.is_empty());
-        assert_eq!(waiting.ram, "–");
-        assert_eq!(waiting.vram, "Graphics memory, 3.0 GB requested");
+        assert!(waiting.using_words.is_empty());
+        assert_eq!(waiting.reserved, "3 GB graphics");
         let paused = rows.row_data(1).unwrap();
         assert_eq!(paused.state, "Paused");
         assert_eq!(paused.memory, "2.00 GB in use, 5.00 GB set aside by Windows");
-        assert!(paused.cpu.is_empty());
-        assert_eq!(paused.vram, "Graphics memory, 1.5 GB in use, 2.0 GB reserved");
+        assert_eq!(paused.until, "Paused");
+        assert_eq!(paused.using_words, "2 GB of memory, 1.5 GB of graphics memory");
         let idle = rows.row_data(0).unwrap();
-        assert_eq!(idle.cpu, "Using 0.0 processor cores");
-        assert!(idle.vram.is_empty());
+        assert!(idle.using_words.is_empty());
 
         pc.set_jobs_index(1);
         shown.jobs = Jobs::read(r#"{"version":1,"jobs":[
@@ -2564,20 +3094,102 @@ mod tests {
         assert_eq!(pc.get_jobs_chosen(), "42-100");
         let resumed = pc.get_jobs_rows().row_data(0).unwrap();
         assert_eq!(resumed.state, "Running");
-        assert_eq!(resumed.cpu, "Using 1.5 processor cores");
-        assert_eq!(resumed.vram, "Graphics memory, 2.0 GB reserved");
-        assert_eq!(resumed.ram, "–");
+        assert_eq!(resumed.using, "1.5 cores");
         assert!(resumed.memory.is_empty());
+    }
+
+    #[test]
+    fn the_top_line_says_whether_the_pc_is_full_and_what_is_next() {
+        let load = |free: f64, cpu: f64| Load { ram_total_gb: Some(32.0), ram_free_gb: Some(free), cpu_pct: Some(cpu), ..Load::default() };
+        let mut next = Some(Next { name: "Archive export", why: Some("more memory"), short: None });
+        assert_eq!(how_full(&load(3.2, 40.0), 2, next), "The PC is full, with 90% of its memory in use.");
+        assert_eq!(how_full(&load(12.0, 96.0), 2, next), "The PC is full, with its processor 96% busy.");
+        assert_eq!(how_full(&load(12.0, 40.0), 2, next), "The PC isn't full. Archive export is next, and it's waiting for more memory.");
+        next.as_mut().unwrap().short = Some((8.4, 8.39));
+        assert_eq!(how_full(&load(12.0, 40.0), 2, next), "The PC isn't full. Archive export is next, but it needs 8.4 GB and 8.3 GB is free for jobs.");
+        next = Some(Next { name: "Scene", why: Some("graphics memory"), short: Some((8.0, 7.89)) });
+        assert_eq!(how_full(&load(12.0, 40.0), 1, next), "The PC isn't full. Scene is next, but it needs 8.0 GB of graphics memory and 7.8 GB is free for jobs.");
+        assert_eq!(how_full(&load(12.0, 40.0), 0, None), "The PC has room, and nothing is waiting.");
+        assert_eq!(how_full(&Load::default(), 2, next), "", "it never guesses");
+    }
+
+    #[cfg(feature = "try")]
+    #[test]
+    fn jobs_acceptance_puts_the_most_reserved_first_and_says_until_when() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let pc = ui.global::<Pc>();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let jobs = Jobs::read(&serde_json::json!({"version":1,"pc":{"ram_total_gb":32,"ram_free_gb":12,"cores_total":24,"cpu_pct":50,"vram_total_gb":12},"jobs":[
+            {"id":"1-50","name":"small one","state":"running","asked":true,"reserved_ram_gb":2,"reserved_cpu_threads":4,"expected_end":now+600,
+             "bookings":[{"booking_id":"a","reserved_ram_gb":2,"reserved_cpu_threads":4}]},
+            {"id":"2-50","name":"helper","state":"running","asked":false,"ram_gb":0.02,"cores":0.0},
+            {"id":"3-50","name":"busy script","state":"running","asked":false,"ram_gb":0.4,"cores":1.2},
+            {"id":"4-50","name":"big one","state":"running","asked":true,"reserved_ram_gb":8.4,"reserved_vram_gb":8,"expected_end":now-300,
+             "bookings":[{"booking_id":"b","reserved_ram_gb":8.4,"reserved_vram_gb":8,"reserved_cpu_threads":1}]},
+            {"id":"line-5","name":"later one","state":"waiting","asked":true,"reserved_ram_gb":6,"waiting_for":"RAM: short"}
+        ]}).to_string()).unwrap();
+        let s = Shown { jobs, jobs_status: JobsStatus::Ready, ..Shown::default() };
+        ThisPc::lay_out_jobs(&pc, &s);
+        let rows = || pc.get_jobs_rows().iter().map(|r| (r.label.to_string(), r.reserved.to_string(), r.group, r.rank)).collect::<Vec<_>>();
+        let row = |a: &str, b: &str, group, rank| (a.to_string(), b.to_string(), group, rank);
+        let mut all = vec![row("Big one", "8.4 GB, 8 GB graphics", 0, 0), row("Small one", "4 cores, 2 GB", 0, 0),
+            row("Busy script", "–", 0, 0), row("Later one", "6 GB", 1, 1)];
+        assert_eq!(rows(), all);
+        assert_eq!((pc.get_jobs_groups(), pc.get_jobs_running(), pc.get_jobs_waiting()), (2, 3, 1));
+        let late = pc.get_jobs_rows().row_data(0).unwrap();
+        assert!(late.late && late.until == "5 min over");
+        assert!(!pc.get_jobs_rows().row_data(1).unwrap().late);
+        assert_eq!(pc.get_jobs_memory(), "10.4 of 32 GB set aside");
+        assert_eq!((pc.get_jobs_cpu(), pc.get_jobs_cpu_use()), ("5 of 24 cores set aside".into(), "12 of 24 cores in use".into()));
+        assert_eq!(pc.get_jobs_gpu(), "8 of 12 GB set aside");
+        pc.set_jobs_helpers_shown(true);
+        ThisPc::lay_out_jobs(&pc, &s);
+        all.push(row("Helper", "–", 2, 2));
+        assert_eq!(rows(), all);
+        assert_eq!(pc.get_jobs_running(), 3, "a helper isn't counted as a job");
+        assert!(pc.get_jobs_helpers_open());
+
+        // A newer queue sets room aside for a job that never asked, and counts the small helpers itself.
+        let jobs = Jobs::read(&serde_json::json!({"version":1,"small_helpers":{"count":13,"ram_gb":0.2,"cores":0.1,"text":"13 small helpers, 0.2 GB"},"jobs":[
+            {"id":"3-50","name":"busy script","state":"running","asked":false,"booked_by":"queue","reserved_ram_gb":2,"ram_gb":1.4},
+            {"id":"5-50","name":"just started","state":"running","asked":null,"booked_by":null,"ram_gb":0.6}
+        ]}).to_string()).unwrap();
+        let s = Shown { jobs, jobs_status: JobsStatus::Ready, ..Shown::default() };
+        ThisPc::lay_out_jobs(&pc, &s);
+        assert_eq!(rows(), [row("Busy script", "2 GB", 0, 0), row("Just started", "–", 0, 0)]);
+        assert_eq!(pc.get_jobs_rows().row_data(0).unwrap().reserved_words, "2 GB of memory, set aside by the queue");
+        assert_eq!(pc.get_jobs_helpers(), "13 small helpers, 0.2 GB");
+        assert!(!pc.get_jobs_helpers_open(), "there's no list of them to open");
+    }
+
+    #[test]
+    fn first_reading_shows_memory_without_inventing_rates() {
+        on_stand_ins(|w, _, _| {
+            assert!(w.seconds.moments.is_empty());
+            w.now.as_mut().unwrap().totals.card = None;
+            let initial = w.shown().unwrap();
+            assert!(!initial.tabs[0].is_empty() && initial.tabs[1..].iter().all(String::is_empty));
+            assert!(initial.network.is_empty() && !initial.rows.is_empty());
+            assert!(initial.rows.iter().all(|r| r.cells[1..].iter().all(|c| c.text.is_empty())));
+            let d = initial.detail.unwrap();
+            assert!(d.busy.is_none() && d.pieces.iter().all(|p| p.cells[1..].iter().all(|c| c.text.is_empty())));
+            for sort in [Sort::Processor, Sort::Files, Sort::Graphics] {
+                w.ask.sort = sort;
+                assert!(w.shown().is_none());
+            }
+            w.ask.sort = Sort::Memory;
+            w.look();
+            assert!(!w.shown().unwrap().tabs[1].is_empty());
+            assert_eq!(w.seconds.moments.len(), 1);
+        });
     }
 
     /// The page's worker on stand-ins, one test at a time because they share what goes wrong.
     fn on_stand_ins(test: impl FnOnce(&mut Work, &Receiver<Msg>, &std::path::Path)) {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let folder = std::env::temp_dir().join(format!("rocker-page-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        fake::start(&folder);
-        let folder = fake::folder().unwrap();
+        let folder = crate::stand_ins();
         for file in ["refuse.txt", "sent.log"] {
             let _ = std::fs::remove_file(folder.join(file));
         }

@@ -96,14 +96,17 @@ impl Desk for Real {
         let window = hwnd(id);
         // Safety: plain questions about a window. Each fails harmlessly if it has gone.
         unsafe {
-            if !IsWindow(Some(window)).as_bool() {
+            // Both callers discard invisible windows. In particular, the
+            // missed-event check sees every hidden helper on the desktop.
+            // Don't ask DWM or read its style, owner, property and class.
+            if !IsWindow(Some(window)).as_bool() || !IsWindowVisible(window).as_bool() {
                 return None;
             }
             let mut cloaked = 0u32;
             let asked = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), size_of::<u32>() as u32);
             let ex = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
             Some(Facts {
-                visible: IsWindowVisible(window).as_bool(),
+                visible: true,
                 cloaked: asked.is_ok() && cloaked != 0,
                 owned: GetWindow(window, GW_OWNER).is_ok_and(|o| !o.is_invalid()),
                 tool: ex & WS_EX_TOOLWINDOW.0 != 0,

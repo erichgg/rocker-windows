@@ -132,10 +132,24 @@ impl Handle {
         self.post(OPEN, 1);
     }
 
-    pub fn above_dock([left, top, right, bottom]: [i32; 4], scale: f32, [w, h]: [i32; 2]) -> (i32, i32) {
-        let edge = (14.0 * scale).round() as i32;
-        let above = ((14.0 + 68.0 + 8.0) * scale).round() as i32;
-        ((right - w - edge).max(left), (bottom - h - above).max(top))
+    /// The top of Rocker's taskbar where it is now: it's lower when it's one strip along the bottom than when it floats.
+    /// While it's out of sight, where it comes back to.
+    pub fn dock_top([left, _, right, bottom]: [i32; 4], scale: f32) -> i32 {
+        let floats = bottom - (61.0 * scale).round() as i32;
+        let mut at = RECT::default();
+        // SAFETY: the title ends in zero. The window is only asked where it is, and one that has gone gives an error.
+        unsafe {
+            let Ok(bar) = FindWindowW(PCWSTR::null(), w!("Rocker dock: status")) else { return floats };
+            if !IsWindowVisible(bar).as_bool() || GetWindowRect(bar, &mut at).is_err() { return floats; }
+        }
+        let here = at.left < right && at.right > left && at.top < bottom && at.top > bottom - (120.0 * scale) as i32;
+        if here { at.top } else { floats }
+    }
+
+    /// Eight above the taskbar, whose top this is, and 14 from the right.
+    pub fn above_dock([left, top, right, _]: [i32; 4], scale: f32, [w, h]: [i32; 2], bar: i32) -> (i32, i32) {
+        let [edge, gap] = [14.0, 8.0].map(|v: f32| (v * scale).round() as i32);
+        ((right - w - edge).max(left), (bar - gap - h).max(top))
     }
 
     pub(super) fn refresh(self) {

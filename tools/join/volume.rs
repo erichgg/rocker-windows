@@ -42,6 +42,8 @@ struct Held {
 
 /// A change outside the mixer, such as folding the mic list, uses the very same
 /// measurement and placement history as the next audio update.
+// desk-try has no mic list, so it never asks for this.
+#[allow(dead_code)]
 pub fn remeasure() {
     if let Some(v) = STATE.with(|s| s.borrow().clone()) {
         let fit = v.after.borrow().clone();
@@ -69,7 +71,7 @@ pub fn start_while(ui: &DeskWindow, log: Log, active: Arc<AtomicBool>) -> (Sound
             }
         }
         let active = active.clone();
-        let _ = window.upgrade_in_event_loop(move |_| {
+        let _ = super::steady::show(&window, move |_| {
             if !active.load(Ordering::Acquire) { return; }
             if let Some(v) = STATE.with(|s| s.borrow().clone()) {
                 v.pictures(new);

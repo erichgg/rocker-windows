@@ -13,6 +13,7 @@ pub mod explorer;
 pub mod find;
 pub mod icons;
 pub mod names;
+pub mod page;
 pub mod pages;
 pub mod peek;
 pub mod preview;

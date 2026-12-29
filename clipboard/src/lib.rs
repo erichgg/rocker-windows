@@ -29,6 +29,8 @@ pub trait Host: Send + Sync {
     fn log(&self, line: &str);
     /// The tray may have a shortcut that depends on clipboard history being on.
     fn history_changed(&self) {}
+    /// A visible page may need a new list. No contents leave the keeper here.
+    fn rows_changed(&self) {}
 }
 
 /// What Enter does. The tests have a stand-in.

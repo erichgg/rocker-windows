@@ -212,12 +212,13 @@ fn first_size(lines: usize, room: f32) -> [f32; 2] {
 fn open(mic: Handle, view: View, at: (i32, i32), made: Option<Made>, log: Log, source: Source) -> Result<(), String> {
     let (work, scale) = screen(at);
     let dock = at == Handle::DOCK;
+    let bar = Handle::dock_top(work, scale);
     let place = move |size: [f32; 2]| {
         let size = size.map(|v| (v * scale).round() as i32);
-        let point = if dock { Handle::above_dock(work, scale, size) } else { beside(at, size, work, (GAP * scale) as i32) };
+        let point = if dock { Handle::above_dock(work, scale, size, bar) } else { beside(at, size, work, (GAP * scale) as i32) };
         (point, size.map(|v| v as u32))
     };
-    let room = (work[3] - work[1]) as f32 / scale - if dock { 90.0 + GAP } else { 2.0 * GAP };
+    let room = if dock { (bar - work[1]) as f32 / scale - 8.0 - GAP } else { (work[3] - work[1]) as f32 / scale - 2.0 * GAP };
     // The toolkit asks where it goes when it's made, which is before it can say how tall it is.
     let (to, size) = place(first_size(view.words.lines.len(), room));
     stage::place_next([to.0, to.1], size);
@@ -377,8 +378,8 @@ mod tests {
 
     #[test]
     fn both_panels_leave_eight_above_the_dock_and_fourteen_on_the_right() {
-        assert_eq!(Handle::above_dock([0, 0, 1920, 1080], 1.0, [300, 400]), (1606, 590));
-        assert_eq!(Handle::above_dock([0, 0, 2560, 1440], 1.5, [450, 600]), (2089, 705));
+        assert_eq!(Handle::above_dock([0, 0, 1920, 1080], 1.0, [300, 400], 1032), (1606, 624));
+        assert_eq!(Handle::above_dock([0, 0, 2560, 1440], 1.5, [450, 600], 1348), (2089, 736));
     }
 
     #[test]

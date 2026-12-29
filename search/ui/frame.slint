@@ -99,7 +99,14 @@ export component Field inherits Rectangle {
 // Orange is what Enter does, and it's only ever on the chosen row.
 export component Go inherits Rectangle {
     in property <string> text;
+    // The row it's for. Its words can change during a press, and that's still the same press.
+    in property <int> row-id;
+    in property <string> feedback;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.feedback != "" ? root.feedback : root.text;
+    accessible-live-region: root.feedback != "" ? AccessibleLiveness.polite : AccessibleLiveness.off;
+    accessible-action-default => { root.clicked(); }
     width: T.rem * 1.8 + verb.preferred-width + key.preferred-width;
     height: T.rem * 1.75;
     border-radius: T.rem * 0.35;
@@ -108,6 +115,8 @@ export component Go inherits Rectangle {
     border-color: T.edge;
     verb := Bold {
         x: T.rem * 0.6;
+        accessible-role: none;
+        visible: root.feedback == "";
         width: self.preferred-width;
         height: 100%;
         color: T.on-hot;
@@ -115,17 +124,30 @@ export component Go inherits Rectangle {
     }
     key := Txt {
         x: verb.x + verb.width + T.rem * 0.6;
+        accessible-role: none;
+        visible: root.feedback == "";
         width: self.preferred-width;
         height: 100%;
         color: T.on-hot;
         font-size: max(14px, T.rem * 0.9);
         text: "Enter";
     }
+    // Leave the verb and shortcut in charge of the width throughout.
+    if root.feedback != "": Bold {
+        accessible-role: none;
+        accessible-live-region: off;
+        accessible-label: "";
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        color: T.on-hot;
+        text: root.feedback;
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
-        property <string> pressed-verb;
-        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pressed-verb = root.text; } }
-        clicked => { if (self.pressed-verb == root.text) { root.clicked(); } }
+        property <int> pressed-id;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pressed-id = root.row-id; } }
+        clicked => { if (self.pressed-id == root.row-id) { root.clicked(); } }
     }
 }
 
@@ -133,6 +155,9 @@ export component Go inherits Rectangle {
 export component Slot inherits Rectangle {
     in property <bool> on;
     in property <string> label;
+    // What the row is about. The label also says things that change, such as "Open" or "1 minute ago", so two presses
+    // on one row are matched by this.
+    in property <int> row-id;
     in property <int> number;
     in property <int> count;
     callback picked();
@@ -152,10 +177,26 @@ export component Slot inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         // A refresh can replace a row while the mouse button is down.
-        property <string> pressed-label;
-        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pressed-label = root.label; } }
-        clicked => { if (self.pressed-label == root.label) { root.picked(); } }
-        double-clicked => { if (self.pressed-label == root.label) { root.opened(); } }
+        property <int> pressed-id;
+        // A pointer exit between clicks resets Slint's count, even on the same row.
+        // Only a completed click can start a pair. The next one consumes it.
+        property <int> last-click;
+        property <int> press;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.press = T.row-press(self.pressed-id == root.row-id ? self.last-click : 0,
+                    self.pressed-x / 1px, self.pressed-y / 1px);
+                self.last-click = 0;
+                self.pressed-id = root.row-id;
+            }
+        }
+        clicked => {
+            if (self.pressed-id == root.row-id) {
+                self.last-click = self.press;
+                root.picked();
+                if (self.press < 0 && self.pressed-id == root.row-id) { root.opened(); }
+            }
+        }
     }
     @children
 }

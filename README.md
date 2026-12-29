@@ -1,22 +1,35 @@
 # Rocker for Windows
 
-**Rocker is free.** It puts seven tools in one Windows app. This is a source release under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`). You'll need to build it first.
+**Rocker is free.** It brings eight tools together in one Windows app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
 
-Click Rocker's icon by the clock with either mouse button to open **Quick controls**. Adjust the volume there, or choose **Open Rocker** for the full window. Click the icon again to close the panel.
+![Running now: an hour of memory use, and the list of apps under it](docs/running-now.png)
 
-The window opens on **Running now**. Use the list on the left to switch pages, open tools, or change **Settings**. In a narrow window, point to an icon to see its name.
+The pictures here use made-up readings.
+
+Click Rocker's icon by the clock with either mouse button to open **Quick controls**. Adjust the volume and switch Wi-Fi or Bluetooth there, or choose **Open** beside **Rocker app** for the full window. Click the icon again, or the X, to close the panel.
+
+<img src="docs/quick-controls.png" width="370" alt="Quick controls: volume, Wi-Fi, Bluetooth, and the way to the full window">
+
+The window opens on **Running now**. The list on the left starts with **Search** and **Clipboard history**. **Settings** is at the bottom. In a narrow window, point to an icon to see its name.
 
 | Tool | Where to start |
 |---|---|
 | Running now | See which apps are using the most memory or processor time. Choose **Startup** to see what starts with Windows. |
-| Storage | Compare saved scans of your C drive. [Set up your first scan](#set-up-storage) to see the figures. |
+| Storage | See what grew, what shrank, and the biggest folders and files on your drives. [It scans by itself](#set-up-storage) the first time you open it. |
 | Installed apps | Check an app's size, when it last ran, and whether it starts with Windows. |
-| Search | Select **Search** and turn on its shortcut. Use Alt+Space to find apps, files, and settings. If another app has that shortcut, Rocker tries Ctrl+Alt+Space. |
-| Clipboard | In the installed copy, choose **Clipboard** or press Ctrl+Alt+V to open your history. |
+| Search | Select **Search** and switch it on. It finds apps, files, and settings, in the window or from anywhere with Alt+Space. If another app has that shortcut, Rocker tries Ctrl+Alt+Space. |
+| Clipboard history | In the installed copy, choose **Clipboard history** in the window, or press Ctrl+Alt+V from anywhere. |
 | Volume | Open **Quick controls** to change the volume for one app or for everything. |
-| Mic | Turn on **Microphone icon by the clock** under **Settings > General**. You can then see who's listening and mute your microphones from **Quick controls**. |
+| Wi-Fi and Bluetooth | Switch either one on or off from **Quick controls**. Click its name for Windows' own page. |
+| Mic | Turn on **Mic controls and tray icon** under **Settings > General**. You can then see which apps have a microphone open and mute your microphones from **Quick controls**. |
+
+![Installed apps: each app's size, when it was last opened, and whether it starts with Windows](docs/installed-apps.png)
 
 **Clipboard history is off by default.** If you turn it on, Rocker can save sensitive text you copy, including passwords that look like ordinary text.
+
+In **Settings > Shortcuts**, you can also turn on **Clipboard history with Win+V**. You'll need Rocker's clipboard history on and its tray app running. This shortcut turns off Windows clipboard history and may clear old copies. Turning it off gives Win+V back to Windows but won't bring back copies Windows cleared.
+
+The same page lets you set a shortcut to switch sound outputs and turn on file previews. With previews on, select a file in File Explorer or on the desktop. Press Space to preview it and Space again to close it.
 
 The public build leaves out lights, mouse controls, Jobs, and the Theme page. The installer skips the dock and starter. It leaves Ctrl+Shift+Esc alone. No personal profiles ship with the source.
 
@@ -43,21 +56,29 @@ To update, close Rocker's window and repeat the build and install from the newer
 
 Run the installer with `-Undo` to restore the previous public build if there's one saved.
 
-**Uninstalling deletes history**, including saved clipboard entries. Run the installer with `-Uninstall` to remove Rocker and keep your settings and log. Add `-Everything` only if you also want to delete the remaining Rocker data folder.
+**Uninstalling deletes history**, including saved clipboard entries and Storage's scans. Run the installer with `-Uninstall` to remove Rocker and keep your settings and log. Rocker lists any files it didn't create and leaves them alone.
+
+Add `-Everything` only if you also want to delete the whole Rocker data folder, whatever's in it. Add `-DryRun` first to see which folder that is.
 
 ## Set up Storage
 
-Rocker reads saved scans. It doesn't schedule them. In a PowerShell window without administrator rights, run this from the source folder to scan your C drive and save the result.
+The first time you open **Storage**, Rocker scans your C drive and shows its progress. It reads file information without opening documents and saves the results locally. You don't need administrator rights. If Windows won't let your account read some folders, **Not read** names each one.
 
-```powershell
-$scans = Join-Path $env:LOCALAPPDATA 'Rocker\disk-scans'
-.\app\target\release\rocker-cli.exe scan C:\ --out $scans
-$scans
-```
+After that the page keeps itself up to date. Each time you open it, it shows what it has and then reads the folders that changed, or the whole drive when reading only those might miss something. That's the case when Windows no longer has the list of changes, or when your account can read a folder it couldn't before, or the other way round.
 
-Exit Rocker from **Quick controls**. Open `%LOCALAPPDATA%\Rocker\settings.json` or create it if it's missing. Set `disk_scans` to the folder path printed above. Use forward slashes or double each backslash in the JSON string.
+Rocker also scans about once a week while it runs by the clock. It stays behind your other programs, and waits while a full-screen program is in front or memory is short. On battery it doesn't start by itself. **Scan now** is on every tab, and works on battery too.
 
-Reopen Rocker and choose **Storage**. Run the scan again on another day to compare the two dates.
+**Unaccounted space** is the difference between what Windows reports as used and what Rocker counted. Point at it to see estimates for the Windows file table and list of changes. Restore points that your account can't read and deleted files that programs still have open can also take up space here.
+
+When a folder could be read in one scan and not in the other, its change says **Unknown** and is in no total.
+
+If your PC has more than one drive in it, there's a button for each at the top right. A drive is first scanned when you pick it, and each keeps its own scans. Network drives, memory sticks, and discs aren't listed.
+
+**Biggest folders** is there after the first scan. It lists up to 50, and none of them is inside another: a folder that only leads to the big ones, such as `C:\Users`, is left out and they're listed instead. **Biggest files** lists 50 files, with a button that shows each one in File Explorer. Storage doesn't delete the files it scans. What grew and what shrank shows from the second day you scan on.
+
+Rocker saves scans in `%LOCALAPPDATA%\Rocker\storage`. For each drive, Rocker keeps the latest one and one a week for a year, and then lets the oldest go. It never deletes or replaces a file there that it didn't write, and uninstalling leaves those too, unless you add `-Everything`.
+
+The optional `disk_scans` setting lets you show scans you saved in another folder. Rocker never writes in that folder.
 
 ## Script Rocker
 
@@ -75,7 +96,7 @@ From the repository root, use the console executable built in `app\target\releas
 
 Add `--check search` to run the Search diagnostic. Other checks are `pc`, `clipboard`, `mic`, `volume`, `disk`, `apps`, and `all`. Use `pc` for **Running now**, `disk` for **Storage**, and `apps` for **Installed apps**. Diagnostics use the default profile and can read local state.
 
-If `disk_scans` isn't set, `disk` returns `not set up`. That alone won't make `ok` false.
+Before the first scan, `disk` returns `not set up`. That alone won't make `ok` false.
 
 For a disk scan, pass the folder you intend to inspect. Add `--json` for a structured report and `--out` only to save the scan. Exit 4 means the scan finished with unreadable entries.
 
@@ -86,5 +107,7 @@ In the installer's JSON output, check `installed.registered` for Windows registr
 ## Report a problem
 
 Use the [problem form](.github/ISSUE_TEMPLATE/problem.yml) as a guide. Include your Rocker version, your Windows version, and the steps that led to the problem. Review any status output before sharing it. Follow [SECURITY.md](SECURITY.md) for sensitive reports.
+
+To send a fix, start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 See [third-party notices](THIRD-PARTY.md) for the fonts, icons, and code used in Rocker.

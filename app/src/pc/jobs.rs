@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::Key;
 
@@ -18,12 +19,187 @@ pub struct Jobs {
     #[serde(default)]
     pub pc: Load,
     pub line: Option<String>,
+    /// What an older queue calls its reservations. Only read when `reservations` isn't there.
     pub quiet: Option<Vec<Quiet>>,
+    #[serde(default)]
+    pub reservations: Told<Reservation>,
+    #[serde(default, deserialize_with = "loose")]
+    pub last_reservation: Option<LastReservation>,
+    /// What T3 Code will start by itself. Nothing is reserved for these.
+    #[serde(default)]
+    pub starts: Told<Start>,
     pub jobs: Vec<Job>,
     #[serde(skip)]
     pub unknown_states: usize,
     #[serde(default)]
     pub chats: Vec<Chat>,
+    #[serde(default)]
+    pub small_helpers: Option<SmallHelpers>,
+}
+
+/// A list only a newer queue sends. Not sent, can't be read, and nothing in it are three answers, and the page says each.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Told<T> {
+    #[default]
+    NotSent,
+    Unreadable,
+    Rows {
+        rows: Vec<T>,
+        /// How many more there are that make no sense.
+        damaged: usize,
+    },
+}
+
+impl<T> Told<T> {
+    pub fn sent(&self) -> bool {
+        !matches!(self, Told::NotSent)
+    }
+
+    pub fn rows(&self) -> &[T] {
+        if let Told::Rows { rows, .. } = self { rows } else { &[] }
+    }
+}
+
+// Decision: One bad reservation must not hide the jobs, so nothing in here fails the whole report.
+impl<'de, T: DeserializeOwned + Sentence> Deserialize<'de> for Told<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let serde_json::Value::Array(all) = serde_json::Value::deserialize(d)? else { return Ok(Told::Unreadable) };
+        let count = all.len();
+        let rows: Vec<T> = all.into_iter().filter_map(|row| serde_json::from_value(row).ok()).filter(|row: &T| row.text().is_some()).collect();
+        let damaged = count - rows.len();
+        Ok(if rows.is_empty() && damaged > 0 { Told::Unreadable } else { Told::Rows { rows, damaged } })
+    }
+}
+
+/// The queue's own finished sentence. A row without one can't be shown.
+pub trait Sentence {
+    fn text(&self) -> Option<&str>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Reservation {
+    #[serde(deserialize_with = "loose")]
+    pub text: Option<String>,
+    #[serde(rename = "for", deserialize_with = "loose")]
+    pub reason: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub whole_pc: Option<bool>,
+    #[serde(deserialize_with = "loose")]
+    pub cores: Option<f64>,
+    #[serde(deserialize_with = "loose")]
+    pub ram_gb: Option<f64>,
+    #[serde(deserialize_with = "loose")]
+    pub vram_gb: Option<f64>,
+    #[serde(deserialize_with = "loose")]
+    pub start: Option<f64>,
+    #[serde(deserialize_with = "loose")]
+    pub end: Option<f64>,
+    /// "set" until its time comes, "waiting" while its program isn't running, and "in_use".
+    #[serde(deserialize_with = "loose")]
+    pub state: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub chat_info: Option<Chat>,
+    #[serde(deserialize_with = "loose")]
+    pub lead: Option<Chat>,
+    #[serde(deserialize_with = "loose")]
+    pub project: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub machine: Option<String>,
+}
+
+impl Sentence for Reservation {
+    fn text(&self) -> Option<&str> {
+        known(&self.text)
+    }
+}
+
+impl Reservation {
+    pub fn purpose(&self) -> Option<&str> {
+        known(&self.reason)
+    }
+
+    pub fn chat_title(&self) -> Option<&str> {
+        known(&self.chat_info.as_ref()?.title)
+    }
+
+    pub fn lead_title(&self) -> Option<&str> {
+        distinct_lead(self.lead.as_ref()?, self.chat_info.as_ref())
+    }
+
+    pub fn project(&self) -> Option<&str> {
+        known(&self.project)
+    }
+
+    pub fn starts(&self) -> Option<u64> {
+        moment(self.start)
+    }
+
+    pub fn ends(&self) -> Option<u64> {
+        moment(self.end)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LastReservation {
+    #[serde(deserialize_with = "loose")]
+    pub text: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub ended: Option<f64>,
+}
+
+impl LastReservation {
+    pub fn text(&self) -> Option<&str> {
+        known(&self.text)
+    }
+
+    pub fn ended(&self) -> Option<u64> {
+        moment(self.ended)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Start {
+    #[serde(deserialize_with = "loose")]
+    pub title: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub text: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub start: Option<f64>,
+    #[serde(deserialize_with = "loose")]
+    pub repeats: Option<bool>,
+    /// None opens a new chat, so a chat that can't be read has to fail the row instead.
+    pub chat: Option<Chat>,
+    #[serde(deserialize_with = "loose")]
+    pub project: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub machine: Option<String>,
+}
+
+impl Sentence for Start {
+    fn text(&self) -> Option<&str> {
+        known(&self.text)
+    }
+}
+
+impl Start {
+    pub fn title(&self) -> Option<&str> {
+        known(&self.title)
+    }
+
+    pub fn starts(&self) -> Option<u64> {
+        moment(self.start)
+    }
+
+    pub fn from(&self) -> String {
+        let project = known(&self.project);
+        match &self.chat {
+            Some(chat) => known(&chat.title).or(project).unwrap_or("T3 Code").into(),
+            None => project.map_or_else(|| "A new chat".into(), |p| format!("A new chat in {p}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -54,9 +230,14 @@ impl Quiet {
     }
 
     pub fn upcoming(&self, now: f64) -> Option<(f64, f64)> {
+        self.times().filter(|(_, end)| *end > now)
+    }
+
+    /// None when it doesn't say, or says something that can't be.
+    pub fn times(&self) -> Option<(f64, f64)> {
         let (start, end) = (self.start?, self.end?);
         // Stay inside the range of Windows FILETIME before converting to local time.
-        (start >= 0.0 && start < end && end > now && end < 253_402_300_800.0).then_some((start, end))
+        (start >= 0.0 && start < end && end < 253_402_300_800.0).then_some((start, end))
     }
 }
 
@@ -152,12 +333,16 @@ pub struct Job {
     pub chat: Option<Chat>,
     pub lead: Option<Chat>,
     pub asked: Option<bool>,
+    /// "chat" asked for its room, or "queue" when it never did and the queue set some aside by itself.
+    pub booked_by: Option<String>,
     pub booking_id: Option<String>,
     pub reserved_since: Option<f64>,
     pub expected_end: Option<f64>,
     pub reserved_ram_gb: Option<f64>,
     pub reserved_commit_gb: Option<f64>,
     pub reserved_vram_gb: Option<f64>,
+    pub reserved_cpu_threads: Option<f64>,
+    pub bookings: Option<Vec<Booking>>,
     pub seconds: Option<f64>,
     pub ram_gb: Option<f64>,
     pub commit_gb: Option<f64>,
@@ -168,6 +353,33 @@ pub struct Job {
     pub over_gb: Option<f64>,
     pub place: Option<u32>,
     pub waiting_for: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub machine: Option<String>,
+}
+
+/// The programs too small for a row of their own, as the queue says it: "13 small helpers, 0.2 GB".
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SmallHelpers {
+    pub text: Option<String>,
+}
+
+/// One thing the queue set aside. A job that starts others can hold several, and two rows can share one.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Booking {
+    pub booking_id: Option<String>,
+    pub reserved_ram_gb: Option<f64>,
+    pub reserved_vram_gb: Option<f64>,
+    pub reserved_cpu_threads: Option<f64>,
+}
+
+/// All that running jobs have reserved. None is something the queue doesn't report, which isn't the same as nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reserved {
+    pub ram_gb: Option<f64>,
+    pub vram_gb: Option<f64>,
+    pub cores: Option<f64>,
 }
 
 // Some providers sample between seconds. Only this display timestamp may
@@ -180,6 +392,16 @@ fn sample_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D:
             Err(serde::de::Error::custom("invalid queue timestamp"))
         }
     }).transpose()
+}
+
+/// Whatever isn't what it should be is unknown, and the rest of the row still counts.
+fn loose<'de, T: DeserializeOwned, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+/// A time that Windows can turn into a local one.
+fn moment(seconds: Option<f64>) -> Option<u64> {
+    seconds.filter(|s| *s > 0.0 && *s < 253_402_300_800.0).map(|s| s as u64)
 }
 
 /// A present but null reason is a missing answer. A whole queue with no
@@ -315,6 +537,12 @@ impl Job {
         self.state.as_deref() == Some("waiting")
     }
 
+    /// A program with nothing reserved that's too small to matter: under a quarter of a GB and half a core.
+    pub fn is_small_helper(&self) -> bool {
+        self.runs() && !self.paused() && self.asked == Some(false) && self.reserved_ram_gb.is_none()
+            && self.ram_gb.is_none_or(|gb| gb < 0.25) && self.cores.is_none_or(|n| n < 0.5)
+    }
+
     pub fn paused(&self) -> bool {
         self.runs() && self.paused == Some(true)
     }
@@ -407,6 +635,16 @@ impl Job {
             return String::new();
         }
         let Some(why) = self.wait_reason() else { return "The queue didn't give a reason.".into() };
+        // The reservation's own sentence, and then what's short beside it. It's the same sentence as in the reservations.
+        if why.starts_with("Reserved for ") {
+            return match why.split_once(". This doesn't fit in what's left: ") {
+                Some((reserved, short)) => {
+                    let rest = Job { waiting_for: Some(short.into()), ..self.clone() };
+                    format!("{reserved}. {}", rest.plain_wait())
+                }
+                None => format!("{}.", why.trim_end_matches('.')),
+            };
+        }
         if let Some(rest) = why.strip_prefix("VRAM: ") {
             // This is what the gate still had free after other reservations.
             // Subtracting the card counters here can overstate that amount.
@@ -455,6 +693,9 @@ impl Job {
                 && let Some((left, profile)) = rest.split_once(" GB, profile ")
                 && let Some((_, reserve)) = profile.split_once(" keeps ")
             {
+                if left.starts_with('-') {
+                    return format!("It needs {need} GB of memory and only {free} GB is free.");
+                }
                 return format!("It needs {need} GB of memory. That would leave {left} GB of the {free} GB available, but the queue keeps {reserve}.");
             }
         }
@@ -470,9 +711,9 @@ impl Job {
             "GPU" if detail.starts_with("no readings") => "The queue can't check the graphics card.",
             "GPU" => "The graphics card is too busy.",
             "GPU temperature" => "The graphics card needs to cool down.",
-            "line" if detail.contains("spacing starts") => "The queue is staggering starts after quiet time.",
-            "line" if detail.contains("retrying after quiet time") => "The queue is checking again now that quiet time has ended.",
-            "line" if detail.contains("first retry") => "An earlier job gets the first turn after quiet time.",
+            "line" if detail.contains("spacing starts") => "The queue is spacing out the starts after a reservation.",
+            "line" if detail.contains("retrying after") => "The queue is checking again now that a reservation has ended.",
+            "line" if detail.contains("first retry") => "An earlier job gets the first turn after a reservation.",
             "line" => "An earlier job needs the available space first.",
             "starting" => "The queue is already running or starting as many jobs of this kind as it allows.",
             "cap" => "This request is for more jobs than the queue allows at once.",
@@ -481,13 +722,16 @@ impl Job {
             "background" if detail.contains("graphics card") => "Another job is using the graphics card.",
             "background" if detail.contains("rendering or recording") => "Another program may be rendering or recording.",
             "background" => "These background jobs run one at a time.",
-            "quiet" => "It needs to wait until quiet time ends.",
+            "quiet" | "reserved" => "The PC is reserved for someone else.",
             _ => "The queue gave another reason. See Queue details.",
         }.into()
     }
 
     pub fn waiting_on(&self) -> Option<&'static str> {
         let why = self.wait_reason()?;
+        if why.starts_with("Reserved for ") {
+            return Some("a reservation to end");
+        }
         Some(match why.split(':').next()? {
             "RAM" | "commit" | "commit charge" => "more memory",
             "VRAM" => "graphics memory",
@@ -496,10 +740,29 @@ impl Job {
             "disk" => "disk space",
             "already running" => "another program to close",
             "line" => "an earlier job",
-            "quiet" => "quiet time",
+            "quiet" | "reserved" => "a reservation to end",
             "starting" | "background" => "a turn",
             _ => return None,
         })
+    }
+
+    /// The memory it needs, and what's free for jobs once the queue has kept its own share back. Both in GB. It's the
+    /// graphics card's when `waiting_on` says so.
+    pub fn short_of(&self) -> Option<(f64, f64)> {
+        let why = self.wait_reason()?;
+        let (_, rest) = why.strip_prefix("RAM: ").or_else(|| why.strip_prefix("VRAM: "))?.split_once("1 x ")?;
+        let (need, rest) = rest.split_once(" GB ")?;
+        let (left, kept) = if let Some(rest) = rest.strip_prefix("reservation leaves ") {
+            let (left, rest) = rest.split_once(" GB")?;
+            (left, rest.split_once(" keeps ")?.1)
+        } else {
+            let (left, rest) = rest.strip_prefix("would leave ")?.split_once(" GB")?;
+            (left, rest.split_once("under the ")?.1)
+        };
+        let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        let (need, left, kept) = (number(need)?, number(left)?, number(kept.split_once(" GB")?.0)?);
+        let room = need + left - kept;
+        (need > 0.0 && room < need).then_some((need, room.max(0.0)))
     }
 
     pub fn age(&self) -> Option<String> {
@@ -534,6 +797,10 @@ impl Job {
         }
     }
 
+    pub fn machine(&self) -> Option<&str> {
+        known(&self.machine)
+    }
+
     /// The chat title and project, or whichever one is known.
     pub fn whose(&self) -> String {
         [self.title(), self.project().filter(|p| Some(*p) != self.title())].into_iter().flatten().collect::<Vec<_>>().join(", ")
@@ -546,6 +813,45 @@ impl Jobs {
         // Preserve the source order among running jobs and among ties.
         jobs.sort_by_key(|j| (j.waits(), j.paused(), j.position().unwrap_or(u32::MAX)));
         jobs
+    }
+
+    /// What's in use first, then what holds nobody up, then what's coming.
+    pub fn reservations_in_order(&self) -> Vec<&Reservation> {
+        let mut all: Vec<_> = self.reservations.rows().iter().collect();
+        all.sort_by_key(|r| {
+            let state = match r.state.as_deref() { Some("in_use") => 0, Some("waiting") => 1, _ => 2 };
+            (state, r.starts().unwrap_or(u64::MAX))
+        });
+        all
+    }
+
+    pub fn reserved(&self) -> Reserved {
+        let mut all = Reserved::default();
+        let mut seen = HashSet::new();
+        let mut add = |ram: Option<f64>, vram: Option<f64>, cores: Option<f64>| {
+            for (sum, value) in [(&mut all.ram_gb, ram), (&mut all.vram_gb, vram), (&mut all.cores, cores)] {
+                if let Some(n) = value.filter(|n| n.is_finite() && *n >= 0.0) { *sum = Some(sum.unwrap_or(0.0) + n); }
+            }
+        };
+        for job in self.jobs.iter().filter(|j| j.runs()) {
+            let held = job.bookings.as_deref().unwrap_or_default();
+            for b in held {
+                if known(&b.booking_id).is_none_or(|id| seen.insert(id)) {
+                    add(b.reserved_ram_gb, b.reserved_vram_gb, b.reserved_cpu_threads);
+                }
+            }
+            if held.is_empty() && job.booking().is_none_or(|id| seen.insert(id)) {
+                add(job.reserved_ram_gb, job.reserved_vram_gb, job.reserved_cpu_threads);
+            }
+        }
+        all
+    }
+
+    /// Whether the report covers more than one PC. Naming the only one there is would say nothing.
+    pub fn several_machines(&self) -> bool {
+        let all = self.jobs.iter().map(|j| &j.machine).chain(self.reservations.rows().iter().map(|r| &r.machine))
+            .chain(self.starts.rows().iter().map(|s| &s.machine));
+        all.filter_map(known).collect::<HashSet<_>>().len() > 1
     }
 
     pub fn unsupported_version(text: &str) -> bool {
@@ -636,6 +942,24 @@ pub(super) mod tests {
         "other_ram_gb": 9.8, "problems": []}"#;
 
     #[test]
+    fn what_a_job_needs_and_what_is_free_for_it_come_from_the_queues_own_figures() {
+        let mut job = Job { state: Some("waiting".into()), ..Job::default() };
+        let mut said = |why: &str| {
+            job.waiting_for = Some(why.into());
+            job.short_of().map(|(need, room)| (format!("{need:.2}"), format!("{room:.2}")))
+        };
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(said("RAM: 9.23 GB available, 1 x 8.4 GB reservation leaves 0.83 GB, profile 'swarm' keeps 3.2 GB free"), pair("8.40", "6.03"));
+        assert_eq!(said("RAM: 7.8 GB available and 3.148228 GB still coming to jobs just admitted, so 1 x 3.0 GB would leave 1.651772 GB, under the 2 GB floor"),
+            pair("3.00", "2.65"));
+        assert_eq!(said("RAM: 1 GB available, 1 x 8 GB reservation leaves -7 GB, profile 'swarm' keeps 3.2 GB free"), pair("8.00", "0.00"));
+        assert_eq!(said("VRAM: 7.99 GB free after what running jobs have booked, 1 x 8.0 GB reservation leaves -0.01 GB, profile 'swarm' keeps 0.1 GB free"), pair("8.00", "7.89"));
+        for why in ["RAM: short", "CPU threads: 1 idle, 1 x 1 reservation leaves 0, profile 'swarm' keeps 2 free", "line: another asked first"] {
+            assert_eq!(said(why), None, "{why}");
+        }
+    }
+
+    #[test]
     fn what_is_not_known_is_left_out() {
         let j = Jobs::read(SAMPLE).unwrap();
         let labels = j.labels();
@@ -659,6 +983,41 @@ pub(super) mod tests {
         assert!(old.accepts(&report(Some(now)), now, 20));
         assert!(!Jobs::default().accepts(&report(Some(1)), now, 20));
         assert!(Jobs::default().accepts(&report(None), now, 20));
+    }
+
+    #[test]
+    fn a_list_that_isnt_sent_cant_be_read_or_is_empty_are_three_answers() {
+        let read = |more: &str| Jobs::read(&format!(r#"{{"version":1,"jobs":[{{"id":"1-30","state":"running"}}]{more}}}"#)).unwrap();
+        let old = read("");
+        assert!(!old.reservations.sent() && !old.starts.sent() && old.last_reservation.is_none());
+        for bad in ["null", "7", r#""soon""#, "{}", "[7]", "[{}]", r#"[{"text":""}]"#, r#"[{"text":5}]"#] {
+            let jobs = read(&format!(r#","reservations":{bad},"starts":{bad},"last_reservation":{bad}"#));
+            assert_eq!((&jobs.reservations, &jobs.starts), (&Told::Unreadable, &Told::Unreadable), "{bad}");
+            assert!(jobs.last_reservation.is_none_or(|last| last.text().is_none()), "{bad}");
+            assert_eq!(jobs.jobs.len(), 1, "a damaged list never hides the jobs: {bad}");
+        }
+        let empty = read(r#","reservations":[],"starts":[]"#);
+        assert_eq!(empty.reservations, Told::Rows { rows: vec![], damaged: 0 });
+        let some = read(r#","reservations":[{"text":"Reserved for Trestle until 23:12","cores":"eight","ram_gb":6,"start":-4,"end":1e300,"lead":7},{"text":null}],
+            "starts":[{"text":"Set to start at 05:00","chat":null,"project":"Garden"},{"text":"Set to start at 06:00","chat":"a"}]"#);
+        let Told::Rows { rows, damaged: 1 } = &some.reservations else { panic!("{:?}", some.reservations) };
+        assert_eq!((rows[0].cores, rows[0].ram_gb, rows[0].starts(), rows[0].ends(), rows[0].lead_title()), (None, Some(6.0), None, None, None));
+        let Told::Rows { rows, damaged: 1 } = &some.starts else { panic!("{:?}", some.starts) };
+        assert_eq!(rows[0].from(), "A new chat in Garden", "and a chat that can't be read isn't a new one");
+    }
+
+    #[test]
+    fn a_job_behind_a_reservation_gets_the_reservations_own_sentence() {
+        let said = |why: &str| {
+            let job = Job { state: Some("waiting".into()), waiting_for: Some(why.into()), ..Job::default() };
+            (job.plain_wait(), job.waiting_on())
+        };
+        let whole = "Reserved for Trestle's demo until 23:12. Still finishing: Atlas and Tests";
+        assert_eq!(said(whole), (format!("{whole}."), Some("a reservation to end")));
+        let part = "Reserved for Trestle's demo until 23:12, with 8 cores and 6 GB of memory";
+        for short in ["RAM: 6.7 GB available; this job requests 8.0 GB", "RAM: 6.7 GB available, 1 x 8.0 GB reservation leaves -1.3 GB, profile 'swarm' keeps 3.2 GB free"] {
+            assert_eq!(said(&format!("{part}. This doesn't fit in what's left: {short}")).0, format!("{part}. It needs 8.0 GB of memory and only 6.7 GB is free."));
+        }
     }
 
     #[test]
@@ -774,7 +1133,7 @@ pub(super) mod tests {
             ("disk: 10 GB free", "free space"),
             ("background: a program is using the graphics card", "graphics card"),
             ("RAM: 4 GB available, 1 GB for agents starting, 2 GB requested, 3 GB kept free", "new agents need 1 GB"),
-            ("quiet: time booked", "quiet time"),
+            ("quiet: time booked", "PC is reserved"),
             ("future: experimental", "Queue details"),
         ] {
             let job = Job { state: Some("waiting".into()), waiting_for: Some(raw.into()), ..Job::default() };

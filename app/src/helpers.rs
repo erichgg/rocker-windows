@@ -148,6 +148,7 @@ impl desk_search::Host for Things {
 
     fn start_visibility(&self, shown: bool) {
         crate::tray::start_visibility(shown);
+        if !shown { crate::pickers::search_changed(); }
     }
 }
 
@@ -168,7 +169,12 @@ impl desk_clipboard::Host for ClipLog {
         self.0.log().line(line);
     }
 
+    fn rows_changed(&self) {
+        crate::pickers::changed();
+    }
+
     fn history_changed(&self) {
+        self.rows_changed();
         if self.1 != 0 {
             // SAFETY: a notification without pointers to the tray which owns this clipboard.
             unsafe { PostMessageW(self.1 as HWND, WIN_V_CHECK, 0, 0) };
@@ -193,6 +199,9 @@ fn start_clips(engine: &Arc<Engine>, window: HWND) -> Option<Clipboard> {
     if desk_control::fake::folder().is_some() {
         use desk_clipboard::win::{Back, Station};
 
+        if engine.home().join("picker-fixture.txt").is_file() {
+            return Some(search_fixture::history(&folder, log));
+        }
         // A private Windows station also moves every popup off the test desktop.
         // UI checks keep the real picker and settings but have no clipboard I/O.
         struct Isolated;
@@ -305,24 +314,28 @@ pub struct Helpers {
 impl Helpers {
     /// `window` hears about the shortcuts, and has to be this thread's own.
     pub fn start(window: HWND, engine: Arc<Engine>, memory: LastMemory) -> Helpers {
-        let clips = start_clips(&engine, window);
-        // Its first opening would start the window toolkit, and that's the slowest part of it. The search does this itself.
-        if clips.as_ref().is_some_and(Clipboard::is_on) {
-            Search::warm_up();
-        }
         let win_v = may_keep_clips().then(|| WinV::new(engine.home()));
-        let mut h = Helpers {
-            window, engine, memory, search: None, search_shortcut: false, dock: false, space: None, clips, mic: None,
+        Helpers {
+            window, engine, memory, search: None, search_shortcut: false, dock: false, space: None, clips: None, mic: None,
             win_v, shortcut: None, win_v_active: false, start_active: false, start_ready: false, dock_frame: false,
             game_check: None, checked_backup: false, win_v_error: None, output: (None, false), ears: None, waiting: vec![],
             #[cfg(not(feature = "released"))]
             chord: Default::default(),
-        };
-        if h.clips.is_some() {
-            h.take_or_wait(CTRL_ALT_V);
         }
-        h.settings_changed();
-        h
+    }
+
+    /// Everything that reads the disk. Rocker's taskbar is a program of its own, so it's started before this, and the two load
+    /// side by side. After a restart of Windows that's most of the wait.
+    pub fn begin(&mut self) {
+        self.clips = start_clips(&self.engine, self.window);
+        // Its first opening would start the window toolkit, and that's the slowest part of it. The search does this itself.
+        if self.clips.as_ref().is_some_and(Clipboard::is_on) {
+            Search::warm_up();
+        }
+        if self.clips.is_some() {
+            self.take_or_wait(CTRL_ALT_V);
+        }
+        self.settings_changed();
     }
 
     /// The answer to why not is one of Windows' error numbers.
@@ -660,6 +673,13 @@ impl Helpers {
         }
     }
 
+    pub fn page_sources(&self) -> crate::pickers::Sources {
+        crate::pickers::Sources {
+            search: self.search.as_ref().map(|s| s.core().clone()),
+            clips: self.clips.as_ref().map(|c| c.core().clone()),
+        }
+    }
+
     pub fn start_menu(&self) {
         self.search.iter().for_each(Search::open);
     }
@@ -712,6 +732,8 @@ impl Helpers {
     pub fn forget(&self) {
         if let Some(Err(e)) = self.search.as_ref().map(Search::forget) {
             self.engine.log().line(&format!("FAILED search: it couldn't forget: {e}"));
+        } else {
+            crate::pickers::search_changed();
         }
     }
 

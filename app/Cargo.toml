@@ -88,6 +88,7 @@ features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_ProcessStatus",
@@ -111,6 +112,7 @@ features = [
 [dependencies.windows]
 version = "0.62"
 features = [
+    "Devices_Radios", "Foundation_Collections",
     "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading",
     "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging",
     "Win32_Storage_EnhancedStorage",
@@ -143,10 +145,10 @@ lto = false
 codegen-units = 16
 incremental = true
 
-# The released program's settings with the test switch still in it, for the scripts that walk and measure it on stand-in
-# devices. build.ps1 -Walk makes it, in target\walk, so it never lands where install.ps1 looks.
+# The program with the test switch still in it, for the scripts that click through it on stand-in devices. It skips the slow
+# last step too, so measure size and speed on a release build and not on this one. build.ps1 -Walk makes it, in target\walk, so it never lands where install.ps1 looks.
 [profile.walk]
-inherits = "release"
+inherits = "quick"
 
 [lints.clippy]
 # Every unsafe block says above it, after "SAFETY:", why it can't go wrong. cargo clippy names each one that doesn't.

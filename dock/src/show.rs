@@ -66,25 +66,28 @@ pub fn remove_sheet(window: isize) {
 fn fixed_number(id: CellId) -> Option<i32> {
     Some(match id {
         CellId::Start => 1,
+        CellId::Rocker => 9,
         CellId::More => 2,
         CellId::Arrow => 3,
-        CellId::Mic => 4,
-        CellId::Network => 5,
-        CellId::Sound => 6,
+        CellId::Quick => 4,
         CellId::Bell => 7,
         CellId::Clock => 8,
         CellId::App(_) => return None,
     })
 }
 
-fn key_of(id: CellId, view: &View) -> String {
+/// The same cell after the apps have changed, since an app is numbered by its place in the row.
+pub fn find(key: &str, laid: &scene::Laid, view: &View) -> Option<CellId> {
+    laid.apps.cells.iter().chain(&laid.status.cells).map(|c| c.id).find(|id| key_of(*id, view) == key)
+}
+
+pub fn key_of(id: CellId, view: &View) -> String {
     match id {
         CellId::Start => "start".into(),
+        CellId::Rocker => "rocker".into(),
         CellId::More => "more".into(),
         CellId::Arrow => "tray".into(),
-        CellId::Mic => "mic".into(),
-        CellId::Network => "network".into(),
-        CellId::Sound => "sound".into(),
+        CellId::Quick => "quick-controls".into(),
         CellId::Bell => "notifications".into(),
         CellId::Clock => "clock".into(),
         CellId::App(i) => format!("app:{}", view.apps.get(i).map(|a| a.key.as_str()).unwrap_or_default()),
@@ -149,7 +152,10 @@ impl Shown {
     pub fn draw(&mut self, view: &View, screen: Rect) -> usize {
         let laid = scene::lay_out(view, screen, &self.words);
         let mut drawn = 0;
-        for (which, piece) in [(Which::Apps, &laid.apps), (Which::Status, &laid.status)] {
+        let mut order = [(Which::Apps, &laid.apps), (Which::Status, &laid.status)];
+        // Expand first when the join moves so the old surface stays covered.
+        if view.solid && self.laid.as_ref().is_some_and(|old| old.status.at.x > laid.status.at.x) { order.reverse(); }
+        for (which, piece) in order {
             let i = which as usize;
             if self.up[i].is_none() {
                 let title = if which == Which::Apps { "Rocker dock: apps" } else { "Rocker dock: status" };
@@ -233,7 +239,7 @@ impl Shown {
         let reach = shadow_reach(view.scale);
         let mut out = Vec::new();
         for (name, piece) in [("apps", &laid.apps), ("status", &laid.status)] {
-            out.push((if name == "apps" { "apps-shadow" } else { "status-shadow" }, shadow_picture(piece, view, screen), (piece.at.x - reach, piece.at.y - reach)));
+            if !view.solid { out.push((if name == "apps" { "apps-shadow" } else { "status-shadow" }, shadow_picture(piece, view, screen), (piece.at.x - reach, piece.at.y - reach))); }
             out.push((name, draw::render(&piece.ops, piece.window.w, piece.window.h, &self.words), (piece.window.x, piece.window.y)));
         }
         out
@@ -246,6 +252,7 @@ fn shadow_reach(scale: f32) -> i32 {
 }
 
 fn shadow_picture(piece: &Piece, view: &View, screen: Rect) -> Canvas {
+    if view.solid { return Canvas::new(1, 1); }
     let s = view.scale;
     let shape = draw::shadow(piece.at.w as f32, piece.at.h as f32, scene::ROUND * s, scene::SHADOW_BLUR * s, scene::SHADOW_DOWN * s);
     // Nothing below the bottom edge of the screen is ever seen, so it isn't kept.

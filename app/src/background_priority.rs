@@ -7,6 +7,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, SharedString, Weak};
 
 use crate::priority_rules::{self, Rule, Rules};
+use crate::tools::steady::fill;
 use crate::{Apps, DeskWindow, PriorityRow, model};
 
 struct Page {
@@ -185,7 +186,7 @@ impl Page {
         apps.set_priority_chosen(index.map_or(-1, |i| i as i32));
         apps.set_priority_one(index.map(|i| rows[i].clone()).unwrap_or_default());
         *selected = index.map(|i| rows[i].path.to_string());
-        apps.set_priority_rows(model(rows));
+        fill(apps.get_priority_rows(), rows, |m| apps.set_priority_rows(m));
     }
 }
 

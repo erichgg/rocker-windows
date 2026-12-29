@@ -6,6 +6,7 @@
 //! What "muted" guarantees, and what nobody can know, is in ../WHAT-MUTED-MEANS.md.
 
 mod device;
+pub mod discord;
 pub mod extras;
 mod keep;
 #[doc(hidden)]
@@ -102,8 +103,7 @@ pub struct App {
 impl App {
     /// Match the desktop app itself. A browser tab or a different program named Discord isn't enough.
     pub fn discord(&self) -> bool {
-        let file = self.program.as_deref().unwrap_or(&self.key).rsplit(['/', '\\']).next().unwrap_or_default();
-        ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"].iter().any(|name| file.eq_ignore_ascii_case(name))
+        discord::is_discord(self.program.as_deref().unwrap_or(&self.key))
     }
 }
 
@@ -116,7 +116,9 @@ pub enum Hears {
     Silence,
     /// It's listening and should get silence, but the mute is only in software. See Mic::mutes_itself.
     ProbablySilence,
-    /// Windows sees the open stream but can't tell whether Discord is muted.
+    /// It has the microphone open, and he's muted in Discord itself.
+    MutedInDiscord,
+    /// It has the microphone open, and its Mute button can't be read right now. See discord.rs.
     DiscordUnknown,
     /// It isn't listening.
     No,
@@ -134,12 +136,38 @@ pub struct Now {
     pub unread: usize,
     /// Something that didn't work, in plain words.
     pub wrong: Option<String>,
+    /// Whether he's muted in Discord, while it's listening. None when its button can't be read.
+    pub discord: Option<bool>,
+    /// The last sure answer since it started listening, for when its window is out of sight. It can have changed since.
+    pub discord_was: Option<bool>,
 }
 
 impl Now {
     /// Every microphone was found, read, and is muted. Never true on a guess.
     pub fn all_muted(&self) -> bool {
         self.unread == 0 && self.wrong.is_none() && self.mics.iter().all(|m| m.muted == Some(true))
+    }
+
+    /// The one Discord that's listening. With two of them, either could be the one he's muted in.
+    pub(crate) fn discord_listening(&self) -> Option<&App> {
+        let mut all = self.apps.iter().filter(|a| a.discord() && a.state == State::Listening);
+        all.next().filter(|_| all.next().is_none())
+    }
+
+    /// What's known about his mute there, when Discord is the only one that could hear him. None when it isn't.
+    pub fn about_discord(&self) -> Option<&'static str> {
+        let hears = |what| self.apps.iter().any(|a| self.hears(a) == what);
+        if hears(Hears::Yes) {
+            None
+        } else if hears(Hears::DiscordUnknown) {
+            Some(match self.discord_was {
+                Some(true) => "You were muted in Discord",
+                Some(false) => "You weren't muted in Discord",
+                None => "Discord has the mic open",
+            })
+        } else {
+            hears(Hears::MutedInDiscord).then_some("You're muted in Discord")
+        }
     }
 
     pub fn hears(&self, app: &App) -> Hears {
@@ -149,7 +177,12 @@ impl Now {
         let on: Vec<&Mic> = self.mics.iter().filter(|m| app.on.contains(&m.id)).collect();
         // One that isn't in the list can't be vouched for, so it counts as live.
         if on.len() < app.on.len() || on.iter().any(|m| m.muted != Some(true)) {
-            if app.discord() { Hears::DiscordUnknown } else { Hears::Yes }
+            match self.discord {
+                _ if !app.discord() => Hears::Yes,
+                Some(false) => Hears::Yes,
+                Some(true) => Hears::MutedInDiscord,
+                None => Hears::DiscordUnknown,
+            }
         } else if on.iter().all(|m| m.mutes_itself == Some(true)) {
             Hears::Silence
         } else {
@@ -169,6 +202,8 @@ pub(crate) enum Msg {
     /// Something came or went, or a screen wants a fresh look.
     Look,
     MuteAll(bool),
+    /// Discord's own Mute button changed.
+    Discord(Option<bool>),
     Stop,
 }
 
@@ -189,6 +224,7 @@ impl Mics {
         }
         let (tell, inbox) = channel();
         let sender = tell.clone();
+        let changed = discord::watched(tell.clone(), changed);
         let thread = thread::spawn(move || device::with_com(|| keep::run(device::Real::new(sender), inbox, log, Record::at(record), mute_all, changed)));
         Mics { tell, thread: Some(thread) }
     }

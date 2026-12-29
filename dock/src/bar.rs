@@ -287,9 +287,9 @@ pub fn start(dock: isize, class: &str) -> Option<Thread> {
     Some(Thread { to, window, thread: Some(thread) })
 }
 
-/// The strip "Always show the dock" keeps: 14, 68, and 14 at the bottom of the screen.
+/// The strip "Always show the dock" keeps: one fixed height for both looks.
 pub fn strip(screen: Rect, scale: f32) -> Rect {
-    let high = (96.0 * scale).round() as i32;
+    let high = (crate::scene::STRIP * scale).round() as i32;
     Rect::new(screen.x, screen.bottom() - high, screen.w, high)
 }
 
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_strip_is_ninety_six_at_the_bottom() {
-        assert_eq!(strip(Rect::new(0, 0, 2560, 1440), 1.0), Rect::new(0, 1344, 2560, 96));
-        assert_eq!(strip(Rect::new(0, 0, 2560, 1440), 1.5), Rect::new(0, 1296, 2560, 144));
+        assert_eq!(strip(Rect::new(0, 0, 2560, 1440), 1.0), Rect::new(0, 1392, 2560, 48));
+        assert_eq!(strip(Rect::new(0, 0, 2560, 1440), 1.5), Rect::new(0, 1368, 2560, 72));
     }
 }

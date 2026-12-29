@@ -22,7 +22,7 @@ use crate::store::{Kind, Part, State};
 mod made {
     slint::include_modules!();
 }
-pub use made::{ClipWindow, Row, T};
+pub use made::{ClipWindow, ClipRow as Row, T};
 
 /// Two presses closer together than this are one press that bounced, not open and close.
 const BOUNCE: Duration = Duration::from_millis(300);
@@ -38,8 +38,37 @@ pub static TYPED: AtomicU64 = AtomicU64::new(0);
 
 type Fetch = (u64, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>);
 
-pub struct Ui {
-    pub win: ClipWindow,
+desk_search::picker_view! {
+    ClipWindow,
+    typed: SharedString, set_typed, get_typed;
+    rows: ModelRc<Row>, set_rows;
+    from: i32, set_from, get_from;
+    chosen: i32, set_chosen;
+    count: i32, set_count;
+    found: SharedString, set_found;
+    note: SharedString, set_note;
+    trouble: SharedString, set_trouble;
+    foot: SharedString, set_foot;
+    copied: i32, set_copied, get_copied;
+    offer: bool, set_offer;
+    on: bool, set_on;
+    retry_off: bool, set_retry_off;
+    manage: bool, set_manage;
+    any: bool, set_any;
+    text: SharedString, set_text;
+    is_colour: bool, set_is_colour;
+    colour: Color, set_colour;
+    picture: Image, set_picture;
+    picture_wide: f32, set_picture_wide;
+    about: SharedString, set_about;
+    pinned: bool, set_pinned;
+    keep: i32, set_keep;
+    all: i32, set_all;
+    loose: i32, set_loose;
+}
+
+pub struct Ui<W = ClipWindow> {
+    pub win: W,
     core: Arc<Core>,
     shape: Shape,
     // With no search, only the page in sight has been unlocked.
@@ -158,6 +187,20 @@ fn drawn() {
     }
 }
 
+// Don't start a window thread just to deliver this. If the selected row
+// disappeared, close rather than putting a different copy under Enter.
+pub(crate) fn erased() {
+    let _ = slint::invoke_from_event_loop(|| {
+        let mut lost = false;
+        with(|ui| {
+            let selected = ui.current().map(|i| i.id);
+            ui.look_again(selected);
+            lost = selected.is_some() && selected != ui.current().map(|i| i.id);
+        });
+        if lost { close(); }
+    });
+}
+
 pub fn close() {
     let Some(ui) = UI.with(|ui| ui.try_borrow_mut().ok().and_then(|mut ui| ui.take())) else { return };
     let _ = ui.win.hide();
@@ -190,21 +233,11 @@ fn tall(shape: &Shape, trouble: f32) -> f32 {
 impl Ui {
     /// `before` is called just before the window is made.
     pub fn new(core: Arc<Core>, shape: Shape, before: impl FnOnce()) -> Result<Ui, slint::PlatformError> {
-        let (index, mut trouble) = match core.keeper.index() {
-            Ok(all) => (all, String::new()),
-            Err(e) => (Vec::new(), format!("Rocker can't open what it kept: {e}")),
-        };
-        let said = core.keeper.said();
-        if trouble.is_empty() {
-            trouble = core.keeper.news();
-        }
         before();
         let win = ClipWindow::new()?;
         rocker_theme::wear!(win, T);
         desk_search::stage::follow_theme(&win);
         win.global::<T>().set_rem(shape.rem);
-        let rows = Rc::new(VecModel::default());
-        win.set_rows(ModelRc::from(rows.clone()));
         win.on_edited(|| {
             CLOCK.set(Some((Instant::now(), &TYPED)));
             with(Ui::edited);
@@ -230,6 +263,22 @@ impl Ui {
                 close();
             }
         });
+        Ok(Self::build(win, core, shape))
+    }
+}
+
+impl<W: View> Ui<W> {
+    fn build(win: W, core: Arc<Core>, shape: Shape) -> Self {
+        let (index, mut trouble) = match core.keeper.index() {
+            Ok(all) => (all, String::new()),
+            Err(e) => (Vec::new(), format!("Rocker can't open what it kept: {e}")),
+        };
+        let said = core.keeper.said();
+        if trouble.is_empty() {
+            trouble = core.keeper.news();
+        }
+        let rows = Rc::new(VecModel::default());
+        win.set_rows(ModelRc::from(rows.clone()));
         let mut ui = Ui {
             firefox: core.keeper.firefox(),
             win,
@@ -254,7 +303,7 @@ impl Ui {
             finished: false,
         };
         ui.search();
-        Ok(ui)
+        ui
     }
 
     pub fn typed(&self) -> String {
@@ -340,13 +389,17 @@ impl Ui {
     }
 
     fn trouble_tall(&self) -> f32 {
-        if self.trouble.is_empty() { 0.0 } else { self.win.get_trouble_tall() }
+        if self.trouble.is_empty() { 0.0 }
+        // A page is drawn in the other program, so this one can't measure the line. Two lines is the most it takes.
+        else if W::EMBEDDED { 3.9 * self.shape.rem }
+        else { self.win.get_trouble_tall() }
     }
 
     /// How many lines there's room for.
     fn fits(&self) -> usize {
         let taken = self.trouble_tall();
-        let body = (tall(&self.shape, taken) - taken) / self.shape.rem - HEADER - FOOT - 1.4;
+        let height = if W::EMBEDDED { self.shape.room } else { tall(&self.shape, taken) };
+        let body = (height - taken) / self.shape.rem - HEADER - FOOT - 1.4;
         ((body / LINE + 0.01).floor() as usize).max(1)
     }
 
@@ -397,7 +450,7 @@ impl Ui {
         let win = &self.win;
         win.set_trouble(self.trouble.as_str().into());
         let taken = self.trouble_tall();
-        win.window().set_size(LogicalSize::new(self.shape.wide, tall(&self.shape, taken)));
+        win.resize(LogicalSize::new(self.shape.wide, tall(&self.shape, taken)));
 
         let now = self.core.keeper.now();
         let fits = self.fits();
@@ -469,6 +522,9 @@ impl Ui {
         let win = &self.win;
         let Some(item) = self.found.get(self.chosen).and_then(|i| self.items.get(i.checked_sub(self.offset)?)) else {
             self.shown = None;
+            win.set_picture(Image::default());
+            win.set_text(SharedString::new());
+            win.set_about(SharedString::new());
             return win.set_any(false);
         };
         win.set_any(true);
@@ -536,10 +592,17 @@ impl Ui {
     fn pin(&mut self) {
         let Some((id, pinned)) = self.current().map(|i| (i.id, !i.state.pinned)) else { return };
         let now = self.core.keeper.now();
-        match self.core.keeper.with(|s| s.pin(id, pinned, now)) {
+        match self.core.keeper.with(|s| {
+            let keep = self.core.keeper.settings().keep as u64 * crate::keep::DAY;
+            if !s.state(id).is_some_and(|state| state.pinned != pinned && (state.pinned || state.since.saturating_add(keep) > now)) {
+                return Err(std::io::Error::other("That copy changed or expired."));
+            }
+            s.pin(id, pinned, now)
+        }) {
             Ok(()) => {
                 // What's due may have changed.
                 self.core.keeper.look();
+                if self.fetch.is_some() { self.core.host.rows_changed(); }
                 self.trouble.clear();
                 self.look_again(Some(id));
             }
@@ -548,9 +611,16 @@ impl Ui {
     }
 
     fn forget(&mut self) {
-        let Some(id) = self.current().map(|i| i.id) else { return };
-        match self.core.keeper.with(|s| s.forget(id)) {
+        let Some((id, pinned)) = self.current().map(|i| (i.id, i.state.pinned)) else { return };
+        match self.core.keeper.with(|s| {
+            if !pinned && s.state(id).is_some_and(|state| state.pinned) {
+                return Err(std::io::Error::other("it was just pinned."));
+            }
+            s.forget(id)
+        }) {
             Ok(()) => {
+                if W::EMBEDDED { erased(); }
+                if self.fetch.is_some() { self.core.host.rows_changed(); }
                 self.trouble.clear();
                 self.look_again(None);
             }
@@ -559,8 +629,13 @@ impl Ui {
     }
 
     fn clear(&mut self, all: bool) {
+        self.clear_shown(all, None);
+    }
+
+    fn clear_shown(&mut self, all: bool, shown: Option<&[(u64, bool)]>) {
         self.firefox = 0;
-        let went = if all { self.core.keeper.wipe() } else { self.core.keeper.clear_unpinned() };
+        let went = if let Some(shown) = shown { self.core.keeper.clear_shown(all, shown) }
+            else if all { self.core.keeper.wipe() } else { self.core.keeper.clear_unpinned() };
         match went {
             Ok(()) => {
                 self.chosen = 0;
@@ -605,6 +680,7 @@ impl Ui {
     fn keep_for(&mut self, days: u32) {
         let id = self.current().map(|i| i.id);
         self.core.keeper.keep_for(days);
+        if self.fetch.is_some() { self.core.host.rows_changed(); }
         self.look_again(id);
     }
 
@@ -656,6 +732,168 @@ impl Ui {
     }
 }
 
+#[derive(Default)]
+pub struct Targets {
+    from: usize,
+    rows: Vec<(u64, bool)>,
+    selected: Option<(u64, bool)>,
+    /// What Delete and Ctrl+P act on. It follows the arrows before they're drawn.
+    key: Option<(u64, bool)>,
+    order: Vec<(u64, bool)>,
+    firefox: u32,
+    all: Vec<(u64, bool)>,
+}
+
+impl Ui<Page> {
+    pub fn targets(&self) -> Targets {
+        let from = self.win.get_from() as usize;
+        let all: Vec<_> = self.index.iter().map(|(id, state)| (*id, state.pinned)).collect();
+        let selected = self.current().map(|i| (i.id, i.state.pinned));
+        Targets {
+            from,
+            rows: self.found.iter().skip(from).take(self.rows.row_count()).map(|i| all[*i]).collect(),
+            selected,
+            key: selected,
+            order: self.order().collect(),
+            firefox: self.firefox,
+            all,
+        }
+    }
+
+    fn order(&self) -> impl Iterator<Item = (u64, bool)> + '_ {
+        self.found.iter().map(|&i| (self.index[i].0, self.index[i].1.pinned))
+    }
+
+    /// An arrow counted from the rows he can see. If the list has changed since, it may have landed on one he can't.
+    pub fn page_step(&mut self, seen: &mut Targets, by: i32, pages: bool) {
+        self.step(by, pages);
+        seen.key = self.current().map(|i| (i.id, i.state.pinned)).filter(|_| self.order().eq(seen.order.iter().copied()));
+    }
+
+    pub fn page_input(&mut self, seen: &mut Targets, action: &str, arg: &str, n: usize) {
+        let gone = "The list changed. Choose the item again.";
+        match (action, arg) {
+            ("do", "enter" | "enter-plain") => {
+                self.input("do", if arg == "enter" { "copy" } else { "plain" }, 0);
+                return;
+            }
+            ("do", "key-pin" | "key-forget") => {
+                let now = self.current().map(|i| (i.id, i.state.pinned));
+                // Pinned meanwhile, somewhere else, counts as changed too.
+                if now.is_none() || seen.key != now { return self.say(gone.into()); }
+                return self.input("do", &arg[4..], 0);
+            }
+            ("keep-firefox", _) if seen.firefox == 0 || seen.firefox != self.firefox || seen.firefox != self.core.keeper.firefox() => {
+                return self.say("That copy is gone.".into());
+            }
+            ("clear", _) => {
+                self.clear_shown(n != 0, Some(&seen.all));
+                self.win.set_copied(0);
+                return;
+            }
+            ("pick" | "do", _) => {
+                if action == "pick" {
+                    seen.selected = n.checked_sub(seen.from).and_then(|i| seen.rows.get(i)).copied();
+                    seen.key = seen.selected;
+                }
+                let Some((id, pinned)) = seen.selected else { return self.say(gone.into()) };
+                let Some(at) = self.found.iter().position(|&i| self.index[i].0 == id) else { return self.say(gone.into()) };
+                if action == "pick" { return self.input("pick", "", at); }
+                if self.chosen != at { self.input("pick", "", at); }
+                // Unlocking a damaged or removed row can itself move the selection.
+                if !self.current().is_some_and(|i| i.id == id && (!matches!(arg, "pin" | "forget") || pinned == i.state.pinned)) {
+                    return self.say(gone.into());
+                }
+            }
+            _ => {}
+        }
+        self.input(action, arg, n);
+    }
+
+    pub fn embedded(core: Arc<Core>, shape: Shape) -> Self {
+        let mut ui = Self::build(Page::default(), core, shape);
+        ui.update();
+        ui
+    }
+
+    pub fn layout(&mut self, shape: Shape) {
+        if shape != self.shape {
+            self.shape = shape;
+            self.shown = None;
+            self.update();
+        }
+    }
+
+    /// The page never has a paste target. Put the selected copy back, leaving
+    /// the page open. Preserve the normal and plain text formats of the picker.
+    fn copy(&mut self, plain: bool) {
+        if self.turned_on.is_some_and(|t| t.elapsed() < stage::SECOND_PRESS) { return; }
+        let Some(item) = self.current() else {
+            if !plain && !self.said.on && !self.said.unsaved && self.typed().is_empty() {
+                self.turn(true);
+            }
+            return;
+        };
+        if plain && item.head.kind != Kind::Text { return; }
+        match self.core.keeper.restore(item.id, &item.head, plain).and_then(|back| self.core.doer.put(back)) {
+            Ok(()) => {
+                self.trouble.clear();
+                self.update();
+                self.win.set_copied(self.win.get_copied().wrapping_add(1).max(1));
+            }
+            Err(e) => {
+                self.look_again(None);
+                self.say(format!("Couldn’t copy. {e}"));
+            }
+        }
+    }
+
+    pub fn input(&mut self, action: &str, arg: &str, n: usize) {
+        // Preserve the acknowledgement across a refresh of that same copy.
+        // A new selection or a failed copy must never inherit it.
+        let before = self.current().map(|item| item.id);
+        let copying = action == "do" && matches!(arg, "copy" | "plain");
+        let previous = self.win.get_copied();
+        match action {
+            "edit" => self.type_in(arg),
+            "up" | "down" => self.step(if action == "up" { -1 } else { 1 }, n != 0),
+            "pick" if n < self.count() => self.pick(n),
+            "escape" => { self.back_out(); }
+            "turn" => self.turn(n != 0),
+            "keep-for" if matches!(n, 1 | 7 | 30) => self.keep_for(n as u32),
+            "clear" => self.clear(n != 0),
+            "do" => match arg {
+                "copy" => self.copy(false),
+                "plain" => self.copy(true),
+                "pin" => self.pin(),
+                "forget" => self.forget(),
+                _ => {}
+            },
+            "keep-firefox" if self.firefox != 0 => {
+                match self.core.doer.keep_firefox(self.firefox) {
+                    Ok(()) => {
+                        self.core.keeper.finish();
+                        self.firefox = 0;
+                        self.look_again(None);
+                    }
+                    Err(e) => {
+                        if self.core.keeper.firefox() != self.firefox { self.firefox = 0; }
+                        self.say(e);
+                    }
+                }
+            }
+            "refresh" => {
+                self.firefox = self.core.keeper.firefox();
+                self.look_again(self.current().map(|item| item.id));
+            }
+            _ => {}
+        }
+        if (copying && previous == self.win.get_copied()) || before != self.current().map(|item| item.id) {
+            self.win.set_copied(0);
+        }
+    }
+}
+
 fn row(item: &Item, now: u64) -> Row {
     let (kind, colour) = match item.look() {
         Look::Text => ("text", [0; 4]),
@@ -666,7 +904,7 @@ fn row(item: &Item, now: u64) -> Row {
         Look::Picture => ("picture", [0; 4]),
     };
     let from = item.head.from.as_str().into();
-    Row { name: find::dashes(&item.name()).into(), from, when: find::ago(item.state.when, now).into(), kind: kind.into(), colour: paint(colour), pinned: item.state.pinned }
+    Row { name: find::dashes(&item.name()).into(), from, when: find::ago(item.state.when, now).into(), kind: kind.into(), colour: paint(colour), pinned: item.state.pinned, id: item.id as i32 }
 }
 
 fn paint([r, g, b, a]: [u8; 4]) -> Color {

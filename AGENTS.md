@@ -4,7 +4,7 @@ Use PowerShell from the repository root on Windows. Keep settings, shortcuts, hi
 
 Rocker is free. This source package uses [GPL-3.0-only](LICENSE). Keep [third-party notices](THIRD-PARTY.md) and the [font license](app/brand/font/OFL.txt) with the source.
 
-The public window opens on **Running now**. Its side list continues with **Storage**, **Installed apps**, **Search**, **Clipboard**, **Quick controls**, and **Settings**. Narrow windows show icons with tooltips. Either mouse button on the tray icon opens **Quick controls** for volume and the optional microphone controls.
+The public window opens on **Running now**. The side list starts with **Search**, **Clipboard history**, and **Quick controls**. Below them are **Running now**, **Storage**, **Installed apps**, and **Settings**. Narrow windows show icons with tooltips. Either mouse button on the tray icon opens **Quick controls** for volume and the optional microphone controls.
 
 Keep clipboard history opt-in. Leave lights, mouse controls, Jobs, the Theme page, and shell replacement disabled. Keep profiles and local recordings out of the package.
 
@@ -22,7 +22,7 @@ The public build writes `rocker.exe` and `rocker-cli.exe` under `app\target\rele
 
 The `-Walk` build puts test programs in `app\target\walk`. Both checks need Python 3.9 or later. Use the [command-line check](app/tests/agent_contract.py) and [installer check](app/tests/public_install.py) with stand-ins.
 
-Give each test session its own `DESK_TEST_NAME`. Keep tests away from release binaries, existing profiles, real devices, the system clipboard, and live programs.
+Give each test session its own `DESK_TEST_NAME`. Run interactive tests on a hidden desktop with stand-ins. Keep them away from release binaries, existing profiles, real devices, the system clipboard, and live programs.
 
 ## Automate
 
@@ -46,7 +46,7 @@ In a dry run, also read `would_exit`. Leave Windows approval prompts to the pers
 
 For a settings and tray check, use `rocker-cli status --json`. Run explicit `--check` diagnostics in a standard Windows session with the default profile and `rocker.exe` beside the console executable.
 
-For status, exit 1 can mean unreadable settings, missing registration, or a failed, busy, or unavailable diagnostic. The `disk` check returns `not set up` if the settings don't name a scan folder. This counts as a successful check. Exit 2 signals invalid arguments.
+For status, exit 1 can mean unreadable settings, missing registration, or a failed, busy, or unavailable diagnostic. The `disk` check returns `not set up` before the first scan is available. This counts as a successful check. Exit 2 signals invalid arguments.
 
 Keep the diagnostic names `pc`, `disk`, and `apps` for **Running now**, **Storage**, and **Installed apps**. The Start menu shortcuts use these same names after `--open`.
 

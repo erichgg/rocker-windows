@@ -2,7 +2,7 @@
 //! lights, the settings, and the mouse's draft, so the controls can never say something the desk doesn't.
 
 use std::cell::{Cell, RefCell};
-use std::sync::mpsc::Sender;
+use crate::changes::Sender;
 
 use desk_control::aura::Order;
 use desk_control::error::{Error, Result};
@@ -120,9 +120,25 @@ impl Dials {
 /// Everything Undo can put back.
 #[derive(Debug, Clone, PartialEq)]
 struct Snap {
+    origin: UndoOrigin,
     lights: Look,
     settings: Settings,
     mouse: Option<Choices>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum UndoOrigin {
+    Settings,
+    Page(i32),
+}
+
+fn undo_origin(ui: &DeskWindow) -> UndoOrigin {
+    let desk = ui.global::<Desk>();
+    if desk.get_panel() == "setup" {
+        UndoOrigin::Settings
+    } else {
+        UndoOrigin::Page(desk.get_top())
+    }
 }
 
 /// One chosen light: on or off, and what it's doing or would go back to.
@@ -240,7 +256,8 @@ impl Editor {
 
     fn snap(&self) -> Snap {
         let settings = self.settings.borrow().choices();
-        Snap { lights: self.look_now(), settings, mouse: self.mouse.borrow().draft.clone() }
+        let origin = self.ui.upgrade().map_or(UndoOrigin::Page(0), |ui| undo_origin(&ui));
+        Snap { origin, lights: self.look_now(), settings, mouse: self.mouse.borrow().draft.clone() }
     }
 
     /// One finished change, with the name Undo gives it.
@@ -271,6 +288,12 @@ impl Editor {
     }
 
     pub fn undo(&self, ui: &DeskWindow) {
+        // Only Lights and mouse shows the named Undo button. Elsewhere,
+        // Ctrl+Z may undo a local edit, never one made on a different page.
+        let here = undo_origin(ui);
+        if here != UndoOrigin::Page(0) && self.undo.borrow().peek().is_some_and(|was| was.origin != here) {
+            return;
+        }
         let Some(was) = self.undo.borrow_mut().take() else { return };
         let desk = ui.global::<Desk>();
         desk.set_naming(-1);
@@ -794,7 +817,7 @@ impl Editor {
         theme.mode == rocker_theme::Mode::Windows && theme.dark() != rocker_theme::now().colours.dark
     }
 
-    /// Looked at a few times a second, so the window turns with Windows. Nothing is read unless he follows it.
+    /// Windows announced a change or the window is visible again.
     pub fn follow_windows(&self, ui: &DeskWindow) {
         if self.windows_turned() {
             self.show(ui);

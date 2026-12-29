@@ -101,6 +101,14 @@ fn own_time() -> (i64, u64) {
     }
 }
 
+/// How long ago Windows began this program, in ms.
+pub fn age_ms() -> u64 {
+    // From 1601 to 1970, in the steps of 100 ns that Windows counts in.
+    const TO_1970: i128 = 116_444_736_000_000_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128 / 100);
+    ((now + TO_1970 - own_time().0 as i128) / 10_000).max(0) as u64
+}
+
 fn list(raw: &Raw) -> Result<String, String> {
     let me = me(raw)?;
     let file = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();

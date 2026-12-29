@@ -11,7 +11,7 @@
 
 use windows::Win32::Storage::Compression::{COMPRESS_ALGORITHM_XPRESS_HUFF, COMPRESSOR_HANDLE, CloseCompressor, CloseDecompressor, Compress, CreateCompressor, CreateDecompressor, DECOMPRESSOR_HANDLE, Decompress};
 
-use super::tree::{FILE, LINK, NAMES, NAMES_BITS, NONE, Node, Store, Tree, UNREAD};
+use super::tree::{DENIED, FILE, LINK, NAMES, NAMES_BITS, NONE, Node, Store, Tree, UNREAD};
 
 const MARK: &[u8; 4] = b"RKT1";
 /// How much is squeezed at a time.
@@ -218,7 +218,7 @@ fn unpack_from(read: &mut In) -> Option<Tree> {
     if read.at != read.piece.len() || !read.from.is_empty() {
         return None;
     }
-    let (mut folders, mut unread) = (0, 0);
+    let (mut folders, mut unread, mut denied) = (0, 0, 0);
     for i in 0..count as u32 {
         let node = *store.get(i);
         // The root has no parent, and every other one comes after its own. Children and names are inside what's there.
@@ -227,19 +227,20 @@ fn unpack_from(read: &mut In) -> Option<Tree> {
         let at = node.name_at as usize & (NAMES - 1);
         let name = store.names.get((node.name_at >> NAMES_BITS) as usize).is_some_and(|block| block.get(at..at + node.name_len as usize).is_some());
         let file = node.flags & FILE != 0;
-        let flags = node.flags <= (FILE | UNREAD | LINK) && (file || node.flags & LINK == 0) && !(file && (node.count != 0 || node.flags & UNREAD != 0));
+        let flags = node.flags <= (FILE | UNREAD | LINK | DENIED) && (file || node.flags & LINK == 0) && !(file && (node.count != 0 || node.flags & UNREAD != 0)) && (node.flags & DENIED == 0 || node.flags & UNREAD != 0);
         if !(parent && children && name && flags) {
             return None;
         }
         folders += !file as u64;
         unread += (node.flags & UNREAD != 0) as u64;
+        denied += (node.flags & DENIED != 0) as u64;
     }
-    Some(Tree { store, folders, unread, linked })
+    Some(Tree { store, folders, unread, denied, linked })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tree::Builder;
+    use super::super::tree::{Builder, none};
     use super::*;
 
     fn made(folders: u32) -> Tree {
@@ -248,14 +249,16 @@ mod tests {
         let big: Vec<u16> = "big.iso".encode_utf16().collect();
         let at = tree.fill(0, names.iter().map(|n| (&n[..], 7, 9)), [(&big[..], 1 << 30, 11)].into_iter(), 5, 1);
         for i in at.clone() {
-            tree.fill(i, [].into_iter(), [].into_iter(), i as u64 * 4096, i);
+            tree.fill(i, none(), none(), i as u64 * 4096, i);
         }
         tree.unread(at.start);
+        tree.refused(at.start + 1);
         tree.finish(|_| NONE)
     }
 
     fn same(a: &Tree, b: &Tree) {
-        assert_eq!((a.len(), a.folders, a.unread, a.linked), (b.len(), b.folders, b.unread, b.linked));
+        assert_eq!((a.len(), a.folders, a.unread, a.denied, a.linked), (b.len(), b.folders, b.unread, b.denied, b.linked));
+        assert!(a.unread_folders().eq(b.unread_folders()));
         for i in 0..a.len() as u32 {
             assert_eq!((a.path(i), a.bytes(i), a.files(i), a.dates(i), a.is_file(i), a.is_unread(i)), (b.path(i), b.bytes(i), b.files(i), b.dates(i), b.is_file(i), b.is_unread(i)));
             assert_eq!(a.folders_in(i).collect::<Vec<_>>(), b.folders_in(i).collect::<Vec<_>>());

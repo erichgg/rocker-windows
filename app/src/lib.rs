@@ -26,6 +26,9 @@ pub mod razer;
 pub mod session;
 pub mod settings;
 #[cfg(feature = "jobs")]
+#[path = "private-t3-later.rs"]
+pub mod t3_later;
+#[cfg(feature = "jobs")]
 #[path = "private-t3-waiting.rs"]
 pub mod t3_waiting;
 pub mod takeover;

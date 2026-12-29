@@ -80,6 +80,11 @@ fn read(file: &Path, place: &str) -> Result<Vec<Project>, String> {
 /// Every row `ask` finds in a database that's only read, each value as text, whole, even past a zero byte. It waits a third of a
 /// second for a busy one, and gives up on an answer that takes two.
 pub fn rows(file: &Path, ask: &CStr) -> Result<Vec<Vec<Option<String>>>, String> {
+    rows_within(file, ask, MOST)
+}
+
+/// The same, for one nobody is waiting for.
+pub fn rows_within(file: &Path, ask: &CStr, most: Duration) -> Result<Vec<Vec<Option<String>>>, String> {
     let path = CString::new(file.to_string_lossy().as_bytes()).map_err(|_| "its path can't be used")?;
     unsafe {
         let library = LoadLibraryExW(w!("winsqlite3.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -104,7 +109,7 @@ pub fn rows(file: &Path, ask: &CStr) -> Result<Vec<Vec<Option<String>>>, String>
         const READ_ONLY: c_int = 1;
         const ROW: c_int = 100;
         const DONE: c_int = 101;
-        let end = Instant::now() + MOST;
+        let end = Instant::now() + most;
         let (mut db, mut out) = (null_mut(), Vec::new());
         let mut code = open(path.as_ptr(), &mut db, READ_ONLY, null());
         if code == 0 {

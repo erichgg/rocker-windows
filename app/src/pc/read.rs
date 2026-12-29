@@ -247,6 +247,25 @@ pub fn job_time(seconds: u64) -> String {
     opened(seconds as i64 * 10_000_000 + UNTIL_1970, false)
 }
 
+/// `Tonight 22:00`, `Tomorrow 00:30`, or `Wed 30 Dec, 09:00`, for something that hasn't started. Both are seconds since 1970.
+pub fn coming(at: u64, now: u64) -> String {
+    let time = |s: u64| local(s as i64 * 10_000_000 + UNTIL_1970);
+    let day = |t: &SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
+    let (t, today) = (time(at), time(now));
+    // About noon tomorrow, so a clock change can't land on another day.
+    let tomorrow = time(now + (36 - u64::from(today.wHour)) * 3600);
+    let clock = format!("{:02}:{:02}", t.wHour, t.wMinute);
+    if at <= now {
+        "Due now".into()
+    } else if day(&t) == day(&today) {
+        format!("{} {clock}", if t.wHour >= 18 { "Tonight" } else { "Today" })
+    } else if day(&t) == day(&tomorrow) {
+        format!("Tomorrow {clock}")
+    } else {
+        format!("{} {} {}, {clock}", &DAYS[t.wDayOfWeek as usize % 7][..3], t.wDay, MONTHS[(t.wMonth as usize).clamp(1, 12) - 1])
+    }
+}
+
 /// `Friday 25 Dec, 04:12`, for when a process started.
 pub fn when(born: i64) -> String {
     let t = local(born);

@@ -1,7 +1,7 @@
 // This PC: the picture on top, the apps at the bottom left, and whatever's chosen at the bottom right. Nothing opens in
 // place. The Rust side works everything out and fills the Pc global; this file only lays it out.
 
-import { T, I, Tip, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Input, Panel, Switch, Knob } from "parts.slint";
+import { T, I, Tip, Blank, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Input, Panel, Switch, Knob } from "parts.slint";
 
 export struct Figure {
     text: string,
@@ -78,28 +78,48 @@ export struct JobRow {
     chat: string,
     lead: string,
     since: string,
-    forecast: string,
+    // When it should be done, for the table, and in a sentence.
+    until: string,
+    until-words: string,
+    late: bool,
     usual: string,
     project: string,
     verified: bool,
     name: string,
     state: string,
-    ram: string,
-    booked: string,
-    booking-cell: string,
-    booking-field: string,
-    unbooked: bool,
+    // What the queue has set aside for it, or what it asks for: short for the table, and in full.
+    reserved: string,
+    reserved-words: string,
+    reserved-field: string,
+    unreserved: bool,
     shared: bool,
+    using: string,
+    using-words: string,
+    waits-for: string,
+    // 0 runs with something reserved, 1 is in line, and 2 is a small helper.
+    group: int,
+    // How many other groups come before it.
+    rank: int,
     elapsed: string,
     reason: string,
     exact-reason: string,
     owner: string,
     position: string,
     memory: string,
+    // Only when the queue covers more than one PC.
+    machine: string,
     paused: bool,
-    cpu: string,
-    vram: string,
     waiting: bool,
+}
+
+// Something that starts by itself later, or a reservation, where `from` is how much it takes.
+export struct LaterRow {
+    time: string,
+    what: string,
+    from: string,
+    tip: string,
+    // A reservation that nobody is using now.
+    coming: bool,
 }
 
 export global Pc {
@@ -111,15 +131,27 @@ export global Pc {
     in-out property <int> jobs-index;
     in-out property <int> jobs-focus: -1;
     in-out property <bool> jobs-departed;
-    in property <string> jobs-booking-heading;
+    // He chose a job himself. Until then the first one is only shown.
+    in-out property <bool> jobs-picked;
+    in property <int> jobs-groups;
+    // "13 small helpers, 0.2 GB". They're only listed once he asks for them.
+    in property <string> jobs-helpers;
+    // Off when the queue only counts them, and there's no list to open.
+    in property <bool> jobs-helpers-open: true;
+    in-out property <bool> jobs-helpers-shown;
+    callback jobs-helpers-picked();
     private property <JobRow> no-job;
     out property <JobRow> jobs-current: self.jobs-index < self.jobs-rows.length ? self.jobs-rows[self.jobs-index] : self.no-job;
     out property <string> jobs-chosen: self.jobs-current.id;
     in-out property <int> jobs-first;
     in-out property <int> jobs-fit: 8;
+    // What's reserved out of all there is, and then what's in use.
     in property <string> jobs-memory;
+    in property <string> jobs-memory-use;
     in property <string> jobs-cpu;
+    in property <string> jobs-cpu-use;
     in property <string> jobs-gpu;
+    in property <string> jobs-gpu-use;
     in property <[string]> jobs-guidance;
     in property <bool> jobs-known;
     in property <int> jobs-running;
@@ -128,6 +160,9 @@ export global Pc {
     in property <string> jobs-note;
     in property <bool> jobs-bad;
     in property <string> jobs-summary;
+    // Whether the PC is full, and why the first job in line needs to wait. Empty when the queue hasn't said.
+    in property <string> jobs-full;
+    in property <string> jobs-why;
     in property <string> jobs-quiet;
     in property <bool> jobs-busy;
     in property <bool> jobs-empty;
@@ -135,6 +170,17 @@ export global Pc {
     in property <string> jobs-graphics;
     in property <string> jobs-feedback;
     in property <bool> jobs-stopping;
+    // Who has the PC or a part of it. Only a newer queue sends this, and an older one has jobs-quiet.
+    in property <bool> holds-sent;
+    in property <[LaterRow]> holds-rows;
+    in-out property <int> holds-first;
+    in property <string> holds-note;
+    in property <bool> holds-bad;
+    in property <string> holds-last;
+    in property <[LaterRow]> later-rows;
+    in-out property <int> later-first;
+    in property <string> later-note;
+    in property <bool> later-bad;
     callback jobs-stop(string);
     callback jobs-step(int);
     callback jobs-refresh();
@@ -297,7 +343,7 @@ component Pager inherits HorizontalLayout {
     callback moved(int);
     spacing: T.rem * 0.3;
     alignment: end;
-    if root.all > root.fit: Soft { text: (root.from + 1) + " to " + min(root.all, root.from + root.fit) + " of " + root.all; }
+    if root.all > root.fit: Soft { text: T.span(root.from, root.fit, root.all); }
     if root.all > root.fit: Rectangle { width: T.rem * 0.1; }
     if root.all > root.fit: Btn { icon: I.before; label: "Back"; enabled: root.from > 0; clicked => { root.moved(max(0, root.from - root.fit)); } }
     if root.all > root.fit: Btn { icon: I.after; label: "Next"; enabled: root.from + root.fit < root.all; clicked => { root.moved(min(root.all - root.fit, root.from + root.fit)); } }
@@ -737,7 +783,7 @@ component Apps inherits Rectangle {
         Pc.fit = root.fits;
         Pc.from = clamp(Pc.from, 0, max(0, Pc.rows.length - root.fits));
     }
-    TouchArea {
+    Blank {
         scroll-event(e) => {
             Pc.from = clamp(Pc.from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.rows.length - root.fits));
             accept
@@ -802,7 +848,7 @@ component PieceHeads inherits PieceColumns {
         width: self.preferred-width;
         spacing: T.rem * 0.4;
         Soft { text: Pc.head; }
-        if Pc.pieces.length > root.fits && root.fits > 0: Soft { text: (Pc.pieces-from + 1) + " to " + min(Pc.pieces.length, Pc.pieces-from + root.fits) + " of " + Pc.pieces.length; }
+        if Pc.pieces.length > root.fits && root.fits > 0: Soft { text: T.span(Pc.pieces-from, root.fits, Pc.pieces.length); }
         if Pc.pieces.length > root.fits && root.fits > 0: Btn {
             icon: I.before;
             label: "Back";
@@ -886,7 +932,7 @@ component Moment inherits Rectangle {
     property <length> processor-end: root.width - T.rem * 5.5;
     property <length> now-end: root.processor-end - T.rem * 5.6;
     property <length> memory-end: root.now-end - T.rem * 6.6;
-    TouchArea {
+    Blank {
         scroll-event(e) => {
             Pc.then-from = clamp(root.from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, root.most);
             accept
@@ -996,7 +1042,7 @@ component Chosen inherits Rectangle {
     changed fits => { root.keep(); }
     function keep() { Pc.pieces-from = clamp(Pc.pieces-from, 0, max(0, Pc.pieces.length - root.fits)); }
 
-    TouchArea {
+    Blank {
         scroll-event(e) => {
             if (e.delta-y < 0 ? root.at < root.room : root.at > 0px && Pc.pieces-from == 0) {
                 root.scroll(e.delta-y < 0 ? T.rem * 3 : T.rem * -3);
@@ -1225,7 +1271,7 @@ component LongLine inherits Press {
 
 component Long inherits Rectangle {
     property <int> fits: max(1, floor((root.height - T.rem * 2.4) / (T.rem * 2.1)));
-    TouchArea {
+    Blank {
         scroll-event(e) => {
             Pc.long-from = clamp(Pc.long-from + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, Pc.long.length - root.fits));
             accept
@@ -1273,21 +1319,46 @@ component Run inherits Panel {
     Btn { x: parent.width - self.width - T.rem * 1.1; y: T.rem * 6.95; go: true; text: "Run"; clicked => { root.go(); } }
 }
 
+// The jobs, the line, and what's later share these columns, so everything on the page lines up.
 component JobColumns inherits Rectangle {
     in property <[string]> cells;
     in property <bool> heading;
-    in property <bool> waiting;
-    in property <bool> request;
-    property <[float]> edges: [0, 0.235, 0.435, 0.56, 0.665, 0.8, 0.9, 1];
+    in property <bool> late;
+    in property <bool> faint;
+    in property <bool> coming;
+    // The second column is how much a reservation takes.
+    in property <bool> amounts;
+    // What's later has fewer figures, so its names get two columns' room.
+    in property <bool> long-names;
+    property <[float]> edges: root.long-names ? [0, 0.42, 0.71, 1, 1, 1] : [0, 0.24, 0.42, 0.71, 0.86, 1];
     for word[i] in root.cells: Txt {
+        // Without a last column, the one before it has the room.
+        property <int> end: i == 3 && root.cells[4] == "" ? 5 : i + 1;
         x: T.rem * 0.55 + root.width * root.edges[i];
         y: 0;
-        width: root.width * (root.edges[i+1] - root.edges[i]) - T.rem * 1.1;
-        horizontal-alignment: i >= 3 ? right : left;
+        width: root.width * (root.edges[self.end] - root.edges[i]) - T.rem * 1.1;
         height: root.height;
         text: word;
-        color: root.heading || (i == 4 && root.request) ? T.soft : i == 2 ? (root.waiting ? T.hot-text : T.good) : T.ink;
+        font-weight: root.heading && i == 0 ? 600 : 400;
+        color: root.heading ? (i == 0 ? T.ink : T.soft)
+            : i == 4 && root.late ? T.hot-text
+            : (i == 1 && !(root.amounts && !root.coming)) || (i == 3 && root.cells[4] != "") || (i == 2 && (root.faint || root.coming)) ? T.soft : T.ink;
     }
+}
+
+component JobHeading inherits Rectangle {
+    in property <int> group;
+    height: T.rem * 2.25;
+    JobColumns {
+        x: 0;
+        width: 100%;
+        height: 100%;
+        heading: true;
+        cells: root.group == 1 ? ["Next", "From", "Wants", "Waiting for", ""]
+            : root.group == 2 ? ["Small helpers", "From", "Set aside", "Using", "Running for"]
+            : ["Now", "From", "Set aside", "Using", "Until"];
+    }
+    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: T.line; }
 }
 
 component JobLine inherits Press {
@@ -1315,21 +1386,22 @@ component JobLine inherits Press {
     height: T.rem * 2.25;
     corner: T.rem * 0.4;
     label: root.job.label + ", " + root.job.state + ", " + root.job.owner + ", " + root.job.elapsed;
-    tip: root.job.name + ", " + root.job.owner + (root.job.reason == "" ? "" : "\n" + root.job.reason)
-        + (root.job.shared ? "\nThese rows are part of one job and share its memory reservation." : "");
+    tip: root.job.label + ", " + root.job.owner + (root.job.why == "" || root.job.why == "No reason given" ? "" : "\n" + root.job.why) + (root.job.reason == "" ? "" : "\n" + root.job.reason)
+        + (root.job.shared ? "\nThese rows are part of one job and share what's set aside for it." : "");
     on: root.job.id == Pc.jobs-chosen;
     background: self.on ? T.ctl : self.hover ? T.row-hover : transparent;
     border-width: self.on ? 2px : 0px;
     border-color: T.ink;
-    clicked => { Pc.jobs-index = root.row-index; Pc.jobs-departed = false; }
+    clicked => { Pc.jobs-index = root.row-index; Pc.jobs-picked = true; Pc.jobs-departed = false; }
     JobColumns {
         x: 0;
         y: 0;
         width: 100%;
         height: 100%;
-        cells: [root.job.label, root.job.source, root.job.state, root.job.ram, root.job.booking-cell, root.job.elapsed, root.job.usual];
-        waiting: root.job.waiting || root.job.paused;
-        request: root.job.waiting || root.job.unbooked;
+        cells: root.job.group == 1 ? [root.job.label, root.job.source, root.job.reserved, root.job.waits-for, ""]
+            : [root.job.label, root.job.source, root.job.reserved, root.job.using, root.job.group == 2 ? root.job.elapsed : root.job.until];
+        late: root.job.late || root.job.paused;
+        faint: root.job.unreserved;
     }
 }
 
@@ -1371,15 +1443,15 @@ component JobInfo inherits Rectangle {
             if root.job.chat != "": JobFact { field: "For"; value: root.job.chat; }
             if root.job.lead != "": JobFact { field: "Lead"; value: root.job.lead; }
             if root.job.project != "": JobFact { field: "Project"; value: root.job.project; }
-            if root.job.ram != "" && root.job.ram != "–": JobFact { field: "In use"; value: root.job.ram; }
-            if root.job.booking-field != "": JobFact {
-                field: root.job.booking-field;
-                value: root.job.booked + (root.job.shared ? " for one job across these rows" : "");
+            if root.job.machine != "": JobFact { field: "On"; value: root.job.machine; }
+            if root.job.reserved-field != "": JobFact {
+                field: root.job.reserved-field;
+                value: root.job.reserved-words + (root.job.shared ? ", for one job across these rows" : "");
             }
-            if root.job.unbooked: Soft { text: "Didn't ask the queue for memory."; wrap: word-wrap; }
+            if root.job.using-words != "": JobFact { field: "Using"; value: root.job.using-words; }
             if root.job.since != "": JobFact { field: "Since"; value: root.job.since; }
-            if root.job.forecast != "": Txt { text: root.job.forecast; wrap: word-wrap; }
-            if root.job.vram != "": Soft { text: root.job.vram; wrap: word-wrap; }
+            if root.job.until-words != "": JobFact { field: "Until"; value: root.job.until-words; }
+            if root.job.usual != "": JobFact { field: "Usually"; value: root.job.usual; }
             if root.job.name != "" && !root.job.waiting && !root.job.verified: Soft {
                 text: "Rocker can't verify which job to stop.";
                 wrap: word-wrap;
@@ -1396,13 +1468,12 @@ component JobInfo inherits Rectangle {
                     clicked => { if (root.confirming) { Pc.jobs-stop(root.confirm-id); } root.confirm-id = ""; } }
                 Btn { text: "Cancel"; clicked => { root.confirm-id = ""; } }
             }
-            if Pc.jobs-guidance.length > 0 || root.job.name != root.job.label || root.job.exact-reason != root.job.reason || root.job.memory != "" || root.job.cpu != "": HorizontalLayout {
+            if Pc.jobs-guidance.length > 0 || root.job.name != root.job.label || root.job.exact-reason != root.job.reason || root.job.memory != "": HorizontalLayout {
                 alignment: start;
                 Btn { text: root.more ? "Hide queue details" : "Queue details"; on: root.more; clicked => { root.more = !root.more; } }
             }
             if root.more && root.job.name != root.job.label: JobFact { field: "Name"; value: root.job.name; }
             if root.more && root.job.memory != "": Soft { text: root.job.memory; wrap: word-wrap; }
-            if root.more && root.job.cpu != "": Soft { text: root.job.cpu; wrap: word-wrap; }
             if root.more && root.job.exact-reason != "" && root.job.exact-reason != root.job.reason: Soft {
                 text: root.job.exact-reason;
                 wrap: word-wrap;
@@ -1446,15 +1517,12 @@ component JobInfo inherits Rectangle {
     }
 }
 
-component JobReading inherits Bold {
-    in property <string> metric;
+component HoverTip inherits TouchArea {
     in property <string> tip;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.metric + " " + (root.text == "–" ? "unavailable" : root.text) + (root.tip == "" ? "" : ", " + root.tip);
-    touch := TouchArea { changed has-hover => { if (!self.has-hover) { Tip.text = ""; } } }
+    changed has-hover => { if (!self.has-hover) { Tip.text = ""; } }
     Timer {
         interval: 350ms;
-        running: touch.has-hover && root.tip != "" && Tip.text == "";
+        running: root.has-hover && root.tip != "" && Tip.text == "";
         triggered => {
             Tip.at = root.absolute-position;
             Tip.wide = root.width;
@@ -1465,12 +1533,102 @@ component JobReading inherits Bold {
     }
 }
 
+component JobReading inherits Bold {
+    in property <string> metric;
+    in property <string> tip;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.metric + " " + (root.text == "–" ? "unavailable" : root.text) + (root.tip == "" ? "" : ", " + root.tip);
+    HoverTip { width: 100%; height: 100%; tip: root.tip; }
+}
+
+component LaterLine inherits Rectangle {
+    in property <LaterRow> start;
+    in property <bool> reservation;
+    accessible-role: list-item;
+    accessible-label: root.start.what + (root.start.from == "" ? "" : ", " + root.start.from) + (root.start.time == "" ? "" : ", " + root.start.time);
+    accessible-description: root.start.tip;
+    height: T.rem * 2.25;
+    background: hover.has-hover ? T.row-hover : transparent;
+    border-radius: T.rem * 0.4;
+    JobColumns { x: 0; width: 100%; height: 100%; long-names: true; coming: root.start.coming; amounts: root.reservation; cells: [root.start.what, root.start.from, root.start.time]; }
+    hover := HoverTip { width: 100%; height: 100%; tip: root.start.tip; }
+}
+
+// A heading with its columns, or with one line said beside it when there are no rows.
+component LaterHeading inherits Rectangle {
+    in property <[string]> cells;
+    in property <string> note;
+    in property <bool> bad;
+    // What's said is the answer, not a missing one.
+    in property <bool> strong;
+    in property <string> more;
+    height: T.rem * 2.25;
+    JobColumns {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        heading: true;
+        long-names: root.note == "";
+        cells: root.note != "" ? [root.cells[0]] : root.cells;
+    }
+    if root.note != "": HorizontalLayout {
+        x: parent.width * 0.24 + T.rem * 0.55;
+        y: 0;
+        width: parent.width - self.x;
+        height: 100%;
+        spacing: T.rem * 1.2;
+        Txt { text: root.note; color: root.bad ? T.bad : root.strong ? T.ink : T.soft; horizontal-stretch: root.more == "" ? 1 : 0; }
+        if root.more != "": Soft { text: root.more; horizontal-stretch: 1; }
+    }
+    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: T.line; }
+}
+
+component LaterPages inherits HorizontalLayout {
+    in property <int> count;
+    in property <int> fits;
+    in-out property <int> first;
+    height: T.rem * 2.15;
+    alignment: end;
+    spacing: T.rem * 0.4;
+    Btn {
+        text: "Back";
+        enabled: root.first > 0;
+        clicked => { root.first = max(0, root.first - root.fits); }
+    }
+    Btn {
+        text: "More";
+        enabled: root.first + root.fits < root.count;
+        clicked => { root.first += root.fits; }
+    }
+}
+
 component JobsPage inherits Rectangle {
     property <length> strip: T.rem * 3.1;
-    property <length> metrics: root.strip + (Pc.jobs-quiet == "" ? 0px : T.rem * 1.85);
+    property <length> says: root.strip - T.rem * 0.3;
+    property <length> metrics: root.says + T.rem * 1.85 + (Pc.jobs-quiet == "" ? 0px : T.rem * 1.85);
     property <length> top: root.metrics + T.rem * 2.15;
     property <length> left: root.width * 0.72;
-    property <int> fits: max(1, floor((root.height - root.top - T.rem * 4.8) / (T.rem * 2.25)));
+    // Everything below is a line of this height: headings, jobs, and what's later. A new heading has a little air above it.
+    property <length> line: T.rem * 2.25;
+    property <float> air: 1.35;
+    property <float> all-slots: (root.height - root.top - T.rem * 0.7) / root.line;
+    // Who has the PC comes first, and never takes more than a fifth of the page.
+    property <int> holds-fits: max(1, floor(root.all-slots / 5));
+    property <int> holds-shown: max(0, min(root.holds-fits, Pc.holds-rows.length - Pc.holds-first));
+    property <float> holds-lines: !Pc.holds-sent ? 0 : min(root.holds-fits, Pc.holds-rows.length) + root.air;
+    property <float> slots: root.all-slots - root.holds-lines;
+    // Later gets up to five lines, and the ones the jobs don't use.
+    property <int> later-least: min(max(1, floor(root.slots / 4)), clamp(Pc.later-rows.length, 1, 5));
+    property <int> room: max(1, floor(root.slots - Pc.jobs-groups * root.air - root.air - root.later-least));
+    property <bool> paged: Pc.jobs-rows.length > root.room;
+    property <int> fits: root.paged ? max(1, root.room - 1) : root.room;
+    property <int> shown: max(0, min(root.fits, Pc.jobs-rows.length - Pc.jobs-first));
+    property <int> first-rank: root.shown == 0 ? 0 : Pc.jobs-rows[Pc.jobs-first].rank;
+    // With pages, the buttons and what's later stay where they are on every page.
+    property <float> jobs-lines: root.shown == 0 ? 0 : root.paged ? root.fits + Pc.jobs-groups * root.air + 1
+        : root.shown + 1 + (Pc.jobs-rows[Pc.jobs-first + root.shown - 1].rank - root.first-rank) * root.air + root.air - 1;
+    property <int> later-fits: max(1, floor(root.slots - root.jobs-lines - 1));
     init => { Pc.jobs-fit = root.fits; }
     changed fits => { Pc.jobs-fit = root.fits; }
     function turn(first: int) {
@@ -1485,7 +1643,7 @@ component JobsPage inherits Rectangle {
         height: T.rem * 2.15;
         spacing: T.rem * 0.8;
         Head {
-            text: Pc.jobs-summary;
+            text: Pc.jobs-full != "" ? Pc.jobs-full : Pc.jobs-summary;
             horizontal-stretch: 1;
             accessible-role: text;
             accessible-label: self.text;
@@ -1493,11 +1651,26 @@ component JobsPage inherits Rectangle {
         if Pc.jobs-feedback != "": Soft { text: Pc.jobs-feedback; }
         if Pc.jobs-departed && Pc.jobs-feedback == "": Soft { text: "The selected job left the list."; }
         Soft { text: Pc.jobs-note; color: Pc.jobs-bad ? T.bad : T.soft; }
+        if Pc.jobs-helpers != "" && !Pc.jobs-helpers-open: Soft { text: Pc.jobs-helpers; }
+        if Pc.jobs-helpers != "" && Pc.jobs-helpers-open: Btn {
+            text: Pc.jobs-helpers;
+            on: Pc.jobs-helpers-shown;
+            clicked => { Pc.jobs-helpers-shown = !Pc.jobs-helpers-shown; Pc.jobs-helpers-picked(); }
+        }
         Btn { text: "Refresh"; enabled: !Pc.jobs-busy; clicked => { Pc.jobs-refresh(); } }
+    }
+    if Pc.jobs-full != "": HorizontalLayout {
+        x: T.rem;
+        y: root.says;
+        width: root.width - T.rem * 2;
+        height: T.rem * 1.85;
+        spacing: T.rem * 0.4;
+        Txt { text: Pc.jobs-summary; horizontal-stretch: 0; }
+        Soft { text: Pc.jobs-why; horizontal-stretch: 1; }
     }
     if Pc.jobs-quiet != "": Soft {
         x: T.rem;
-        y: root.strip;
+        y: root.says + T.rem * 1.85;
         width: root.width - T.rem * 2;
         height: T.rem * 1.85;
         text: Pc.jobs-quiet;
@@ -1511,36 +1684,62 @@ component JobsPage inherits Rectangle {
         spacing: T.rem * 0.65;
         Soft { text: "Memory"; accessible-role: none; }
         JobReading { metric: "Memory"; text: Pc.jobs-memory; }
+        if Pc.jobs-memory-use != "": Soft { text: Pc.jobs-memory-use; }
         Rectangle { width: T.rem * 0.45; }
         Soft { text: "Processor"; accessible-role: none; }
         JobReading { metric: "Processor"; text: Pc.jobs-cpu; tip: Pc.jobs-cores; }
+        if Pc.jobs-cpu-use != "": Soft { text: Pc.jobs-cpu-use; }
         Rectangle { width: T.rem * 0.45; }
         Soft { text: "Graphics"; accessible-role: none; }
         JobReading { metric: "Graphics"; text: Pc.jobs-gpu; tip: Pc.jobs-graphics; }
+        if Pc.jobs-gpu-use != "": Soft { text: Pc.jobs-gpu-use; }
     }
     Rectangle { y: root.top; width: 100%; height: 1px; background: T.line; }
     Rectangle {
         x: T.rem;
         y: root.top + T.rem * 0.35;
         width: root.left - T.rem * 2;
-        height: root.height - self.y;
-        if Pc.jobs-rows.length > 0: JobColumns {
-            x: 0;
+        height: root.line * root.holds-lines;
+        visible: Pc.holds-sent;
+        LaterHeading {
             y: 0;
             width: 100%;
-            height: T.rem * 2;
-            cells: ["Job", "From", "Status", "In use", Pc.jobs-booking-heading, "Time", "Usually"];
-            heading: true;
+            cells: ["Reservations", "Takes", "When"];
+            note: Pc.holds-note;
+            bad: Pc.holds-bad;
+            strong: true;
+            more: Pc.holds-last;
         }
-        if Pc.jobs-rows.length > 0: Rectangle { y: T.rem * 2; width: 100%; height: 1px; background: T.line; }
-        for i in max(0, min(root.fits, Pc.jobs-rows.length - Pc.jobs-first)): JobLine {
-            y: T.rem * (2.2 + i * 2.25);
+        if Pc.holds-rows.length > root.holds-fits: LaterPages { y: 0; width: 100%; count: Pc.holds-rows.length; fits: root.holds-fits; first <=> Pc.holds-first; }
+        for i in root.holds-shown: LaterLine {
+            y: root.line * (i + 1);
             width: 100%;
-            job: Pc.jobs-rows[Pc.jobs-first + i];
-            row-index: Pc.jobs-first + i;
+            start: Pc.holds-rows[Pc.holds-first + i];
+            reservation: true;
         }
-        if Pc.jobs-rows.length > root.fits: HorizontalLayout {
-            y: parent.height - T.rem * 2.4;
+    }
+    Rectangle {
+        x: T.rem;
+        y: root.top + T.rem * 0.35 + root.line * root.holds-lines;
+        width: root.left - T.rem * 2;
+        height: root.height - self.y;
+        for i in root.shown: Rectangle {
+            property <JobRow> job: Pc.jobs-rows[Pc.jobs-first + i];
+            property <bool> starts: i == 0 || Pc.jobs-rows[Pc.jobs-first + i - 1].group != self.job.group;
+            property <float> line: i + (self.job.rank - root.first-rank) * root.air + (self.starts ? 0 : 1);
+            y: root.line * self.line;
+            width: 100%;
+            height: self.starts ? root.line * 2 : root.line;
+            if self.starts: JobHeading { y: 0; width: 100%; group: parent.job.group; }
+            JobLine {
+                y: parent.height - self.height;
+                width: 100%;
+                job: parent.job;
+                row-index: Pc.jobs-first + i;
+            }
+        }
+        if root.paged: HorizontalLayout {
+            y: root.line * (root.jobs-lines - 1);
             height: T.rem * 2.15;
             width: 100%;
             alignment: end;
@@ -1554,6 +1753,26 @@ component JobsPage inherits Rectangle {
                 text: "Next";
                 enabled: Pc.jobs-first + root.fits < Pc.jobs-rows.length;
                 clicked => { root.turn(min(Pc.jobs-first + root.fits, Pc.jobs-rows.length - 1)); }
+            }
+        }
+        Rectangle {
+            y: root.line * root.jobs-lines;
+            width: 100%;
+            height: parent.height - self.y;
+            LaterHeading {
+                y: 0;
+                width: 100%;
+                // An older queue's reservations are in this list too, so there it can't say nothing is reserved.
+                cells: !Pc.holds-sent ? ["Later", "From", "Starts"]
+                    : [Pc.later-note != "" ? "Set to start" : "Set to start, nothing reserved", "From", "When"];
+                note: Pc.later-note;
+                bad: Pc.later-bad;
+            }
+            if Pc.later-rows.length > root.later-fits: LaterPages { y: 0; width: 100%; count: Pc.later-rows.length; fits: root.later-fits; first <=> Pc.later-first; }
+            for i in max(0, min(root.later-fits, Pc.later-rows.length - Pc.later-first)): LaterLine {
+                y: root.line * (i + 1);
+                width: 100%;
+                start: Pc.later-rows[Pc.later-first + i];
             }
         }
     }
@@ -1594,7 +1813,8 @@ export component ThisPc inherits Rectangle {
     }
     if Pc.said != "" && Pc.page != "jobs": Said {
         x: root.clear;
-        y: root.height - self.height - T.rem * 0.8 - root.lift;
+        // Over the picture, clear of its times. Below it would cover the apps he's reading or picking from.
+        y: root.apps ? strip.y - self.height - T.rem * 2 : root.height - self.height - T.rem * 0.8 - root.lift;
         room: root.width - root.clear - T.rem;
     }
     if Pc.running && Pc.page != "jobs": Run {

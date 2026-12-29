@@ -3,10 +3,11 @@
 
 import { T, I, Txt, Soft, Bold, Field, Go, Slot, Tile, Trouble, Whole, KeyBtn } from "frame.slint";
 import { Preview, Kid, Use } from "preview.slint";
+import { Blank } from "../../app/ui/parts.slint";
 
 export { T, Kid, Use }
 
-export struct Row {
+export struct SearchRow {
     // The name in three parts, with what he typed in the middle one.
     before: string,
     hit: string,
@@ -22,6 +23,8 @@ export struct Row {
     // This kind has something beside the list.
     seen: bool,
     when: string,
+    // Stays the same while it's the same thing, whatever its words say.
+    id: int,
 }
 
 export struct RecentFile { name: string, when: string }
@@ -34,7 +37,7 @@ global Columns {
 }
 
 component Line inherits Slot {
-    in property <Row> it;
+    in property <SearchRow> it;
     callback run();
     in property <bool> recent;
     property <length> verb-wide: root.on ? go.width : verb.preferred-width;
@@ -42,6 +45,7 @@ component Line inherits Slot {
     // Names line up, unless a long one has nothing beside the list to show the rest of it.
     property <length> name-wide: root.it.seen ? Columns.name(self.room) : max(Columns.name(self.room), min(whole.preferred-width + 1px, self.room - near.preferred-width));
     label: root.it.name + ", " + root.it.near + ", " + root.it.verb;
+    row-id: root.it.id;
     opened => { root.run(); }
     if !root.it.has-picture: Tile {
         x: T.rem * 0.6;
@@ -117,13 +121,15 @@ component Line inherits Slot {
         x: parent.width - self.width - T.rem * 0.6;
         visible: root.on;
         text: root.it.verb;
+        row-id: root.it.id;
         clicked => { root.run(); }
     }
 }
 
 component Pinned inherits Slot {
-    in property <Row> it;
+    in property <SearchRow> it;
     label: root.it.name + ", " + root.it.verb;
+    row-id: root.it.id;
     height: T.rem * 3.2;
     if it.has-picture: Image {
         x: T.rem * 0.6;
@@ -137,18 +143,12 @@ component Pinned inherits Slot {
     Txt { x: T.rem * 3.15; width: parent.width - self.x - T.rem * 0.4; height: parent.height; text: it.name; accessible-role: none; }
 }
 
-export component SearchWindow inherits Window {
-    title: "Rocker search";
-    no-frame: true;
-    always-on-top: true;
+export component SearchBody inherits Rectangle {
     background: T.panel;
-    default-font-family: "Barlow";
-    default-font-size: T.rem;
-
     in-out property <string> typed <=> field.text;
     in property <bool> reading;
-    in property <[Row]> rows;
-    in property <[Row]> pinned;
+    in property <[SearchRow]> rows;
+    in property <[SearchRow]> pinned;
     in property <bool> home;
     in property <bool> all-apps;
     in property <bool> power-open;
@@ -250,7 +250,7 @@ export component SearchWindow inherits Window {
             width: root.list-wide;
             height: root.body-tall;
             clip: true;
-            TouchArea {
+            Blank {
                 scroll-event(e) => {
                     if (e.delta-y != 0) { root.move(e.delta-y > 0 ? -1 : 1, false); }
                     accept
@@ -453,5 +453,116 @@ export component SearchWindow inherits Window {
             under: root.whole-under;
             room: root.width;
         }
+    }
+}
+
+export component SearchWindow inherits Window {
+    title: "Rocker search";
+    no-frame: true;
+    always-on-top: true;
+    background: T.panel;
+    default-font-family: "Barlow";
+    default-font-size: T.rem;
+
+    in-out property <string> typed <=> body.typed;
+    in property <bool> reading;
+    in property <[SearchRow]> rows;
+    in property <[SearchRow]> pinned;
+    in property <bool> home;
+    in property <bool> all-apps;
+    in property <bool> power-open;
+    in property <string> confirm-power;
+    in property <int> power-choice;
+    in property <int> key-target;
+    in property <bool> app-detail;
+    in property <string> app-pin;
+    in property <bool> can-admin;
+    in property <bool> can-locate;
+    in property <image> app-icon;
+    in property <string> app-state;
+    in property <[RecentFile]> app-files;
+    in property <[Use]> memory;
+    in property <string> memory-total;
+    in property <int> from;
+    in property <int> chosen;
+    in property <int> count;
+    in property <int> left;
+    in property <string> note;
+    in property <string> trouble;
+    in property <bool> two;
+    in property <string> name;
+    in property <string> verb;
+    in property <string> place;
+    in property <string> changed;
+    in property <string> in-use;
+    in property <bool> is-file;
+    in property <string> text;
+    in property <image> picture;
+    in property <[Kid]> kids;
+    in property <int> more-kids;
+    in property <[Use]> uses;
+    out property <length> trouble-tall: body.trouble-tall;
+    out property <string> whole: body.whole;
+    callback edited();
+    callback move(int, bool);
+    callback pick(int);
+    callback do(string);
+    callback key(string);
+    callback escape();
+    callback apps();
+    callback power();
+    callback power-action(int);
+    callback app-action(string);
+    callback recent-action(int);
+    public function start() { body.start(); }
+    public function choose-all() { body.choose-all(); }
+    body := SearchBody {
+        reading: root.reading;
+        rows: root.rows;
+        pinned: root.pinned;
+        home: root.home;
+        all-apps: root.all-apps;
+        power-open: root.power-open;
+        confirm-power: root.confirm-power;
+        power-choice: root.power-choice;
+        key-target: root.key-target;
+        app-detail: root.app-detail;
+        app-pin: root.app-pin;
+        can-admin: root.can-admin;
+        can-locate: root.can-locate;
+        app-icon: root.app-icon;
+        app-state: root.app-state;
+        app-files: root.app-files;
+        memory: root.memory;
+        memory-total: root.memory-total;
+        from: root.from;
+        chosen: root.chosen;
+        count: root.count;
+        left: root.left;
+        note: root.note;
+        trouble: root.trouble;
+        two: root.two;
+        name: root.name;
+        verb: root.verb;
+        place: root.place;
+        changed: root.changed;
+        in-use: root.in-use;
+        is-file: root.is-file;
+        text: root.text;
+        picture: root.picture;
+        kids: root.kids;
+        more-kids: root.more-kids;
+        uses: root.uses;
+        edited => { root.edited(); }
+        move(a, b) => { root.move(a, b); }
+        pick(a) => { root.pick(a); }
+        do(a) => { root.do(a); }
+        key(a) => { root.key(a); }
+        escape => { root.escape(); }
+        apps => { root.apps(); }
+        power => { root.power(); }
+        power-action(a) => { root.power-action(a); }
+        app-action(a) => { root.app-action(a); }
+        recent-action(a) => { root.recent-action(a); }
     }
 }

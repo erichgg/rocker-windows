@@ -99,10 +99,11 @@ fn main() {
             println!("  in {} s: {:.1} ms of processor time, {} thousand cycles, {} changes", seconds.as_secs(), after.0 - before.0, (after.1 - before.1) / 1000, changes.load(Ordering::Relaxed) - from);
         }
         Some("check") => desk_mic::check().iter().for_each(|(what, how)| println!("  {what}: {how:?}")),
+        Some("discord") => println!("  muted in Discord: {:?}", desk_mic::discord::read_once()),
         Some("raw") => desk_mic::raw().iter().for_each(|line| println!("  {line}")),
         Some("shots") => shots::all(words.get(1).expect("a folder").as_ref()),
         Some("walk") => std::process::exit(walk::hidden() as i32),
         Some("inside") => std::process::exit(walk::inside(words[1].clone().into()) as i32),
-        _ => println!("try-mic now | watch SECONDS | cost SECONDS | check | raw | shots FOLDER | walk"),
+        _ => println!("try-mic now | watch SECONDS | cost SECONDS | check | discord | raw | shots FOLDER | walk"),
     }
 }

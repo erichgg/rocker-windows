@@ -75,6 +75,10 @@ const SCREEN: usize = 9;
 /// Compare the cells with the windows that are really open, so news that never arrived isn't lost for good.
 const RECHECK: usize = 12;
 const RECHECK_MS: u32 = 4000;
+/// A button went down or up while the dock was in the middle of something. It's heard a moment later.
+const AGAIN: usize = 21;
+/// How far the pointer can slip in a click, in pixels at 100%.
+const SLIP: f32 = 8.0;
 
 /// A screen reader pressed a cell. wParam is the cell's number.
 const WM_PRESS: u32 = WM_APP + 26;
@@ -85,6 +89,24 @@ pub(crate) const WM_NOT_STARTED: u32 = WM_APP + 31;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The left, right, and middle buttons, as a mouse message's wParam names them.
 const BUTTONS: usize = 0x0001 | 0x0002 | 0x0010;
+
+/// Match the tray's desk.log format. Append the entire line in one write
+/// so messages from the tray and watcher cannot be interleaved.
+pub(crate) fn failed(home: &Path, what: &str, reason: &str) {
+    record(home, &format!("FAILED {what}: {reason}"));
+}
+
+pub(crate) fn record(home: &Path, message: &str) {
+    use std::io::Write;
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let line = format!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} [{}] {message}\n",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, std::process::id()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("desk.log")) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
 
 /// Write one line to the file named by ROCKER_DOCK_LOG, when a test or a bug hunt sets it. Without it this does
 /// nothing and costs nothing at rest.
@@ -156,6 +178,9 @@ struct Dock {
     down: i32,
     /// The window of ours that Windows will tell when the pointer leaves it.
     tracked: isize,
+    pending: Option<input::focus::Pending>,
+    /// What the left button went down on, and where. An app's place in the row can change before it comes up.
+    held: Option<(String, (i32, i32))>,
     sound_listening: bool,
     sound_delta: i32,
     popup: Option<Popup>,
@@ -175,6 +200,8 @@ thread_local! {
     static HOST_MESSAGE: Cell<u32> = const { Cell::new(0) };
     /// News came while the dock was in the middle of something, so it was never heard.
     static MISSED: Cell<bool> = const { Cell::new(false) };
+    /// Buttons that went down or up meanwhile: the window, the place, and which.
+    static BUTTONS_MISSED: RefCell<Vec<(isize, (i32, i32), u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Run something on the dock, unless it's already in the middle of something: Windows sometimes sends a message
@@ -189,6 +216,24 @@ fn news(window: HWND, job: impl FnOnce(&mut Dock)) {
         MISSED.set(true);
         // Safety: one wait on our own window. Setting it again replaces it.
         unsafe { SetTimer(Some(window), RECHECK, 100, None) };
+    }
+}
+
+/// The same for his buttons, in the order he pressed them. A click is never thrown away.
+fn buttons(window: HWND, new: Option<((i32, i32), u32)>) {
+    let mut all = BUTTONS_MISSED.take();
+    all.extend(new.map(|(at, message)| (window.0 as isize, at, message)));
+    let mut left = all.into_iter();
+    while let Some((on, at, message)) = left.next() {
+        if with(|d| d.button(HWND(on as *mut c_void), at, message)).is_none() {
+            BUTTONS_MISSED.with_borrow_mut(|b| {
+                b.push((on, at, message));
+                b.extend(left);
+            });
+            // Safety: one wait on our own window. Setting it again replaces it.
+            unsafe { SetTimer(Some(window), AGAIN, 15, None) };
+            return;
+        }
     }
 }
 
@@ -268,9 +313,11 @@ impl Dock {
             self.icons.clear();
         }
         if let Some(count) = self.options.made_up {
+            let solid = self.view.solid;
             let (pointer, pressed, start_open) = (self.view.pointer, self.view.pressed, self.view.start_open);
             let status = self.options.host.is_some().then(|| self.view.status.clone());
             self.view = made::view(count, &mut self.icons, look, scale, text);
+            self.view.solid = solid;
             (self.view.pointer, self.view.pressed, self.view.start_open) = (pointer, pressed, start_open);
             if let Some(status) = status { self.view.status = status; }
         }
@@ -290,6 +337,7 @@ impl Dock {
             // exist when Windows gives us the bottom of the screen.
             let edge = self.live.as_ref().and_then(|l| l.edge);
             if !self.shown.ready() && edge.is_none() { return false; }
+            if self.shown.ready() { self.draw(); }
             self.shown.reveal();
             if let Some(edge) = edge {
                 edge.show();
@@ -312,7 +360,8 @@ impl Dock {
     }
 
     fn draw(&mut self) {
-        self.shown.draw(&self.view, self.screen);
+        let drawn = self.shown.draw(&self.view, self.screen);
+        if drawn > 0 { log(|| format!("presented {drawn} solid {}", self.view.solid)); }
         if !self.sent_frame && self.shown.ready() {
             self.sent_frame = true;
             say_first_frame();
@@ -386,7 +435,16 @@ impl Dock {
     fn rebuild(&mut self) {
         let Some(live) = self.live.as_mut() else { return };
         let groups = group::groups(&live.pins, &live.list);
-        let px = (40.0 * self.view.scale).round() as u32;
+        self.view.rocker_open = false;
+        self.view.rocker_front = false;
+        for w in live.list.windows().iter().filter(|w| group::rocker(&w.exe)) {
+            let window = HWND(w.id as _);
+            if input::main_window(window) || w.title == "Rocker" {
+                self.view.rocker_open = true;
+                self.view.rocker_front |= live.list.front() == Some(w.id);
+            }
+        }
+        let px = (scene::ICON * self.view.scale).round() as u32;
         let (names, icons) = (&mut live.names, &mut self.icons);
         self.view.apps = live::apps(
             &live.pins,
@@ -459,7 +517,10 @@ impl Dock {
         if changed {
             self.rebuild();
         }
+        self.check_focus(false);
+        let was_solid = self.view.solid;
         let cover = self.cover();
+        changed |= self.view.solid != was_solid;
         if cover == Cover::Full {
             // The edge may already be up while a previous slide is
             // finishing. A change from Away to Gone emits no Hide.
@@ -488,7 +549,6 @@ impl Dock {
     /// What has the screen now: nothing, a window that wants the dock's room, or a full-screen app.
     fn cover(&mut self) -> Cover {
         if self.foreground_full() { return Cover::Full; }
-        let laid = scene::lay_out(&self.view, self.screen, &self.shown.words);
         let Some(live) = self.live.as_mut() else { return Cover::Clear };
         // Front first, with the desktop's own window among them: what's behind that can't be seen.
         let on: Vec<cover::On> = list::Desk::all(&Real).into_iter().filter(|id| live.list.has(*id) || watch::is_whole_desktop(*id, self.monitor)).filter_map(watch::on_main_screen).collect();
@@ -505,7 +565,12 @@ impl Dock {
             let front = GetForegroundWindow();
             front.is_invalid() || MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
         };
-        cover::cover(&on, self.monitor, &[laid.apps.at, laid.status.at], live.always, live.says.game_here(here))
+        self.view.solid = live.always && cover::solid(&on, bar::strip(self.monitor, self.view.scale));
+        let pieces = if live.always { [Rect::default(); 2] } else {
+            let laid = scene::lay_out(&self.view, self.screen, &self.shown.words);
+            [laid.apps.at, laid.status.at]
+        };
+        cover::cover(&on, self.monitor, &pieces, live.always, live.says.game_here(here))
     }
 
     // A full-screen window can be absent from Alt+Tab or not yet on
@@ -590,6 +655,7 @@ impl Dock {
 
     /// Off the screen now: the dock's windows are destroyed, and nothing of it is left to draw.
     fn away(&mut self) {
+        self.cancel_focus();
         self.stop_sound();
         self.stop_slide();
         self.close_card();
@@ -683,7 +749,7 @@ impl Dock {
             self.event(Event::EdgeMove { button: buttons });
         } else {
             let cell = self.shown.laid().and_then(|l| l.cell_at(at.0, at.1)).map(|c| c.id);
-            if self.handed_over && cell == Some(CellId::Sound) {
+            if self.handed_over && cell == Some(CellId::Quick) {
                 self.listen_sound(true);
             } else {
                 self.stop_sound();
@@ -742,17 +808,28 @@ impl Dock {
             return;
         }
         let cell = self.shown.laid().and_then(|l| l.cell_at(at.0, at.1)).map(|c| c.id);
+        if message == WM_LBUTTONDOWN && self.pending.as_ref().is_some_and(|p| Some(p.cell) != cell) {
+            self.cancel_focus();
+        }
         match message {
             WM_LBUTTONDOWN => {
-                if cell == Some(CellId::Sound) { self.host(host::SOUND_DOWN); }
+                if cell == Some(CellId::Quick) { self.host(host::SOUND_DOWN); }
                 self.view.pressed = cell;
+                self.held = cell.map(|c| (show::key_of(c, &self.view), at));
                 self.draw();
             }
             WM_LBUTTONUP => {
-                // A press counts when it ends on the cell it began on.
-                let began = self.view.pressed.take();
+                // A press counts for what it began on: when it ends there, and when it ends where it began but the row or the
+                // whole bar has moved meanwhile.
+                let held = self.held.take();
+                self.view.pressed = None;
+                let on = held.and_then(|(key, from)| {
+                    let still = (at.0 - from.0).abs().max((at.1 - from.1).abs()) as f32 <= SLIP * self.view.scale;
+                    if !still && cell.is_none_or(|c| show::key_of(c, &self.view) != key) { return None; }
+                    self.shown.laid().and_then(|l| show::find(&key, l, &self.view))
+                });
                 self.draw();
-                if let Some(cell) = cell.filter(|c| began == Some(*c)) {
+                if let Some(cell) = on {
                     self.press(cell, Press::Left);
                 }
             }
@@ -902,6 +979,12 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             });
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == AGAIN => {
+            // Safety: stops a timer on our own window.
+            let _ = unsafe { KillTimer(Some(window), AGAIN) };
+            buttons(window, None);
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == COME_BACK => {
             with(Dock::come_back_step);
             return LRESULT(0);
@@ -916,6 +999,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 LOOK => d.look_again(false),
                 SCREEN => d.look_again(true),
                 RECHECK => d.recheck(),
+                input::focus::CHECK => d.check_focus(true),
                 input::HOVER => d.hover_card(),
                 input::CARD_LEAVE => {
                     d.timer(input::CARD_LEAVE, None);
@@ -952,14 +1036,17 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             return LRESULT(0);
         }
         WM_NOT_STARTED => {
-            with(Dock::action_failed);
+            with(|d| d.launch_failed(wparam.0));
             return LRESULT(0);
         }
         bar::WM_FULL => {
             news(window, |d| {
                 #[cfg(not(feature = "released"))]
                 if d.options.made_up.is_some() && std::env::var_os("ROCKER_FAKE_SHELL").is_some() {
-                    if wparam.0 == 0 {
+                    if wparam.0 == 3 || wparam.0 == 4 {
+                        d.view.solid = wparam.0 == 3;
+                        if d.shown.is_up() { d.draw(); }
+                    } else if wparam.0 == 0 {
                         d.tick();
                         d.tell_presence();
                     } else if d.handed_over {
@@ -1003,7 +1090,7 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             return LRESULT(0);
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
-            with(|d| d.button(window, place_of(window, lparam), message));
+            buttons(window, Some((place_of(window, lparam), message)));
             return LRESULT(0);
         }
         WM_PRESS => {
@@ -1204,6 +1291,8 @@ pub fn run(options: Options) -> i32 {
         slide: None,
         down: 0,
         tracked: 0,
+        pending: None,
+        held: None,
         sound_listening: false,
         sound_delta: 0,
         popup: None,

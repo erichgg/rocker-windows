@@ -71,6 +71,8 @@ const CLICKED: u32 = WM_APP + 19;
 const LEAVE: u32 = WM_APP + 20;
 /// The window is on the screen, so it can be brought up and asked for a page.
 const SHOWN: u32 = WM_APP + 21;
+/// He has closed the panel on the panel itself, with Esc or its X. `w` is its process.
+const PUT_AWAY: u32 = WM_APP + 23;
 /// Take the next keys he presses as the ones that switch the sound output.
 const OUTPUT_KEYS: u32 = WM_APP + 40;
 /// Which shortcut opens the search now. The answer is a place in helpers::SEARCH_WORDS, and one more than that.
@@ -85,6 +87,8 @@ const KEY_SELECT: u32 = NIN_SELECT + 1;
 const ICON_ID: u32 = 1;
 const TRY_AGAIN: usize = 1;
 const LOOK_AGAIN: usize = 2;
+/// Whether the window that was brought up heard it.
+const HEARD: usize = 13;
 const START_AGAIN: usize = 11;
 const READY_AGAIN: usize = 12;
 /// Another program has one of our shortcuts, so ask for it again.
@@ -109,12 +113,16 @@ pub enum Tool {
     Mic,
     Jobs,
     Apps,
+    /// Only from the panel and the taskbar. It has no shortcut in the Start menu.
+    Settings,
 }
 
 /// Internal route to the Jobs page within This PC.
 pub const JOBS_TAB: i32 = 5;
 /// Search is off, so the window shows its switch.
 pub const SEARCH_TAB: i32 = 7;
+/// The window with its settings open.
+pub const SETTINGS_TAB: i32 = 8;
 
 impl Tool {
     pub fn named(word: &str) -> Option<Tool> {
@@ -164,18 +172,24 @@ struct Tray {
     /// The window's process, once there's been one. There's never a second: one asked for meanwhile waits in `wanted`.
     open: RefCell<Option<Child>>,
     panel_child: RefCell<Option<Child>>,
+    panel_start: Cell<Option<PanelStart>>,
     /// That process has had its window on the screen.
     shown: Cell<bool>,
-    /// The last thing asked for while the window was opening or closing, with its page if it was asked for one.
-    wanted: Cell<Option<Option<i32>>>,
+    /// The last thing asked for while the window was opening or closing: its page if it was asked for one, and when.
+    wanted: Cell<Option<(Option<i32>, i32)>>,
+    /// The window was up when he asked for it, and it hasn't said yet that it heard. If it was closing, it never does. With
+    /// the page, and when he asked.
+    brought: RefCell<Option<(single::Asked, Option<i32>, i32)>>,
     /// When a button last went down on the icon, until it comes up.
-    down: Cell<Option<Instant>>,
-    /// The panel closed because something else was clicked, and a button that went down before this did it.
-    left: Cell<Option<Instant>>,
+    down: Cell<Option<When>>,
+    /// When the panel closed because something else was clicked, and how long after that the click that did it can come.
+    left: Cell<Option<(When, Duration)>>,
     /// When a click last found the panel still up. If the panel closes now, that was the click that did it.
-    heard: Cell<Option<Instant>>,
-    /// A click that found no panel: when the button went down, and where the icon is.
-    click: Cell<Option<(Option<Instant>, i32, i32)>>,
+    heard: Cell<Option<When>>,
+    /// A press on the icon that found the panel still up: when it was sent, and where the icon is.
+    again: Cell<Option<(i32, i32, i32)>>,
+    /// A click that found no panel: when the button went down, when it was sent, and where the icon is.
+    click: Cell<Option<(Option<When>, i32, i32, i32)>>,
     /// Explorer says this to every program when it starts again, because it has lost all the icons.
     taskbar_created: u32,
     tries: Cell<u32>,
@@ -209,6 +223,12 @@ struct Tray {
     fullscreen_mic: RefCell<Option<(String, usize)>>,
 }
 
+/// Who asked it to end, sent with WM_CLOSE and written in the log. Without it, "ok quit" didn't say whether he meant it.
+const HE_CHOSE: usize = 1;
+const QUIT_ASKED: usize = 2;
+const WINDOW_SHUT: usize = 3;
+const WINDOWS_ENDING: usize = 4;
+
 thread_local! {
     static TRAY: OnceCell<Tray> = const { OnceCell::new() };
 }
@@ -220,7 +240,7 @@ pub fn running() -> Option<HWND> {
 }
 
 /// The process a window belongs to.
-fn owner(w: HWND) -> u32 {
+pub(crate) fn owner(w: HWND) -> u32 {
     let mut pid = 0;
     // SAFETY: Windows writes the one number it's handed. For a window that has gone it writes nothing, and 0 comes back.
     unsafe { GetWindowThreadProcessId(w, &mut pid) };
@@ -287,6 +307,7 @@ pub fn ask(what: &str) {
             unsafe { PostMessageW(tray, switch::SET, (what == "dock-on") as usize, 0); }
             return;
         }
+        "setup" => return open(tray, TOOL, Tool::Settings as usize),
         "search" | "pc" | "disk" | "apps" | "jobs" | "volume" => match Tool::named(what) {
             Some(tool) => return open(tray, TOOL, tool as usize),
             None => return,
@@ -296,7 +317,7 @@ pub fn ask(what: &str) {
         "settings" => SETTINGS,
         "priority" => PRIORITY,
         "forget" => FORGET,
-        "quit" => WM_CLOSE,
+        "quit" => return open(tray, WM_CLOSE, HE_CHOSE),
         _ => return,
     };
     // SAFETY: plain numbers go in. A window that has gone only makes the message fail.
@@ -308,6 +329,11 @@ pub fn start_visibility(shown: bool) {
         // Safety: conveys a boolean to Rocker's tray window; the search UI stays on its own thread.
         unsafe { PostMessageW(tray, START_VISIBILITY, shown as usize, 0); }
     }
+}
+
+/// Wi-Fi is on a network.
+pub fn wifi_joined() -> bool {
+    dock_session::links().is_some_and(|(_, wifi)| wifi)
 }
 
 pub fn dock_available() -> bool {
@@ -340,7 +366,7 @@ pub fn quit() -> bool {
     // SAFETY: the handle is checked before it's waited on, and closed once. An empty one only makes the close fail.
     unsafe {
         let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, owner(w));
-        PostMessageW(w, WM_CLOSE, 0, 0);
+        PostMessageW(w, WM_CLOSE, QUIT_ASKED, 0);
         let ended = !process.is_null() && WaitForSingleObject(process, 20_000) == WAIT_OBJECT_0;
         CloseHandle(process);
         ended
@@ -348,14 +374,23 @@ pub fn quit() -> bool {
 }
 
 pub fn run(start: Start) {
+    let program_ms = desk_control::pc::check::age_ms();
     let engine = Engine::new(None);
-    if start == Start::SignIn && engine.settings().is_ok_and(|s| !s.sign_in) {
+    // Once. Another program can have the file to itself just after sign-in, and each reading waits up to 2 seconds for it. There
+    // were two before anything else began.
+    let asked_at = Instant::now();
+    let settings = engine.settings();
+    let waited = asked_at.elapsed().as_millis();
+    if start == Start::SignIn && settings.as_ref().is_ok_and(|s| !s.sign_in) {
         return;
     }
     if !claim(start) {
         return;
     }
-    rocker_theme::set(&engine.settings().map(|s| s.theme).unwrap_or_default());
+    if waited >= 100 {
+        engine.log().line(&format!("start: another program had the settings file, and that took {waited} ms"));
+    }
+    rocker_theme::set(&settings.map(|s| s.theme).unwrap_or_default());
     let engine = Arc::new(engine);
     let (jobs, inbox) = channel();
     let asked = Arc::new(AtomicU64::new(0));
@@ -408,18 +443,24 @@ pub fn run(start: Start) {
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let helpers = RefCell::new(Helpers::start(window, engine.clone(), memory));
         let tray = Tray {
-            window, helpers, engine, jobs, asked, open: RefCell::new(None), panel_child: RefCell::new(None), shown: Cell::new(false), wanted: Cell::new(None), down: Cell::new(None), left: Cell::new(None), heard: Cell::new(None), click: Cell::new(None), taskbar_created, tries: Cell::new(0),
+            window, helpers, engine, jobs, asked, open: RefCell::new(None), panel_child: RefCell::new(None), panel_start: Cell::new(None), shown: Cell::new(false), wanted: Cell::new(None), brought: RefCell::new(None), down: Cell::new(None), left: Cell::new(None), heard: Cell::new(None), again: Cell::new(None), click: Cell::new(None), taskbar_created, tries: Cell::new(0),
             light: Cell::new(false), dot: Cell::new(false), says: RefCell::new("Rocker".into()), wheel: Cell::new(None), turned: Cell::new(0),
             dock: RefCell::new(None), dock_message: dock_session::message(), last_dock_failure: Cell::new(None), manual_dock: Cell::new(false), resume_dock: Cell::new(false), delayed_return: Cell::new(false), deferred_dock: Cell::new(false), recovering_dock: RefCell::new(None), returning_dock: Cell::new(None), retry_dock: Cell::new(0), stable_dock: Cell::new(None), dock_notice: Cell::new(0), retry_armed: Cell::new(false),
             dock_presence: Cell::new(dock_wire::DOCK_VISIBLE), dock_key: Cell::new(false), switch: switch::Switch::default(), fullscreen_mic: RefCell::new(None),
         };
+        // Launch the taskbar first. Its notices are posted to this thread's queue.
+        // Keep the tray private until set_dock and begin have both let go of the
+        // helpers. Windows can deliver sent messages inside either call.
+        if PRIVATE_BUILD && (desk_control::fake::folder().is_none() || dock_session::fixture()) {
+            tray.resume_dock.set(true);
+            tray.restore_then_resume(true);
+        }
+        tray.helpers.borrow_mut().begin();
         TRAY.with(|t| drop(t.set(tray)));
         with(|t| {
             t.add();
-            if PRIVATE_BUILD && (desk_control::fake::folder().is_none() || dock_session::fixture()) {
-                t.resume_dock.set(true);
-                t.restore_then_resume(true);
-            }
+            t.engine.log().line(&format!("ok started, {} ms after Windows began it, {program_ms} of them to load the program", desk_control::pc::check::age_ms()));
+            crate::pickers::started();
             match start {
                 Start::Open => t.show(None),
                 Start::Tool(tool) => t.tool(tool as usize),
@@ -437,6 +478,10 @@ pub fn run(start: Start) {
         drop(watching);
     }
     with(|t| t.helpers.borrow_mut().stop());
+    // It has a thread that follows the sound for the taskbar. Left in `TRAY`, that was waited for after Windows had already
+    // ended every other thread, and each quit with the taskbar on ended as a crash (20:08 and 20:11 on 28 December 2026).
+    // Letting go of it here ends only that thread: the taskbar and its watcher are programs of their own, and put Windows' back.
+    with(|t| drop(t.dock.borrow_mut().take()));
     with(Tray::finish);
     drop(stop);
     let _ = (history.map(thread::JoinHandle::join), worker.map(thread::JoinHandle::join));
@@ -508,6 +553,7 @@ fn keep_history(engine: &Engine, memory: &LastMemory, stopped: &Receiver<()>) {
     let mut priority = None;
     let mut told = String::new();
     let (mut noting, mut noted) = (desk_tools::apps::Noting::new(engine.home().join(crate::OPENED)), true);
+    let mut weekly = desk_tools::disk::keep::Weekly::new(engine.home());
     loop {
         if PRIORITY_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             priority = match crate::priority_process::Follow::start(engine.home()) {
@@ -547,6 +593,10 @@ fn keep_history(engine: &Engine, memory: &LastMemory, stopped: &Receiver<()>) {
             engine.log().line(&format!("FAILED apps: what's running can't be noted: {e}"));
         }
         noted = went.is_ok();
+        // For the Storage page: a scan a week, in a program of its own, once he's had a first one.
+        if let Err(e) = weekly.minute() {
+            engine.log().line(&format!("FAILED disk: the weekly scan: {e}"));
+        }
         if PRIVATE_BUILD {
             launchers.minute(engine);
             engine.send_waiting();
@@ -591,10 +641,10 @@ pub fn full_screen() -> bool {
 unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         ICON => with(|t| match l as u32 & 0xFFFF {
-            // Decision (28 December 2026): either button opens the panel, as on the microphone's icon. "It's kinda hard to use
-            // when like right click is one thing, left click is another." The window is a line on the panel.
+            // Decision (28 December 2026): either button opens the panel, as on the microphone's icon.
+            // The panel has a separate button for the window.
             NIN_SELECT | KEY_SELECT | WM_CONTEXTMENU => t.clicked(w as i16 as i32, (w >> 16) as i16 as i32),
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => t.down.set(Some(Instant::now())),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => t.down.set(Some(When::now())),
             WM_MOUSEMOVE => t.wheel_on(),
             WM_MBUTTONUP => t.volume(QUIET),
             _ => {}
@@ -683,6 +733,11 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             });
             return ok as isize;
         }
+        crate::pickers::OPEN => with(|t| {
+            if let Ok(helpers) = t.helpers.try_borrow() {
+                crate::pickers::serve(helpers.page_sources(), w as u32, l as u32);
+            }
+        }),
         WM_HOTKEY => with(|t| t.helpers.borrow().pressed(w)),
         TOGGLE_DOCK => with(Tray::toggle_dock),
         DOCK_EXITED => with(|t| t.dock_exited(w as u32, None)),
@@ -705,6 +760,12 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 // SAFETY: this tray's own window and timer.
                 unsafe { SetTimer(window, READY_AGAIN, 50, None); }
             }
+        }),
+        // The stand-in dock's Quick controls button.
+        #[cfg(not(feature = "released"))]
+        m if m == WM_APP + 18 && w == 3 && desk_control::fake::on() => with(|t| {
+            let (x, y) = desk_mic::screens::Handle::DOCK;
+            t.clicked(x, y);
         }),
         #[cfg(not(feature = "released"))]
         m if m == WM_APP + 18 && desk_control::fake::on() => with(|t| {
@@ -735,10 +796,17 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         PRIORITY => PRIORITY_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed),
         TOOL => with(|t| t.tool(w)),
         LEFT => with(|t| {
-            let heard = t.heard.take().is_some_and(|at| at.elapsed() < SLOW_CLICK);
-            t.left.set(Some(Instant::now() + if !heard && t.pointer_on_icon() { SLOW_CLICK } else { SAME_CLICK }));
+            let now = When::now();
+            let heard = t.heard.take().is_some_and(|at| now.since(at) < SLOW_CLICK.as_millis() as i64);
+            // Whatever was pressed meanwhile closed it, or can't be told from what did.
+            t.again.set(None);
+            t.left.set(Some((now, if !heard && t.pointer_was_on_icon() { SLOW_CLICK } else { SAME_CLICK })));
+        }),
+        SHOWN if w != 0 => with(|t| {
+            PanelStart::shown(&t.panel_start, w as u32);
         }),
         SHOWN => with(Tray::window_shown),
+        PUT_AWAY => with(|t| t.panel_put_away(w as u32)),
         CLICKED => with(Tray::open_if_shut),
         // The window waits for this one, so it's never kept waiting for something that's busy.
         SEARCH_KEYS => {
@@ -782,7 +850,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         }),
         LEAVE if with_value(Tray::may_leave).unwrap_or(false) => {
             // SAFETY: the same window, and nothing of the tray is borrowed here.
-            unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+            unsafe { SendMessageW(window, WM_CLOSE, WINDOW_SHUT, 0) };
         }
         WM_WTSSESSION_CHANGE if w as u32 == WTS_SESSION_LOCK => with(|t| t.send(Job::Locked)),
         WM_WTSSESSION_CHANGE if w as u32 == WTS_SESSION_UNLOCK => with(|t| t.send(Job::Unlocked)),
@@ -793,6 +861,18 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             SetTimer(window, LOOK_AGAIN, 1500, None);
             return 1;
         },
+        WM_TIMER if w == HEARD => with(|t| {
+            let heard = t.brought.borrow().as_ref().map(|(asked, tab, at)| (asked.heard(), *tab, *at));
+            if let Some((None, ..)) = heard {
+                return; // it's looked at again
+            }
+            // SAFETY: the same timer, on the same window.
+            unsafe { KillTimer(window, HEARD) };
+            t.brought.replace(None);
+            if let Some((Some(false), tab, at)) = heard {
+                t.show_since(tab, at);
+            }
+        }),
         WM_TIMER if w == LOOK_AGAIN => with(|t| {
             // SAFETY: the same timer, on the same window.
             unsafe { KillTimer(window, LOOK_AGAIN) };
@@ -834,12 +914,22 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                     t.engine.log().line("ok saved, because Windows is closing");
                 });
                 // SAFETY: `window` is the one Windows called this function for.
-                unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+                unsafe { PostMessageW(window, WM_CLOSE, WINDOWS_ENDING, 0) };
             }
         }
         // SAFETY: `window` is the one Windows called this function for, and it's ended here, on the thread that made it.
         WM_CLOSE => unsafe {
+            if w != WINDOW_SHUT {
+                single::say_quitting();
+            }
             with(|t| {
+                t.engine.log().line(match w {
+                    HE_CHOSE => "quitting: Turn Rocker off was chosen",
+                    QUIT_ASKED => "quitting: an update or a command asked",
+                    WINDOW_SHUT => "quitting: its window closed, and it isn't set to stay by the clock",
+                    WINDOWS_ENDING => "quitting: Windows is closing",
+                    _ => "quitting: another program closed it",
+                });
                 t.cancel_retry();
                 if let Some(dock) = t.dock.borrow().as_ref() {
                     if dock.trial == 0 { t.save_stop(false); }
@@ -863,7 +953,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 if message == single::show_tab() {
                     match w as i32 {
                         // Only what the starter asked for. He may have asked for another page since.
-                        single::NO_LONGER if t.wanted.get() == Some(Some(1)) => t.wanted.set(None),
+                        single::NO_LONGER if t.wanted.get().is_some_and(|(tab, _)| tab == Some(1)) => t.wanted.set(None),
                         single::NO_LONGER => {}
                         tab => t.show(Some(tab)),
                     }
@@ -891,6 +981,86 @@ const SAME_CLICK: Duration = Duration::from_millis(150);
 /// when the PC is busy.
 const SLOW_CLICK: Duration = Duration::from_secs(1);
 
+/// When something reached the tray.
+///
+/// Decision (29 December 2026): these go by when each message was sent. By when they were read, a tray that was held up took a
+/// click from seconds later for the one that had closed the panel, and he had to click again. Windows doesn't keep the time of
+/// a message that another program sends straight in, as Explorer can, so against one of those it's still when each was read.
+#[derive(Clone, Copy)]
+struct When {
+    sent: Option<i32>,
+    read: Instant,
+}
+
+impl When {
+    /// For the message the tray is on now.
+    fn now() -> When {
+        // SAFETY: it only reads.
+        let straight_in = unsafe { InSendMessage() } != 0;
+        When { sent: (!straight_in).then(single::asked_at), read: Instant::now() }
+    }
+
+    /// How many milliseconds this came after that. Less than 0 when it came before.
+    fn since(self, that: When) -> i64 {
+        match (self.sent, that.sent) {
+            (Some(this), Some(that)) => this.wrapping_sub(that) as i64,
+            _ if self.read >= that.read => (self.read - that.read).as_millis() as i64,
+            _ => -((that.read - self.read).as_millis() as i64),
+        }
+    }
+}
+
+/// A slow launch should not make a second copy compete for the panel lock.
+/// Only suppress a duplicate while this exact child is starting.
+#[derive(Clone, Copy)]
+struct PanelStart {
+    pid: u32,
+    at: Instant,
+}
+
+impl PanelStart {
+    fn shown(pending: &Cell<Option<Self>>, pid: u32) {
+        if pending.get().is_some_and(|p| p.pid == pid) { pending.set(None); }
+    }
+
+    fn waiting(self, now: Instant, alive: bool) -> bool {
+        alive && now.duration_since(self.at) < Duration::from_secs(12)
+    }
+}
+
+/// The window has been told to close, at this time. It's written on the tray's own window and not sent, so a tray that's held up
+/// knows it before it gets to anything he asked for meanwhile.
+pub fn window_closing(at: i32) {
+    let Some(tray) = running() else { return };
+    // SAFETY: the name ends in zero, and it's only a number. The bit above it tells the time 0 from nothing at all.
+    unsafe { SetPropW(tray, name("closed").as_ptr(), (1usize << 32 | at as u32 as usize) as HANDLE) };
+}
+
+/// Whether he closed the window after he asked for it, by when each was sent. Windows' milliseconds start over after 49 days, so
+/// a window he closed more than a minute later than that isn't about this.
+fn closed_since(asked: i32, closed: i32) -> bool {
+    (1..60_000).contains(&closed.wrapping_sub(asked))
+}
+
+pub fn panel_shown() {
+    if let Some(tray) = running() {
+        // SAFETY: our process ID distinguishes the panel from the main window.
+        unsafe { PostMessageW(tray, SHOWN, std::process::id() as usize, 0); }
+    }
+}
+
+/// He has closed the panel with Esc or its X, at this time. Only from the panel's own program. Which panel and when are written
+/// on the tray's own window, as in `window_closing`.
+pub fn panel_put_away(at: i32) {
+    let Some(tray) = running() else { return };
+    let (panel, at) = (std::process::id() as usize, at as u32 as usize);
+    // SAFETY: the name ends in zero, and only numbers go in.
+    unsafe {
+        SetPropW(tray, name("panel-closed").as_ptr(), (panel << 32 | at) as HANDLE);
+        PostMessageW(tray, PUT_AWAY, panel, 0);
+    }
+}
+
 /// Whether the panel is on the screen now. One that's opening or closing isn't.
 pub fn panel_shows() -> bool {
     // SAFETY: the name ends in zero, and Windows gives back a window or nothing. Nothing is asked of a window that isn't there.
@@ -900,10 +1070,16 @@ pub fn panel_shows() -> bool {
     }
 }
 
+/// Whether a press that found the panel still up came after he had closed it, by when each was sent. The panel can stay up for
+/// hours after such a press, so `closed_since` and its minute won't do.
+fn came_after(press: i32, closed: i32) -> bool {
+    press.wrapping_sub(closed) >= 0
+}
+
 /// Whether this click on the icon is the one that closed the panel, by being a click on something else. `down` is when the
-/// button went down, and `left` is how late that can be for one that closed the panel.
-fn closed_it(down: Option<Instant>, left: Option<Instant>) -> bool {
-    down.is_some_and(|down| left.is_some_and(|left| left >= down))
+/// button went down, and `left` is when the panel closed, and how late that can be for one that closed it.
+fn closed_it(down: Option<When>, left: Option<(When, Duration)>) -> bool {
+    down.is_some_and(|down| left.is_some_and(|(left, late)| down.since(left) <= late.as_millis() as i64))
 }
 
 // A partial notch belongs to the icon at the old position.
@@ -1230,13 +1406,18 @@ impl Tray {
                 if !dock_session::start_ready() { return self.failed_dock(switch::START); }
                 self.helpers.borrow().start_menu();
             }
+            dock_wire::STORAGE => self.tool(Tool::Disk as usize),
+            // The sidebar preference only hides the shortcut. A direct
+            // request can still visit the page, just like Startup does.
+            dock_wire::INSTALLED_APPS => self.show(Some(3)),
+            dock_wire::SETTINGS => self.tool(Tool::Settings as usize),
             dock_wire::RUNNING_NOW => self.tool(Tool::Pc as usize),
             dock_wire::MIC => self.tool(Tool::Mic as usize),
             dock_wire::VOLUME => {
                 let (x, y) = desk_mic::screens::Handle::DOCK;
                 self.clicked(x, y);
             }
-            dock_wire::SOUND_DOWN => self.down.set(Some(Instant::now())),
+            dock_wire::SOUND_DOWN => self.down.set(Some(When::now())),
             dock_wire::LOUDER => self.volume(UP),
             dock_wire::QUIETER => self.volume(DOWN),
             dock_wire::USE_WINDOWS => {
@@ -1280,6 +1461,7 @@ impl Tray {
                     self.engine.log().line("Start didn’t respond. Keeping Windows’ taskbar.");
                     return self.failed_dock(switch::START);
                 }
+                self.engine.log().line(&format!("ok Rocker's taskbar is drawn, {} ms after Windows began Rocker", desk_control::pc::check::age_ms()));
                 let result = self.dock.borrow_mut().as_mut().map(|d| d.guard(self.window, self.engine.home()));
                 if let Some(Err(error)) = result {
                     self.engine.log().line(&format!("Taskbar watcher unavailable: {error}"));
@@ -1383,10 +1565,13 @@ impl Tray {
         }
     }
 
-    fn pointer_on_icon(&self) -> bool {
-        let mut at = POINT::default();
-        // SAFETY: Windows writes one POINT, and only reads the RECT.
-        self.wheel.get().is_some_and(|place| unsafe { GetCursorPos(&mut at) != 0 && PtInRect(&place, at) != 0 })
+    /// Whether the pointer was on the icon when the message the tray is on now was sent. By now he may have moved it there.
+    fn pointer_was_on_icon(&self) -> bool {
+        // SAFETY: it only reads.
+        let at = unsafe { GetMessagePos() };
+        let at = POINT { x: at as i16 as i32, y: (at >> 16) as i16 as i32 };
+        // SAFETY: Windows only reads the RECT.
+        self.wheel.get().is_some_and(|place| unsafe { PtInRect(&place, at) != 0 })
     }
 
     fn wheel_off(&self) {
@@ -1470,6 +1655,8 @@ impl Tray {
             helpers.pressed(helpers::CLIPS);
         } else if is(Tool::Mic) && helpers.has_mic() {
             helpers.open_mic();
+        } else if is(Tool::Settings) {
+            self.show(Some(SETTINGS_TAB));
         } else if is(Tool::Volume) {
             // Where a click on the icon would have been: the corner of the screen by the clock.
             let mut screen = RECT::default();
@@ -1495,12 +1682,22 @@ impl Tray {
     }
 
     /// The window is up. What was asked for while it was opening is done now, and only the last of it.
+    ///
+    /// Decision (29 December 2026): it can be on the screen well before it says so on a busy PC. When he closed it in that time
+    /// and asked again, it only said so on its way out, and his press went to a window that had gone. So that press waits for
+    /// its answer too, and it keeps the time he asked, because one from before he closed it mustn't open it again.
     fn window_shown(&self) {
         self.shown.set(true);
-        if let Some(tab) = self.wanted.take() {
-            single::bring_up();
-            tab.into_iter().for_each(single::ask_for_tab);
+        if let Some((tab, at)) = self.wanted.take() {
+            self.show_since(tab, at);
         }
+    }
+
+    /// Whether he has closed the window since he asked for it at this time.
+    fn done_with(&self, at: i32) -> bool {
+        // SAFETY: it's this tray's own window, and the name ends in zero.
+        let closed = unsafe { GetPropW(self.window, name("closed").as_ptr()) } as usize;
+        closed != 0 && closed_since(at, closed as u32 as i32)
     }
 
     /// The window has closed. True when it was asked for again while it was closing, and it's opening now. What was asked for
@@ -1509,28 +1706,43 @@ impl Tray {
         if self.window_runs() {
             return true; // that was the one before it
         }
-        let wanted = self.wanted.take().filter(|_| self.shown.get());
-        wanted.into_iter().for_each(|tab| self.show(tab));
+        let brought = self.brought.take().filter(|(asked, ..)| asked.heard() == Some(false)).map(|(_, tab, at)| (tab, at));
+        let wanted = self.wanted.take().or(brought).filter(|(_, at)| self.shown.get() && !self.done_with(*at));
+        wanted.into_iter().for_each(|(tab, at)| self.show_since(tab, at));
         wanted.is_some()
     }
 
     fn show(&self, tab: Option<i32>) {
-        if single::bring_up() {
+        self.show_since(tab, single::asked_at());
+    }
+
+    /// The same, for something he asked for at this time, in Windows' own milliseconds.
+    fn show_since(&self, tab: Option<i32>, at: i32) {
+        // The tray was held up, and he has closed the window since. One that's open now isn't the one he asked.
+        if self.done_with(at) {
+            return;
+        }
+        self.brought.replace(None);
+        if let Some(asked) = single::bring_up_on(tab) {
             self.wanted.set(None);
-            tab.into_iter().for_each(single::ask_for_tab);
+            self.brought.replace(Some((asked, tab, at)));
+            // SAFETY: a timer on the tray's own window, under a number of our own.
+            unsafe { SetTimer(self.window, HEARD, 20, None) };
             return;
         }
         // It's opening or closing. SHOWN or CLOSED comes next, and the last thing he asked for is what he gets.
         if self.window_runs() {
-            self.wanted.set(Some(tab));
+            self.wanted.set(Some((tab, at)));
             return;
         }
-        // This PC and Jobs can be picked before the first picture. Another page is asked for once the window is up.
-        let page = match tab { Some(1) => Some("pc"), Some(JOBS_TAB) => Some("jobs"), _ => None };
+        // It opens on that page. Only one that's asked for while it's opening has to wait.
+        let page = tab.map(|tab| match tab { 1 => "pc".to_string(), JOBS_TAB => "jobs".to_string(), n => n.to_string() });
         self.shown.set(false);
-        self.wanted.set(tab.filter(|_| page.is_none()).map(Some));
+        self.wanted.set(None);
+        let requested = crate::clock_ms();
         match std::env::current_exe().and_then(|exe| Command::new(exe).arg("--window").args(page).spawn()) {
             Ok(child) => {
+                self.engine.log().line(&format!("window requested={requested} pid={} page={}", child.id(), tab.unwrap_or(0)));
                 // SAFETY: a plain number goes in.
                 unsafe { AllowSetForegroundWindow(child.id()) };
                 // Asleep until the window's program ends, however that happens.
@@ -1544,37 +1756,70 @@ impl Tray {
                 });
                 self.open.replace(Some(child));
             }
-            Err(e) => self.engine.log().line(&format!("FAILED to open the window: {e}")),
+            Err(e) => self.engine.log().line(&format!("FAILED to open the window requested={requested}: {e}")),
         }
     }
 
     /// Either button came up on the icon, or it was chosen from the keyboard. Clicking the icon while the panel is open closes
     /// it, as clicking anything else does, and that click mustn't open it again, however long the button was held.
     fn clicked(&self, x: i32, y: i32) {
-        let down = self.down.take();
-        if panel_shows() {
+        let (down, at) = (self.down.take(), single::asked_at());
+        if self.panel_up() {
+            // He may have pressed Esc before this, and the panel hasn't got to it. Then this opens it again.
+            self.again.set(Some((at, x, y)));
             // Dock buttons don't activate their window, so the panel
             // won't necessarily lose focus as it does on a tray click.
             if (x, y) == desk_mic::screens::Handle::DOCK {
                 let panel = unsafe { FindWindowW(null(), wide("Rocker panel").as_ptr()) };
                 if !panel.is_null() && self.panel_child.borrow().as_ref().is_some_and(|p| p.id() == owner(panel)) {
-                    unsafe { PostMessageW(panel, WM_CLOSE, 0, 0); }
+                    if unsafe { PostMessageW(panel, WM_CLOSE, 0, 0) } == 0 {
+                        self.engine.log().line("FAILED Quick controls: the panel did not accept Close.");
+                    }
                 }
             }
-            self.heard.set(down.map(|_| Instant::now()));
+            self.heard.set(down.map(|_| When::now()));
             return;
         }
         // The panel says LEFT and then hides, so once it's hidden, LEFT is heard or waiting. On a busy PC it can be waiting
         // behind this click, and a message sent now comes after it.
-        self.click.set(Some((down, x, y)));
+        self.click.set(Some((down, at, x, y)));
         // SAFETY: the window is this tray's own, and only a number is sent.
         unsafe { PostMessageW(self.window, CLICKED, 0, 0) };
     }
 
     fn open_if_shut(&self) {
         // Two quick clicks are one.
-        let Some((down, x, y)) = self.click.take() else { return };
-        if !closed_it(down, self.left.take()) && !panel_shows() {
+        let Some((down, at, x, y)) = self.click.take() else { return };
+        // The tray may have been held up, and he pressed Esc after this.
+        let done = self.panel_closed().is_some_and(|(_, closed)| closed_since(at, closed));
+        if !closed_it(down, self.left.take()) && !done && !self.panel_up() {
+            self.panel(x, y);
+        }
+    }
+
+    /// The last panel he closed with Esc or its X, by its process, and when.
+    fn panel_closed(&self) -> Option<(u32, i32)> {
+        // SAFETY: it's this tray's own window, and the name ends in zero.
+        let closed = unsafe { GetPropW(self.window, name("panel-closed").as_ptr()) } as usize;
+        (closed != 0).then_some(((closed >> 32) as u32, closed as u32 as i32))
+    }
+
+    /// The panel is up, and he hasn't closed it with Esc or its X. It can still be seen for a moment after that.
+    fn panel_up(&self) -> bool {
+        // SAFETY: the name ends in zero, and Windows gives back a window or nothing.
+        panel_shows() && self.panel_closed().is_none_or(|(gone, _)| owner(unsafe { FindWindowW(null(), wide("Rocker panel").as_ptr()) }) != gone)
+    }
+
+    /// He has closed this panel with Esc or its X.
+    ///
+    /// Decision (29 December 2026): a press on the icon while the panel is up closes it. On a busy PC the panel can still be seen
+    /// after he pressed Esc, so a press sent after the Esc found it up and was dropped. That one opens it again. Only a panel
+    /// closed on the panel itself says when. One that lost the keyboard doesn't, so a click that did that still only closes it.
+    fn panel_put_away(&self, panel: u32) {
+        PanelStart::shown(&self.panel_start, panel);
+        let Some((_, closed)) = self.panel_closed().filter(|(gone, _)| *gone == panel) else { return };
+        if let Some((_, x, y)) = self.again.take().filter(|&(press, ..)| came_after(press, closed)) {
+            self.heard.set(None);
             self.panel(x, y);
         }
     }
@@ -1582,11 +1827,23 @@ impl Tray {
     /// The small panel, over the icon. It's a process of its own like the window, so it costs nothing while it's shut.
     /// One that's still closing is waited for, and a second one gives up. See single.rs.
     fn panel(&self, x: i32, y: i32) {
+        if let Some(start) = self.panel_start.get() {
+            let alive = self.panel_child.borrow_mut().as_mut().is_some_and(|p| p.id() == start.pid && matches!(p.try_wait(), Ok(None)));
+            if start.waiting(Instant::now(), alive) { return; }
+            self.panel_start.set(None);
+        }
         let search = self.helpers.borrow().search_words();
         match std::env::current_exe().and_then(|exe| Command::new(exe).args(["--panel", &x.to_string(), &y.to_string(), search]).spawn()) {
             Ok(child) => {
                 // SAFETY: a plain number goes in.
                 unsafe { AllowSetForegroundWindow(child.id()) };
+                self.panel_start.set(Some(PanelStart { pid: child.id(), at: Instant::now() }));
+                self.again.set(None);
+                // Windows gives numbers out again, and this one's panel hasn't been closed.
+                if self.panel_closed().is_some_and(|(gone, _)| gone == child.id()) {
+                    // SAFETY: it's this tray's own window, and the name ends in zero.
+                    unsafe { RemovePropW(self.window, name("panel-closed").as_ptr()) };
+                }
                 self.panel_child.replace(Some(child));
             }
             Err(e) => self.engine.log().line(&format!("FAILED to open the panel: {e}")),
@@ -1627,16 +1884,62 @@ mod wheel_tests {
     }
 
     #[test]
+    fn a_panel_start_ends_on_show_exit_or_timeout() {
+        let at = Instant::now();
+        let start = PanelStart { pid: 7, at };
+        let next = at + Duration::from_millis(300);
+        let pending = Cell::new(Some(start));
+        assert!(start.waiting(next, true));
+        PanelStart::shown(&pending, 6);
+        assert!(pending.get().is_some(), "a previous panel cannot release this one");
+        PanelStart::shown(&pending, 7);
+        assert!(pending.get().is_none());
+        assert!(!start.waiting(next, false));
+        assert!(!start.waiting(at + Duration::from_secs(12), true));
+    }
+
+    #[test]
+    fn only_a_close_after_the_press_ends_it() {
+        assert!(closed_since(4000, 5000), "he closed it last");
+        assert!(!closed_since(5000, 4000), "he asked last");
+        assert!(!closed_since(4000, 4000), "Windows counts in steps of up to 16 ms");
+        assert!(closed_since(i32::MAX - 5, i32::MIN + 5), "Windows starts over after 49 days");
+        assert!(!closed_since(i32::MIN + 5, i32::MAX - 5));
+        assert!(!closed_since(0, i32::MIN + 9), "closed weeks ago");
+    }
+
+    #[test]
+    fn only_a_press_after_the_esc_opens_the_panel_again() {
+        assert!(came_after(5000, 4000));
+        assert!(came_after(4000, 4000), "Windows counts in steps of up to 16 ms");
+        assert!(!came_after(3999, 4000), "he pressed Esc last");
+        assert!(came_after(i32::MIN + 5, i32::MAX - 5), "Windows starts over after 49 days");
+        assert!(!came_after(i32::MAX - 5, i32::MIN + 5));
+    }
+
+    #[test]
     fn only_the_click_that_closed_the_panel_leaves_it_closed() {
-        let (then, after) = (Instant::now(), |t: Instant, ms| t + Duration::from_millis(ms));
-        let (elsewhere, on_icon) = (Some(then + SAME_CLICK), Some(then + SLOW_CLICK));
-        assert!(closed_it(Some(then), Some(after(then, 5) + SAME_CLICK)), "the click closed it");
-        assert!(closed_it(Some(after(then, 5)), elsewhere), "and it was told first");
-        assert!(!closed_it(Some(after(then, 400)), elsewhere), "something else closed it, before");
-        assert!(closed_it(Some(after(then, 400)), on_icon), "Explorer was slow to pass it on");
-        assert!(!closed_it(Some(after(then, 1100)), on_icon), "a new click opens it");
-        assert!(!closed_it(Some(then), None), "Esc closed it, or nothing did");
-        assert!(!closed_it(None, on_icon), "the keyboard always opens it");
+        let start = Instant::now();
+        // Sent and read this many milliseconds from the start. One that was sent straight in only has when it was read.
+        let sent = |ms: i32, read: u64| When { sent: Some((i32::MAX - 500).wrapping_add(ms)), read: start + Duration::from_millis(read) };
+        let straight = |read: u64| When { sent: None, read: start + Duration::from_millis(read) };
+        let at_once = |ms: i32| sent(ms, ms as u64);
+        for at in [&at_once as &dyn Fn(i32) -> When, &|ms| straight(ms as u64)] {
+            let (elsewhere, on_icon) = (Some((at_once(0), SAME_CLICK)), Some((at_once(0), SLOW_CLICK)));
+            assert!(closed_it(Some(at(0)), Some((at_once(5), SAME_CLICK))), "the click closed it");
+            assert!(closed_it(Some(at(5)), elsewhere), "and it was told first");
+            assert!(!closed_it(Some(at(400)), elsewhere), "something else closed it, before");
+            assert!(closed_it(Some(at(400)), on_icon), "Explorer was slow to pass it on");
+            assert!(!closed_it(Some(at(1100)), on_icon), "a new click opens it");
+            assert!(!closed_it(Some(at(0)), None), "Esc closed it, or nothing did");
+            assert!(!closed_it(None, on_icon), "the keyboard always opens it");
+        }
+        // The tray was held up for 3 seconds, and reads all of it at once.
+        for late in [SAME_CLICK, SLOW_CLICK] {
+            assert!(!closed_it(Some(sent(2000, 3000)), Some((sent(0, 3000), late))), "he clicked the icon 2 seconds later");
+            assert!(closed_it(Some(sent(0, 3000)), Some((sent(5, 3000), late))), "the click closed it, however long it was held");
+            assert!(closed_it(Some(straight(3000)), Some((sent(0, 3001), late))), "nothing says when he did it, so it only closes it");
+        }
     }
 
     #[test]

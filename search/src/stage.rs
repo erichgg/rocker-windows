@@ -28,6 +28,7 @@ pub const SECOND_PRESS: Duration = Duration::from_millis(700);
 static STAGE: OnceLock<Mutex<Option<Result<(), String>>>> = OnceLock::new();
 
 thread_local! {
+    static MIC_WARNING: Cell<bool> = const { Cell::new(false) };
     /// Where the next window goes. It's made there, so it never jumps, and it's the right size for that screen.
     static NEXT: Cell<Option<([i32; 2], [u32; 2], bool)>> = const { Cell::new(None) };
 }
@@ -101,6 +102,7 @@ fn select() -> Result<(), String> {
                 .with_undecorated_shadow(true)
                 .with_corner_preference(CornerPreference::Round)
                 .with_border_color(Some(Color::from_rgb(p.line.0, p.line.1, p.line.2)));
+            let window = if MIC_WARNING.take() { window.with_class_name("Rocker.MicrophoneWarning") } else { window };
             match NEXT.take() {
                 Some(([x, y], [w, h], keyboard)) => window.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h)).with_active(keyboard),
                 None => window,
@@ -118,6 +120,17 @@ pub fn place_next(at: [i32; 2], size: [u32; 2]) {
 /// The same, for one that leaves the keyboard where it is.
 pub fn place_next_quietly(at: [i32; 2], size: [u32; 2]) {
     NEXT.set(Some((at, size, false)));
+}
+
+/// Consume the class on this creation only, including a failed creation.
+pub fn microphone_warning<T>(make: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { MIC_WARNING.set(false); }
+    }
+    let _reset = Reset;
+    MIC_WARNING.set(true);
+    make()
 }
 
 /// Never give this window the keyboard, not even when it's clicked. Call it once it's shown.

@@ -32,7 +32,13 @@ serde_json = "1"
 # The part of `windows` below that its own code for answering a screen reader names directly. It's already there.
 windows-core = "0.62"
 
+[[bin]]
+name = "arrow_probe"
+path = "src/bin/arrow_probe.rs"
+required-features = ["arrow-probe"]
+
 [features]
+arrow-probe = []
 released = ["rocker-theme/released"]
 
 # The same version the app uses.
@@ -89,4 +95,4 @@ codegen-units = 16
 incremental = true
 
 [profile.walk]
-inherits = "release"
+inherits = "quick"

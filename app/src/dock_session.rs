@@ -58,7 +58,7 @@ pub struct Dock {
     pending_audio: Cell<usize>,
 }
 
-/// Decision (28 December 2026, the owner: "I need you to replace the actual taskbar with the rocker"): his build offers it.
+/// Decision (28 December 2026): only the private build offers a taskbar replacement.
 /// An older saved choice is cleared at startup, so it stays off until its 20-second trial and his own click.
 pub fn offered() -> bool {
     desk_control::PRIVATE_BUILD && !desk_control::fake::folder()
@@ -267,6 +267,8 @@ fn update_mic(window: isize, now: &desk_mic::Now) {
         live.sort_by_key(|app| std::cmp::Reverse(app.since));
         if let Some(app) = live.first() {
             state = MicState { mode: "live", app: app.name.clone(), program: app.program.clone().unwrap_or_default(), more: live.len() - 1 };
+        } else if let Some(words) = now.about_discord() {
+            state = MicState { mode: "discord", app: words.into(), ..state };
         } else {
             state.mode = "quiet";
         }
@@ -299,13 +301,19 @@ impl desk_mic::screens::Extras for MicObserver {
 enum Network { Wired, Wifi, Disconnected, Unknown }
 
 fn network() -> Network {
+    let Some((wired, wifi)) = links() else { return Network::Unknown };
+    if wired { Network::Wired } else if wifi { Network::Wifi } else { Network::Disconnected }
+}
+
+/// Whether a cable and Wi-Fi are each connected. None when Windows doesn't answer.
+pub fn links() -> Option<(bool, bool)> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     let mut wired = false;
     let mut wifi = false;
     // Safety: the Windows table is valid until FreeMibTable. Only its declared row count is read.
-    let read = unsafe {
+    unsafe {
         if GetIfTable2(&mut table) == 0 && !table.is_null() {
             for row in std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) {
                 if row.InterfaceAndOperStatusFlags._bitfield & 0b11 == 0b01 && row.OperStatus == IfOperStatusUp {
@@ -314,11 +322,9 @@ fn network() -> Network {
                 }
             }
             FreeMibTable(table.cast());
-            true
-        } else { false }
-    };
-    if wired { Network::Wired } else if wifi { Network::Wifi }
-        else if read { Network::Disconnected } else { Network::Unknown }
+            Some((wired, wifi))
+        } else { None }
+    }
 }
 
 // SendMessageTimeout reports delivery separately from the dock's WM_COPYDATA reply.
@@ -411,20 +417,19 @@ impl Dock {
             let _ = child.kill();
             return Err(error);
         }
-        let sound = if fake { None } else {
-            let log = std::sync::Arc::new(|_: &str| {});
-            Some(desk_tools::sound::Sound::start(log, move |now| {
-                let title = now.output.as_ref().and_then(|id| now.outputs.iter().find(|output| &output.id == id))
-                    .map_or("Sound output unavailable".into(), |output| format!("{}, {:.0}%", output.name, now.volume * 100.0));
-                let next = (title, now.muted);
-                let mut old = SOUND.lock().unwrap_or_else(|e| e.into_inner());
-                if old.as_ref() != Some(&next) {
-                    *old = Some(next);
-                    drop(old);
-                    unsafe { PostMessageW(tray as HWND, DOCK_STATUS, 2, 0); }
-                }
-            }))
-        };
+        // On stand-ins this is the made-up sound, so a test that quits with the taskbar on ends the same threads he does.
+        let log = std::sync::Arc::new(|_: &str| {});
+        let sound = Some(desk_tools::sound::Sound::start(log, move |now| {
+            let title = now.output.as_ref().and_then(|id| now.outputs.iter().find(|output| &output.id == id))
+                .map_or("Sound output unavailable".into(), |output| format!("{}, {:.0}%", output.name, now.volume * 100.0));
+            let next = (title, now.muted);
+            let mut old = SOUND.lock().unwrap_or_else(|e| e.into_inner());
+            if old.as_ref() != Some(&next) {
+                *old = Some(next);
+                drop(old);
+                unsafe { PostMessageW(tray as HWND, DOCK_STATUS, 2, 0); }
+            }
+        }));
         Ok(Self { child, watcher: None, cadence: None, watcher_window: std::ptr::null_mut(), trial: 0, window: std::ptr::null_mut(), _sound: sound, last_network: Cell::new(None), pending_audio: Cell::new(0) })
     }
 

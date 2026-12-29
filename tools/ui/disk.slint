@@ -1,7 +1,9 @@
-// The Disk tab: what filled C:, and since when. After the approved design/tools/tools.html?s=disk. The Rust side only
-// fills and reads the global below.
+// The Disk tab: what filled a drive, and since when, and the biggest folders and files on it. After the approved
+// design/tools/tools.html?s=disk, and the biggest files after the picture he approved on 28 December 2026. The biggest
+// folders, Scan now, and the drives copy pieces that were already there. The Rust side only fills and reads the global
+// below.
 
-import { T, I, Tip, Txt, Bold, Soft, Head, Icon, Press, Btn } from "../../app/ui/parts.slint";
+import { T, I, Tip, Blank, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn } from "../../app/ui/parts.slint";
 import { Pager, StripTab, Find, Line, Title, ToolIcons } from "shared.slint";
 
 export struct DiskBlock {
@@ -34,8 +36,18 @@ export struct DiskRow {
     change: string,
 }
 
+export struct DiskFile {
+    id: string, // its whole path
+    name: string,
+    place: string,
+    size: string,
+    changed: string,
+}
+
 export struct DiskInside {
     name: string,
+    // It can be gone into.
+    folder: bool,
     size: string,
     change: string,
 }
@@ -48,19 +60,48 @@ export global Disk {
     // The scan it's compared with, and the part of the picture the chosen folder is in.
     in property <int> from: -1;
     in property <int> part: -1;
-    // Where a label goes, in label heights from the top, for a picture this many labels tall.
-    pure callback label-at(int, float) -> float;
     callback from-picked(int);
 
     in-out property <bool> shrank;
     callback way-picked(bool);
     in property <string> grew-by;
     in property <string> shrank-by;
+    // The third tab: the biggest folders, in the same list as the two before it.
+    in-out property <bool> biggest;
+    callback biggest-picked();
+    in property <string> biggest-by;
+    // The fourth: the biggest files. The other three are for folders.
+    in-out property <bool> files;
+    callback files-picked();
+    in property <string> files-by;
+    in property <[DiskFile]> file-rows;
+    // The same list, with the folders that couldn't be read in it. There's a tab for them only when there are some.
+    in-out property <bool> unread;
+    callback unread-picked();
+    in property <string> unread-by;
+    in property <string> folder;
+    in property <string> changed;
+    in property <string> size;
+    // Why there's nothing to show until there's been a scan, and whether one is going on.
+    in property <string> scan-words;
+    in property <bool> scanning;
+    // The button for it. There's none on sample scans. What it says when it's pointed at is why the last one is waiting
+    // or went wrong.
+    in property <bool> can-scan;
+    in property <string> scan-tip;
+    callback scan();
+    callback scan-stop();
+    // "C:" and "D:", only when there's more than one to pick from.
+    in property <[string]> drives;
+    in property <int> drive;
+    callback drive-picked(int);
     in property <string> when;
     in property <string> wrong; // a scan that's damaged
     in-out property <string> find;
     callback find-changed(string);
     in-out property <int> asked;
+    // Grew or Shrank was pressed while there's something typed, so only what's in that one is looked through.
+    in property <bool> narrowed;
 
     in property <string> count;
     in property <string> since;
@@ -75,7 +116,15 @@ export global Disk {
 
     in property <string> name;
     in property <string> place;
+    pure callback break-path(string) -> string;
     in property <string> path;
+    // A path in two: all but its last name, and that name with its slash.
+    pure callback front(string) -> string;
+    pure callback back(string) -> string;
+    // The folder he came from, when it's one that he went into from the list beside.
+    in property <string> above;
+    callback go-in(string);
+    callback go-up();
     in property <bool> can-open;
     in property <bool> can-look;
     in property <bool> looking;
@@ -89,87 +138,148 @@ export global Disk {
     callback stop();
 }
 
+// With several scans, a column for each, and under a third of the page. With one there's nothing to compare it with, so
+// it's a strip. The names say which colour is which, and nothing more: none of them can be pressed.
 component Picture inherits Rectangle {
-    property <length> labels: T.rem * 17.5;
+    // How tall it may be.
+    in property <length> most;
+    property <int> n: Disk.columns.length;
+    property <int> names: Disk.parts.length;
+    property <bool> strip: root.n < 2;
+    property <length> each: T.rem * 1.42;
+    property <length> wide: T.rem * 17;
+    // The names go across under the strip. Beside the columns they go down, on two sides when one hasn't the room.
+    property <int> across: max(1, floor((root.width - T.rem * 2.2) / root.wide));
+    property <int> down: max(1, floor((root.tall - T.rem * 0.7) / root.each));
+    property <int> sides: max(1, ceil(root.names / root.down));
+    property <length> labels: root.sides * root.wide;
     property <length> w: root.width - root.labels - T.rem * 2.4;
     property <length> top: T.rem * 3.7;
-    property <length> tall: root.height - root.top - T.rem * 1.75;
-    property <int> n: Disk.columns.length;
+    property <length> tall: root.most - root.top - T.rem * 1.75;
     // The approved picture has three. With more, both the columns and the gaps get thinner.
     property <length> gap: root.n < 2 ? 0px : min(max(T.rem * 6.5, root.w * 0.11), (root.w - T.rem * 2) * 0.45 / (root.n - 1));
     property <length> one: root.n == 0 ? 0px : min(root.w / 2, (root.w - T.rem * 2 - root.gap * (root.n - 1)) / root.n);
-    property <length> each: T.rem * 1.42;
+    // With many scans, only as many days as there's room for, counted back from now.
+    property <int> every: root.n < 2 ? 1 : max(1, ceil(T.rem * 4.2 / (root.one + root.gap)));
+    height: root.n == 0 ? T.rem * 2.9 : root.strip ? T.rem * 5 + root.each * ceil(root.names / root.across) : root.most;
     background: T.mat;
     clip: true;
     Head {
         x: T.rem;
         y: T.rem * 0.6;
-        width: parent.width - T.rem * 2.2;
+        width: parent.width - T.rem * 2.2 - (beside.preferred-width > 0px ? beside.preferred-width + T.rem : 0px);
         height: T.rem * 1.7;
         text: Disk.sentence;
         accessible-role: AccessibleRole.text;
         accessible-label: Disk.sentence;
     }
-    // Everything the drive can hold, as a dashed line.
-    for i in root.n == 0 ? 0 : ceil(root.w / 8px): Rectangle { x: i * 8px; y: root.top; width: min(4px, root.w - self.x); height: 1px; background: T.off; }
-    if root.n > 0: Soft { x: root.w + T.rem * 0.9; y: root.top - T.rem * 0.65; height: T.rem * 1.3; text: Disk.full; }
-    for c[i] in Disk.columns: column := Rectangle {
-        property <bool> last: i == root.n - 1;
-        x: T.rem + i * (root.one + root.gap);
-        y: root.top;
-        width: root.one;
-        height: root.tall;
-        for b[k] in c.blocks: Rectangle {
-            y: root.tall * (1 - b.to);
-            height: max(0px, root.tall * (b.to - b.from) - 1px);
+    beside := HorizontalLayout {
+        x: parent.width - self.width - T.rem * 1.2;
+        y: T.rem * 0.375;
+        width: self.preferred-width;
+        height: T.rem * 2.15;
+        spacing: T.rem * 0.25;
+        if Disk.wrong != "": Txt { text: Disk.wrong; color: T.bad; accessible-role: AccessibleRole.text; accessible-label: Disk.wrong; }
+        if Disk.wrong != "" && Disk.drives.length > 0: Rectangle { width: T.rem * 0.5; }
+        for letter[i] in Disk.drives: Btn {
+            text: letter;
+            label: "Drive " + letter;
+            on: i == Disk.drive;
+            about: letter;
+            clicked => { Disk.drive-picked(i); }
+        }
+    }
+    // Everything the drive can hold: the outline of the strip, or a dashed line over the columns.
+    if root.n > 0: Soft {
+        x: root.strip ? root.width - self.width - T.rem * 1.2 : root.w + T.rem * 0.9;
+        y: root.strip ? T.rem * 2.8 : root.top - T.rem * 0.65;
+        height: T.rem * (root.strip ? 1.4 : 1.3);
+        text: Disk.full;
+    }
+    if root.n == 1: Rectangle {
+        x: T.rem;
+        y: T.rem * 2.8;
+        width: root.width - T.rem * 12.2;
+        height: T.rem * 1.4;
+        border-width: 1px;
+        border-color: T.off;
+        // The first of the names is the first from the left.
+        for b[k] in Disk.columns[0].blocks: Rectangle {
+            x: parent.width * (Disk.columns[0].top - b.to);
+            width: max(0px, parent.width * (b.to - b.from) - 1px);
             background: T.graph[b.tint];
             opacity: Disk.part < 0 || Disk.part == k ? 1 : 0.55;
         }
-        if i == Disk.from: Rectangle {
-            x: -3px;
-            y: root.tall - self.height + 1px;
-            width: parent.width + 6px;
-            height: max(12px, root.tall * c.top + 4px);
-            border-radius: 3px;
-            border-width: 2px;
-            border-color: T.ink;
-        }
-        if !column.last: Press {
-            corner: 0px;
-            label: "Since " + c.day;
-            tip: i == Disk.from ? "" : "Compare with " + c.day;
-            on: i == Disk.from;
-            background: self.hover ? T.ink.with-alpha(0.07) : transparent;
-            clicked => { Disk.from-picked(i); }
-        }
-        Txt {
-            x: (parent.width - self.width) / 2;
-            y: root.tall;
-            height: T.rem * 1.5;
-            text: parent.last ? "Now" : c.day;
-            color: i == Disk.from ? T.ink : T.soft;
-            font-weight: i == Disk.from ? 600 : 400;
-        }
-        // Only where there's room between the two dates.
-        if i > 0 && root.gap > T.rem * 4.5: Soft {
-            x: -(root.gap + self.width) / 2;
-            y: root.tall;
-            height: T.rem * 1.5;
-            text: c.gap;
+    }
+    if !root.strip: Rectangle {
+        for i in ceil(root.w / 8px): Rectangle { x: i * 8px; y: root.top; width: min(4px, root.w - self.x); height: 1px; background: T.off; }
+        for c[i] in Disk.columns: column := Rectangle {
+            property <bool> last: i == root.n - 1;
+            x: T.rem + i * (root.one + root.gap);
+            y: root.top;
+            width: root.one;
+            height: root.tall;
+            for b[k] in c.blocks: Rectangle {
+                y: root.tall * (1 - b.to);
+                height: max(0px, root.tall * (b.to - b.from) - 1px);
+                background: T.graph[b.tint];
+                opacity: Disk.part < 0 || Disk.part == k ? 1 : 0.55;
+            }
+            if i == Disk.from: Rectangle {
+                x: -3px;
+                y: root.tall - self.height + 1px;
+                width: parent.width + 6px;
+                height: max(12px, root.tall * c.top + 4px);
+                border-radius: 3px;
+                border-width: 2px;
+                border-color: T.ink;
+            }
+            if !column.last: pick := Press {
+                corner: 0px;
+                label: "Since " + c.day;
+                on: i == Disk.from;
+                background: self.hover ? T.ink.with-alpha(0.07) : transparent;
+                about: c.day;
+                clicked => { Disk.from-picked(i); }
+                // Its tip goes over the day, and not over the line at the top of the page.
+                Tipped {
+                    y: parent.height;
+                    height: T.rem * 1.5;
+                    tip: i == Disk.from ? "" : Disk.files ? "See what grew since " + c.day : "Compare with " + c.day;
+                    pointed: pick.hover || pick.focused;
+                }
+            }
+            if mod(root.n - 1 - i, root.every) == 0 || i == Disk.from: Txt {
+                x: (parent.width - self.width) / 2;
+                y: root.tall;
+                height: T.rem * 1.5;
+                text: column.last ? "Now" : c.day;
+                color: i == Disk.from ? T.ink : T.soft;
+                font-weight: i == Disk.from ? 600 : 400;
+            }
+            // Only where there's room between the two dates.
+            if i > 0 && root.gap > T.rem * 4.5: Soft {
+                x: -(root.gap + self.width) / 2;
+                y: root.tall;
+                height: T.rem * 1.5;
+                text: c.gap;
+            }
         }
     }
     for p[i] in Disk.parts: Rectangle {
         property <bool> pointed: over.has-hover;
-        x: root.w + T.rem * 1.2;
-        y: root.top + root.each * Disk.label-at(i, root.tall / root.each);
-        width: root.labels;
+        x: root.strip ? T.rem + mod(i, root.across) * root.wide : root.w + T.rem * 1.2 + floor(i / root.down) * root.wide;
+        y: root.strip ? T.rem * 4.6 + floor(i / root.across) * root.each
+            : root.top + root.tall - (min(root.names, root.down) - mod(i, root.down)) * root.each;
+        width: root.wide - T.rem;
         height: root.each;
         accessible-role: AccessibleRole.text;
         accessible-label: p.name + ", " + p.size + (p.tip == "" ? "" : ". " + p.tip);
         changed pointed => { if (!self.pointed) { Tip.text = ""; } }
         Rectangle { x: 0; width: T.rem * 0.7; height: self.width; border-radius: T.rem * 0.2; background: T.graph[p.tint]; }
-        Txt { x: T.rem * 1.2; width: parent.width - self.x - size.width - T.rem * 0.5; text: p.name; font-weight: i == Disk.part ? 600 : 400; }
-        size := Txt { x: parent.width - self.width; text: p.size; font-weight: i == Disk.part ? 600 : 400; }
+        name := Txt { x: T.rem * 1.2; width: min(self.preferred-width, parent.width - self.x - size.width - T.rem * 0.5); text: p.name; }
+        size := Txt { x: name.x + name.width + T.rem * 0.5; text: p.size; }
+        // Only what wasn't counted has more to say, and it's said nowhere else.
         over := TouchArea { enabled: p.tip != ""; }
         Timer {
             interval: 350ms;
@@ -185,24 +295,42 @@ component Picture inherits Rectangle {
     }
 }
 
+// A folder's path on one line. When there isn't room for it, it's cut short in the middle, so the last name still shows.
+component ShortPath inherits Rectangle {
+    in property <string> path;
+    property <bool> fits: front.preferred-width + back.preferred-width <= root.width;
+    front := Soft {
+        x: 0;
+        width: root.fits ? self.preferred-width : root.width - back.width;
+        text: Disk.front(root.path);
+    }
+    back := Soft {
+        x: front.width;
+        width: root.fits ? self.preferred-width : min(self.preferred-width, root.width * 0.65);
+        text: Disk.back(root.path);
+    }
+}
+
 // Where each column is, for the heads and the rows alike.
 component Columns inherits Rectangle {
+    // After the first scan there's nothing to compare with, so there's only a size.
+    out property <bool> alone: Disk.from < 0;
     out property <length> change-at: root.width - T.rem * 6.2;
-    out property <length> now-at: root.change-at - T.rem * 5.8;
-    out property <length> then-at: root.now-at - T.rem * 7.2;
+    out property <length> now-at: root.alone ? root.width - T.rem * 5.6 : root.change-at - T.rem * 5.8;
+    out property <length> then-at: root.alone ? root.now-at : root.now-at - T.rem * 7.2;
     property <length> names: root.then-at - T.rem * (0.6 + 1.6);
-    out property <length> name-wide: root.names * 1.25 / 2.25;
+    out property <length> name-wide: root.names * 0.42;
     out property <length> place-at: T.rem * 1.4 + root.name-wide;
-    out property <length> place-wide: root.names / 2.25;
+    out property <length> place-wide: root.names * 0.58;
 }
 
 component Heads inherits Columns {
     height: T.rem * 2;
     Soft { x: T.rem * 0.6; text: "Folder"; }
     Soft { x: root.place-at; text: "In"; }
-    Soft { x: root.then-at; width: T.rem * 6.4; horizontal-alignment: right; text: "Then"; }
-    Soft { x: root.now-at; width: T.rem * 5; horizontal-alignment: right; text: "Now"; }
-    Soft { x: root.change-at; width: T.rem * 5.6; horizontal-alignment: right; text: "Change"; }
+    if !root.alone: Soft { x: root.then-at; width: T.rem * 6.4; horizontal-alignment: right; text: "Then"; }
+    Soft { x: root.now-at; width: T.rem * 5; horizontal-alignment: right; text: root.alone ? "Size" : "Now"; }
+    if !root.alone: Soft { x: root.change-at; width: T.rem * 5.6; horizontal-alignment: right; text: "Change"; }
 }
 
 component FolderLine inherits Columns {
@@ -211,20 +339,59 @@ component FolderLine inherits Columns {
     property <int> weight: root.on ? 600 : 400;
     height: T.rem * 2.1;
     Line {
-        label: root.one.name + " in " + root.one.place + ", " + root.one.change + ", now " + root.one.now;
+        label: root.one.name + " in " + root.one.place + ", " + (root.alone ? "" : root.one.change + ", now ") + root.one.now;
         on: root.on;
+        // The list can be made again while the button is down.
+        about: root.one.id;
         clicked => { Disk.choose(root.one.id); }
     }
     Txt { x: T.rem * 0.6; width: root.name-wide; text: root.one.name; font-weight: root.weight; }
-    Soft { x: root.place-at; width: root.place-wide; text: root.one.place; }
-    Soft { x: root.then-at; width: T.rem * 6.4; horizontal-alignment: right; text: root.one.then; }
+    ShortPath { x: root.place-at; width: root.place-wide; path: root.one.place; }
+    if !root.alone: Soft { x: root.then-at; width: T.rem * 6.4; horizontal-alignment: right; text: root.one.then; }
     Txt { x: root.now-at; width: T.rem * 5; horizontal-alignment: right; text: root.one.now; font-weight: root.weight; }
-    Txt { x: root.change-at; width: T.rem * 5.6; horizontal-alignment: right; text: root.one.change; font-weight: root.weight; }
+    if !root.alone: Txt { x: root.change-at; width: T.rem * 5.6; horizontal-alignment: right; text: root.one.change; font-weight: root.weight; }
 }
 
+// The same for a file. Its size is where the folders have now, and there's no then.
+component FileColumns inherits Rectangle {
+    out property <length> changed-at: root.width - T.rem * 6.6;
+    out property <length> size-at: root.changed-at - T.rem * 5.8;
+    property <length> names: root.size-at - T.rem * 2.2;
+    out property <length> name-wide: root.names * 0.42;
+    out property <length> place-at: T.rem * 1.4 + root.name-wide;
+    out property <length> place-wide: root.names * 0.58;
+}
+
+component FileHeads inherits FileColumns {
+    height: T.rem * 2;
+    Soft { x: T.rem * 0.6; text: Disk.unread ? "Folder" : "File"; }
+    Soft { x: root.place-at; text: "In"; }
+    Soft { x: root.size-at; width: T.rem * 5; horizontal-alignment: right; text: Disk.unread ? "" : "Size"; }
+    Soft { x: root.changed-at; width: T.rem * 6; horizontal-alignment: right; text: Disk.unread ? "" : "Last changed"; }
+}
+
+component FileLine inherits FileColumns {
+    in property <DiskFile> one;
+    property <bool> on: Disk.chosen == root.one.id;
+    property <int> weight: root.on ? 600 : 400;
+    height: T.rem * 2.1;
+    Line {
+        label: root.one.name + " in " + root.one.place + (root.one.size == "" ? "" : ", " + root.one.size) + (root.one.changed == "" ? "" : ", last changed " + root.one.changed);
+        on: root.on;
+        // The list can be made again while the button is down.
+        about: root.one.id;
+        clicked => { Disk.choose(root.one.id); }
+    }
+    Txt { x: T.rem * 0.6; width: root.name-wide; text: root.one.name; font-weight: root.weight; }
+    ShortPath { x: root.place-at; width: root.place-wide; path: root.one.place; }
+    Txt { x: root.size-at; width: T.rem * 5; horizontal-alignment: right; text: root.one.size; font-weight: root.weight; }
+    Txt { x: root.changed-at; width: T.rem * 6; horizontal-alignment: right; text: root.one.changed; font-weight: root.weight; }
+}
+
+// The folders that changed, or the biggest files.
 component Folders inherits Rectangle {
     property <int> fits: max(1, floor((root.height - T.rem * 4.15) / (T.rem * 2.1)));
-    property <int> all: Disk.rows.length;
+    property <int> all: Disk.files ? Disk.file-rows.length : Disk.rows.length;
     changed fits => { root.keep(); }
     init => { root.keep(); }
     function keep() {
@@ -232,8 +399,8 @@ component Folders inherits Rectangle {
         Disk.first = clamp(Disk.first, 0, max(0, root.all - root.fits));
     }
     accessible-role: AccessibleRole.list;
-    accessible-label: "Folders";
-    TouchArea {
+    accessible-label: Disk.unread ? "Folders not read" : Disk.files ? "Biggest files" : Disk.biggest ? "Biggest folders" : "Folders";
+    Blank {
         scroll-event(e) => {
             Disk.first = clamp(Disk.first + (e.delta-y < 0 ? 3 : e.delta-y > 0 ? -3 : 0), 0, max(0, root.all - root.fits));
             accept
@@ -250,16 +417,36 @@ component Folders inherits Rectangle {
             from: Disk.first;
             fit: root.fits;
             all: root.all;
-            moved(n) => { Disk.first = n; }
+            // The first one on the page is picked, so what's beside the list is always about something in view.
+            moved(n) => {
+                Disk.first = n;
+                Disk.choose(Disk.files ? Disk.file-rows[n].id : Disk.rows[n].id);
+            }
         }
     }
-    if root.all > 0: Heads { y: T.rem * 2.15; width: 100%; }
-    for i in max(0, min(root.fits, root.all - Disk.first)): FolderLine {
+    if root.all > 0 && Disk.files: FileHeads { y: T.rem * 2.15; width: 100%; }
+    for i in Disk.files ? max(0, min(root.fits, root.all - Disk.first)) : 0: FileLine {
+        y: T.rem * (4.15 + i * 2.1);
+        width: 100%;
+        one: Disk.file-rows[Disk.first + i];
+    }
+    if root.all > 0 && !Disk.files: Heads { y: T.rem * 2.15; width: 100%; }
+    for i in Disk.files ? 0 : max(0, min(root.fits, root.all - Disk.first)): FolderLine {
         y: T.rem * (4.15 + i * 2.1);
         width: 100%;
         one: Disk.rows[Disk.first + i];
     }
-    if root.all == 0: Txt {
+    // Nothing to show until there's been a scan: how far it is, or why there's none. The button is above, by the search.
+    if root.all == 0 && Disk.scan-words != "": Txt {
+        y: 0;
+        width: root.width;
+        height: T.rem * 2.15;
+        text: Disk.scan-words;
+        accessible-role: AccessibleRole.text;
+        accessible-label: Disk.scan-words;
+        accessible-live-region: polite;
+    }
+    if root.all == 0 && Disk.scan-words == "": Txt {
         x: Disk.count == "" ? 0px : T.rem * 0.6;
         y: Disk.count == "" ? 0px : T.rem * 2.15;
         width: root.width - self.x;
@@ -268,19 +455,90 @@ component Folders inherits Rectangle {
     }
 }
 
+// A path on as many lines as it takes, and words under it. When that's more than there's room for it scrolls, with the
+// wheel or with the keys.
+component LongPath inherits Rectangle {
+    in property <string> path;
+    in property <string> words;
+    // What a screen reader says for the path.
+    in property <string> called;
+    // One line sits in the middle of the row it's in.
+    in property <bool> middle;
+    out property <length> whole: lines.preferred-height;
+    property <length> scroll-room: max(0px, root.whole - pane.height);
+    clip: true;
+    // As many whole lines as there's room for, so the last one is never cut in half.
+    one := Txt { visible: false; text: "X"; }
+    changed path => { pane.content-y = 0px; }
+    pane := Flickable {
+        y: 0;
+        width: 100%;
+        height: root.whole <= root.height ? root.height : max(1, floor(root.height / one.preferred-height)) * one.preferred-height;
+        content-width: self.width;
+        content-height: lines.height;
+        lines := VerticalLayout {
+            x: 0;
+            width: pane.width - T.rem * 0.6;
+            height: max(pane.height, self.preferred-height);
+            spacing: T.rem * 0.6;
+            alignment: root.middle ? LayoutAlignment.center : LayoutAlignment.start;
+            Txt { text: Disk.break-path(root.path); wrap: word-wrap; accessible-role: AccessibleRole.text; accessible-label: root.called; }
+            if root.words != "": Soft { text: root.words; wrap: word-wrap; accessible-role: AccessibleRole.text; accessible-label: root.words; }
+        }
+    }
+    keys := FocusScope {
+        enabled: root.scroll-room > 0px;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "The whole path. Up and Down scroll it.";
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow || e.text == Key.PageUp) {
+                pane.content-y = min(0px, pane.content-y + (e.text == Key.PageUp ? pane.height : one.preferred-height));
+                return accept;
+            }
+            if (e.text == Key.DownArrow || e.text == Key.PageDown) {
+                pane.content-y = max(-root.scroll-room, pane.content-y - (e.text == Key.PageDown ? pane.height : one.preferred-height));
+                return accept;
+            }
+            reject
+        }
+    }
+    if root.scroll-room > 0px: Rectangle {
+        x: root.width - self.width;
+        y: (root.height - self.height) * clamp(-pane.content-y / max(1px, root.scroll-room), 0, 1);
+        width: 4px;
+        height: max(T.rem, root.height * (pane.height / max(1px, pane.content-height)));
+        border-radius: 2px;
+        background: keys.has-focus ? T.ink : T.soft;
+    }
+}
+
 component Chosen inherits Rectangle {
     property <length> from: T.rem * 4.85 + (title.cut ? full.preferred-height + T.rem * 0.4 : 0px);
     property <int> fits: max(1, floor((root.height - root.from) / (T.rem * 1.95)));
     property <int> all: Disk.inside.length;
-    title := Title { y: 0; width: 100%; text: Disk.name; more: "in " + Disk.place; }
-    HorizontalLayout {
+    property <bool> deeper: Disk.above != "";
+    title := Title { y: 0; width: 100%; text: Disk.name; more: Disk.files ? "" : "in " + Disk.front(Disk.place); last: Disk.files ? "" : Disk.back(Disk.place); }
+    // It's always here, so the keyboard has somewhere to go when a folder in the list is pressed and the list changes.
+    up := Btn {
+        x: 0;
         y: T.rem * 2.25;
-        width: 100%;
+        visible: root.deeper;
+        enabled: root.deeper;
+        icon: I.up;
+        label: "Back up to " + Disk.above;
+        tip: self.label;
+        about: Disk.path;
+        clicked => { Disk.go-up(); }
+    }
+    HorizontalLayout {
+        x: root.deeper ? up.width + T.rem * 0.5 : 0px;
+        y: T.rem * 2.25;
+        width: parent.width - self.x;
         height: T.rem * 2.15;
         spacing: T.rem * 0.5;
-        if Disk.can-open: Btn { go: true; icon: ToolIcons.folder; text: "Open folder"; clicked => { Disk.open-folder(); } }
-        if Disk.can-look && !Disk.looking: Btn { text: "Look inside"; tip: "Adds up the folders in it now. Up to a minute for a big one"; clicked => { Disk.look(); } }
-        if Disk.looking: Btn { text: "Stop"; clicked => { Disk.stop(); } }
+        if Disk.can-open: Btn { about: Disk.path; go: true; icon: ToolIcons.folder; text: Disk.files ? "Show in File Explorer" : "Open folder"; clicked => { Disk.open-folder(); } }
+        if Disk.can-look && !Disk.looking: Btn { about: Disk.path; text: "Look inside"; tip: "Counts shared files once inside this folder, even if the drive scan counted them elsewhere. A big folder may take a minute."; clicked => { Disk.look(); } }
+        if Disk.looking: Btn { about: Disk.path; text: "Stop"; clicked => { Disk.stop(); } }
         Txt {
             horizontal-stretch: 1;
             text: Disk.said;
@@ -298,22 +556,68 @@ component Chosen inherits Rectangle {
     }
     // Where it is, whole, when the line above is too short for it.
     full := Soft {
-        visible: title.cut;
+        visible: title.cut && !Disk.unread;
         y: T.rem * 4.8;
         width: 100%;
-        text: Disk.path;
+        // A file's folder is right under it, so only its name is written out.
+        text: Disk.files ? Disk.name : Disk.path;
         wrap: word-wrap;
         vertical-alignment: top;
         overflow: clip;
     }
-    if root.all == 0 && Disk.words != "": Soft {
+    if Disk.unread: LongPath {
+        y: T.rem * 2.4;
+        width: 100%;
+        height: root.height - self.y;
+        path: Disk.path;
+        called: Disk.path;
+        words: Disk.words;
+    }
+    if Disk.files && !Disk.unread: Rectangle {
+        property <length> line: T.rem * 1.95;
+        property <length> beside: self.width - T.rem * 7;
+        y: root.from - T.rem * 0.05;
+        width: 100%;
+        height: where.height + self.line * 2;
+        Soft { x: 0; y: 0; height: parent.line; text: "Folder"; }
+        // On as many lines as it takes, as long as the two under it stay in view. Then it scrolls.
+        where := Rectangle {
+            x: T.rem * 7;
+            y: 0;
+            width: parent.beside;
+            height: max(parent.line, min(folder.whole + T.rem * 0.6, root.height - parent.y - parent.line * 2));
+            folder := LongPath {
+                width: 100%;
+                height: 100%;
+                path: Disk.folder;
+                called: "Folder: " + Disk.folder;
+                middle: true;
+            }
+        }
+        Soft { x: 0; y: where.height; height: parent.line; text: "Last changed"; }
+        Txt { x: T.rem * 7; y: where.height; width: parent.beside; height: parent.line; text: Disk.changed; accessible-role: AccessibleRole.text; accessible-label: "Last changed: " + Disk.changed; }
+        Soft { x: 0; y: where.height + parent.line; height: parent.line; text: "Size"; }
+        Txt { x: T.rem * 7; y: where.height + parent.line; width: parent.beside; height: parent.line; text: Disk.size; accessible-role: AccessibleRole.text; accessible-label: "Size: " + Disk.size; }
+        // For one of Windows' own. Those are at the top of the drive, so there's always room.
+        if Disk.words != "": Soft {
+            x: 0;
+            y: parent.height + T.rem * 0.4;
+            width: parent.width;
+            text: Disk.words;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            accessible-role: AccessibleRole.text;
+            accessible-label: Disk.words;
+        }
+    }
+    if root.all == 0 && Disk.words != "" && !Disk.files: Soft {
         y: root.from;
         width: 100%;
         text: Disk.words;
         wrap: word-wrap;
         vertical-alignment: top;
     }
-    TouchArea {
+    Blank {
         y: root.from;
         height: root.height - root.from;
         enabled: root.all > root.fits;
@@ -327,53 +631,77 @@ component Chosen inherits Rectangle {
         y: root.from + i * T.rem * 1.95;
         width: 100%;
         height: T.rem * 1.95;
-        accessible-role: list-item;
-        accessible-label: self.one.name + ", " + self.one.size + " " + self.one.change;
         if i > 0: Rectangle { y: 0; height: 1px; background: T.rule; }
-        Txt { x: 0; width: parent.width - T.rem * (parent.one.change == "" ? 6 : 12); text: parent.one.name; }
+        if !self.one.folder: Rectangle {
+            accessible-role: list-item;
+            accessible-label: parent.one.name + ", " + parent.one.size + " " + parent.one.change;
+        }
+        // A folder opens right here.
+        if self.one.folder: Press {
+            corner: T.rem * 0.4;
+            label: parent.one.name + ", " + parent.one.size + " " + parent.one.change + ". Look inside";
+            about: Disk.path + "\\" + parent.one.name;
+            background: self.hover ? T.row-hover : transparent;
+            clicked => {
+                Disk.go-in(parent.one.name);
+                up.focus-tab();
+            }
+        }
+        called := Txt { x: 0; width: min(self.preferred-width, parent.width - T.rem * (parent.one.change == "" ? 7.2 : 13.2)); text: parent.one.name; }
+        if self.one.folder: Icon { x: called.width + T.rem * 0.3; shape: I.after; colour: T.soft; size: T.rem; }
         Soft { x: parent.width - T.rem * 11.6; width: T.rem * 5.6; horizontal-alignment: right; text: parent.one.change; }
         Txt { x: parent.width - T.rem * 5.6; width: T.rem * 5.6; horizontal-alignment: right; text: parent.one.size; }
     }
 }
 
 export component DiskPage inherits Rectangle {
-    // The window's own height, title bar and all, which the list's share is worked out from.
-    in property <length> window-height: root.height + 31px;
-    property <length> dock: clamp(root.window-height * 0.43, T.rem * 17.6, T.rem * 44);
     background: T.panel;
-    Picture { y: 0; width: 100%; height: root.height - root.dock - T.rem * 3; }
+    // What's left is the list's: ten rows in the size the window opens at.
+    picture := Picture { y: 0; width: 100%; most: root.height * 0.315; }
     Rectangle {
-        y: root.height - root.dock - T.rem * 3;
+        y: picture.height;
         height: T.rem * 3;
         background: T.strip;
-        HorizontalLayout {
+        tabs := HorizontalLayout {
             x: T.rem;
             y: T.rem * 0.45;
             width: self.preferred-width;
             height: T.rem * 2.55;
             spacing: T.rem * 0.25;
-            StripTab { name: "Grew"; value: Disk.grew-by; on: !Disk.shrank && Disk.find == ""; clicked => { Disk.way-picked(false); } }
-            StripTab { name: "Shrank"; value: Disk.shrank-by; on: Disk.shrank && Disk.find == ""; clicked => { Disk.way-picked(true); } }
+            StripTab { name: "Grew"; value: Disk.grew-by; on: !Disk.files && !Disk.biggest && !Disk.shrank && (Disk.find == "" || Disk.narrowed); clicked => { Disk.way-picked(false); } }
+            StripTab { name: "Shrank"; value: Disk.shrank-by; on: !Disk.files && !Disk.biggest && Disk.shrank && (Disk.find == "" || Disk.narrowed); clicked => { Disk.way-picked(true); } }
+            StripTab { name: "Biggest folders"; value: Disk.biggest-by; on: Disk.biggest; clicked => { Disk.biggest-picked(); } }
+            StripTab { name: "Biggest files"; value: Disk.files-by; on: Disk.files && !Disk.unread; clicked => { Disk.files-picked(); } }
+            if Disk.unread-by != "": StripTab { name: "Not read"; value: Disk.unread-by; on: Disk.unread; clicked => { Disk.unread-picked(); } }
         }
+        // All of it fits beside the five tabs in the narrowest window, unless every total is in the thousands of GB. Then
+        // the date is cut short, and nothing else.
         HorizontalLayout {
-            x: parent.width - self.preferred-width - T.rem * 1.2;
-            width: self.preferred-width;
+            x: parent.width - self.width - T.rem * 1.2;
+            width: min(self.preferred-width, parent.width - tabs.x - tabs.width - T.rem * 1.7);
             height: T.rem * 2.15;
             spacing: T.rem * 0.5;
-            if Disk.wrong != "": Txt { text: Disk.wrong; color: T.bad; }
-            Soft { text: Disk.when; }
-            Find { hint: "Find a folder"; text <=> Disk.find; asked: Disk.asked; changed-to(t) => { Disk.find-changed(t); } }
+            Soft { text: Disk.when; horizontal-alignment: right; accessible-role: AccessibleRole.text; accessible-label: Disk.when; }
+            // One button, so it keeps the keyboard when it turns into the other.
+            if Disk.can-scan: Btn {
+                text: Disk.scanning ? "Stop" : "Scan now";
+                label: Disk.scanning ? "Stop the scan" : "Scan now";
+                tip: Disk.scan-tip;
+                about: self.text;
+                clicked => { if (Disk.scanning) { Disk.scan-stop(); } else { Disk.scan(); } }
+            }
+            Find { hint: Disk.files && !Disk.unread ? "Find a file" : "Find a folder"; text <=> Disk.find; asked: Disk.asked; changed-to(t) => { Disk.find-changed(t); } }
         }
     }
     Rectangle {
         property <length> room: root.width - T.rem * (1 + 1.2 + 2);
-        y: root.height - root.dock;
-        height: root.dock;
-        Folders { x: T.rem; y: T.rem * 0.55; width: parent.room * 1.12 / 2.12; height: parent.height - T.rem * 1.35; }
+        y: picture.height + T.rem * 3;
+        height: root.height - self.y;
+        Folders { x: T.rem; y: T.rem * 0.55; width: parent.room * 1.7 / 2.7; height: parent.height - T.rem * 1.35; }
         if Disk.name != "": Chosen {
-            x: T.rem * 3 + parent.room * 1.12 / 2.12;
+            x: T.rem * 3 + parent.room * 1.7 / 2.7;
             y: T.rem * 0.55;
-            width: parent.room / 2.12;
+            width: parent.room / 2.7;
             height: parent.height - T.rem * 1.35;
         }
     }

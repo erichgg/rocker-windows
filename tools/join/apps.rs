@@ -11,8 +11,9 @@ use desk_tools::apps::starts::{How, Start};
 use desk_tools::apps::{self, Ask, News, Where};
 use desk_tools::disk::day::Day;
 use desk_tools::program::Picture;
-use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
 
+use super::steady::{fill, show as show_steady};
 use crate::{AppFact, InstalledRow, Apps, DeskWindow};
 
 thread_local! {
@@ -76,7 +77,7 @@ pub fn start(ui: &DeskWindow, at: Where, log: Log, show: impl Fn(&str) -> Result
     let size = (rem * 1.35 * ui.window().scale_factor()).round().max(16.0) as usize;
     let window = ui.as_weak();
     let engine = apps::Apps::start(at, log.clone(), size, move |news| {
-        let _ = window.upgrade_in_event_loop(move |_| {
+        let _ = show_steady(&window, move |_| {
             if let Some(a) = STATE.with(|s| s.borrow().clone()) {
                 a.heard(news);
             }
@@ -232,7 +233,7 @@ impl AppList {
             let everything = || page.apps.iter().chain(&page.others);
             let on = everything().filter(|a| starts(a)).count();
             let counts = [page.apps.len(), page.apps.iter().filter(|a| is_old(a)).count(), page.apps.iter().filter(|a| a.opened == Opened::Unknown).count(), on];
-            apps.set_counts(model(counts.map(|n| SharedString::from(n.to_string())).into()));
+            fill(apps.get_counts(), counts.map(|n| SharedString::from(n.to_string())).into(), |m| apps.set_counts(m));
 
             let tab = apps.get_tab();
             let mut rows: Vec<&App> = everything()
@@ -272,7 +273,7 @@ impl AppList {
             });
             apps.set_sort(sort.by);
             apps.set_up(sort.up);
-            apps.set_rows(model(rows.iter().map(|a| row(a, today, starts(a), pictures.get(&a.id))).collect()));
+            fill(apps.get_rows(), rows.iter().map(|a| row(a, today, starts(a), pictures.get(&a.id))).collect(), |m| apps.set_rows(m));
         }
         let most = (apps.get_rows().row_count() as i32 - apps.get_fit()).max(0);
         apps.set_first(apps.get_first().clamp(0, most));
@@ -316,7 +317,7 @@ impl AppList {
             return;
         };
         let noting = s.page.as_ref().is_some_and(|p| p.noting);
-        apps.set_facts(model(facts(app, &one, noting)));
+        fill(apps.get_facts(), facts(app, &one, noting), |m| apps.set_facts(m));
         apps.set_one(one);
         apps.set_can_uninstall(!self.preview && app.remove.is_some());
         apps.set_can_open(!self.preview && folder(app).is_some());
@@ -477,8 +478,4 @@ fn facts(a: &App, row: &InstalledRow, noting: bool) -> Vec<AppFact> {
 
 fn image(p: &Picture) -> Image {
     Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.rgba, p.size as u32, p.size as u32))
-}
-
-fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(rows))
 }

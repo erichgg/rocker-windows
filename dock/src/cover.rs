@@ -48,6 +48,15 @@ pub fn covers(window: Rect, screen: Rect, class: &str) -> bool {
     !NEVER_FULL.contains(&class) && window.x <= screen.x && window.y <= screen.y && window.right() >= screen.right() && window.bottom() >= screen.bottom()
 }
 
+/// Only windows still visible above the desktop count, including those behind
+/// a small foreground window. Arranged top halves alone leave the dock floating.
+pub fn solid(windows: &[On], strip: Rect) -> bool {
+    windows.iter().take_while(|w| !is_desktop(&w.class)).any(|w| {
+        w.at.x < strip.right() && w.at.right() > strip.x
+            && (w.maximized || (w.snapped && w.at.bottom() >= strip.y - 1))
+    })
+}
+
 /// What Windows itself says about the screen, asked when a window changes and never on a timer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Says {
@@ -90,6 +99,25 @@ pub fn cover(windows: &[On], screen: Rect, pieces: &[Rect], always: bool, game: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_maximized_or_bottom_snapped_window_decides() {
+        let strip = crate::bar::strip(SCREEN, 1.);
+        let small = win(Rect::new(200, 200, 500, 500), false, false);
+        let max = win(Rect::new(-8, -8, 1936, 1048), true, false);
+        let mut list = vec![small.clone(), max.clone(), max.clone()];
+        assert!(solid(&list, strip));
+        list.pop();
+        assert!(solid(&list, strip));
+        list.pop();
+        assert!(!solid(&list, strip));
+        for x in [0, 960] {
+            assert!(solid(&[win(Rect::new(x, 0, 960, 1032), false, true)], strip));
+            assert!(!solid(&[win(Rect::new(x, 0, 960, 516), false, true)], strip));
+        }
+        assert!(!solid(&[win(Rect::new(1920, 0, 1920, 1080), true, false)], strip));
+        assert!(!solid(&[On { class: "WorkerW".into(), ..small }, max], strip));
+    }
 
     const SCREEN: Rect = Rect::new(0, 0, 1920, 1080);
     /// The two pieces at the bottom of that screen: apps in the middle, status at the right.

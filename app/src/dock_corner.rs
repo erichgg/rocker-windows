@@ -29,7 +29,7 @@ pub fn update(state: Option<MicState>) {
         let gap = (14.0 * screen.scale).round() as i32;
         let at = [screen.at[0] + screen.size[0] - size[0] as i32 - gap, screen.work_bottom - size[1] as i32 - gap];
         stage::place_next_quietly(at, size);
-        let Ok(window) = ui::DockCorner::new() else { return; };
+        let Ok(window) = stage::microphone_warning(ui::DockCorner::new) else { return; };
         let _com = desk_search::apps::Com::new();
         let px = (22.0 * screen.scale).round() as i32;
         let icon = if state.program.is_empty() { None } else {
@@ -38,7 +38,7 @@ pub fn update(state: Option<MicState>) {
         window.set_mark(if state.more > 0 { format!("+{}", state.more) } else if icon.is_none() { "?".into() } else { String::new() }.into());
         window.set_app_icon(icon.as_ref().map(desk_search::window::image).unwrap_or_else(Image::default));
         window.set_label(if state.mode == "live" { format!("{} is listening", state.app) } else { "Microphone status unknown".into() }.into());
-        if window.show().is_err() { return; }
+        if stage::microphone_warning(|| window.show()).is_err() { return; }
         let ready = window.clone_strong();
         let _ = slint::spawn_local(async move {
             let Ok(native) = ready.window().winit_window().await else { return; };
