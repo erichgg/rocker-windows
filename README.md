@@ -4,7 +4,9 @@
 
 **Rocker is free.** It brings nine tools together in one Windows app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
 
-For the Windows x64 download, [install from the ZIP](#install-from-the-zip). You won't need Rust or the Windows SDK.
+## [Download Rocker for Windows](../../releases/latest/download/Rocker-Setup.exe)
+
+Double-click the file, choose **Install**, and choose **Yes** when Windows asks. [More about installing](#install).
 
 Every screen on this page is the real app with made-up data.
 
@@ -54,28 +56,22 @@ The same page lets you set a shortcut to switch sound outputs and turn on file p
 
 The public build leaves out lights, mouse controls, Jobs, and the Theme page. The installer skips the dock and starter. It leaves Ctrl+Shift+Esc alone. No personal profiles ship with the source.
 
-## Install from the ZIP
+## Install
 
-Download `rocker-windows-0.3.0-x64.zip` and `SHA256SUMS` from the same release. In PowerShell, open the download folder and run this command.
+1. [Download **Rocker-Setup.exe**](../../releases/latest/download/Rocker-Setup.exe) and double-click it.
+2. Choose **Install**, and choose **Yes** when Windows asks if Windows PowerShell can make changes.
 
-```powershell
-Get-FileHash .\rocker-windows-0.3.0-x64.zip -Algorithm SHA256
-```
+If you can't see that question, look for a flashing shield on the taskbar. Rocker is then by the clock and in the Start menu. It needs 64-bit Windows.
 
-Compare the hash with the line for the x64 ZIP in `SHA256SUMS`. If they differ, stop.
+Rocker isn't signed, so Windows may say it protected your PC. If you trust the download, choose **More info** and then **Run anyway**. If Smart App Control is on, Windows blocks unsigned apps such as Rocker and doesn't offer that.
 
-1. If you trust the download, right-click the ZIP, choose **Properties**, tick **Unblock** if it's there, and choose **OK**. Rocker isn't signed, so Windows may warn you when you start it.
-2. Right-click the ZIP again and choose **Extract All**.
-3. Open the extracted folder that contains `app` and `README.txt`. Open PowerShell in that folder.
-4. Run this command.
+**From a terminal:** the [newest release](../../releases/latest) has one line to paste into PowerShell. It downloads Rocker, checks it, and installs it. You can read [the script it runs](get.ps1) first.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\app\install.ps1 -NoBuild
-```
+**To update,** close Rocker's window and do the same again. Your settings and history stay, and the icon by the clock can keep running.
 
-The programs and installer aren't signed. Windows may ask for administrator approval to install under `%ProgramFiles%\Rocker`. When the installer finishes, look for Rocker by the clock or in the Start menu.
+**To remove it,** find Rocker under **Settings > Apps > Installed apps** in Windows. That deletes its history and Storage scans, and keeps your settings and log.
 
-To update a public build, close Rocker's window and run the same command from the new download. Leave the tray icon running. To restore the previous build, add `-Undo` to the command. To remove Rocker, add `-Uninstall` instead. Removal deletes history and Storage scans but keeps your settings and log.
+**To check the download,** compare `Get-FileHash .\Rocker-Setup.exe` with the line for it in the release's `SHA256SUMS`. For a script, `Rocker-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES` installs it with no window of its own, and ends with 0 when it worked. Run it as the person who'll use Rocker. Windows still asks, unless it's started as an administrator.
 
 ## Build and install from source
 
