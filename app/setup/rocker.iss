@@ -117,15 +117,17 @@ end;
 { Runs the installer and gives back what it ended with, and what it said at the end. }
 function Install(var Said: String): Integer;
 var
-  Words, Heard: String;
+  Shell, Words, Heard: String;
   Read: AnsiString;
 begin
   Heard := ExpandConstant('{tmp}\said.txt');
   DeleteFile(Heard);
-  Words := '-NoProfile -ExecutionPolicy Bypass -Command "$out = & ' + Quoted(ExpandConstant('{tmp}\rocker\app\install.ps1')) +
-    ' -NoBuild -Json; $code = $LASTEXITCODE; $text = ''''; try { $text = [string]($out | Out-String | ConvertFrom-Json).message } catch { }; ' +
+  Shell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  { The installer writes its result straight to the console, so only a PowerShell around it can catch it. }
+  Words := '-NoProfile -ExecutionPolicy Bypass -Command "$out = & ' + Quoted(Shell) + ' -NoProfile -ExecutionPolicy Bypass -File ' +
+    Quoted(ExpandConstant('{tmp}\rocker\app\install.ps1')) + ' -NoBuild -Json 2>$null; $code = $LASTEXITCODE; $text = ''''; try { $text = [string]($out | Out-String | ConvertFrom-Json).message } catch { }; ' +
     '[IO.File]::WriteAllText(' + Quoted(Heard) + ', $text); exit $code"';
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Words, '', SW_HIDE, ewWaitUntilTerminated, Result) then
+  if not Exec(Shell, Words, '', SW_HIDE, ewWaitUntilTerminated, Result) then
   begin
     Said := 'Windows PowerShell didn''t start: ' + SysErrorMessage(Result);
     Result := 1;

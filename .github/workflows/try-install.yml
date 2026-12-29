@@ -139,8 +139,15 @@ jobs:
               # With its window open, a silent run has to say no and change nothing.
               $code = Start-Quietly
               Say ($code -notin 0, -1) "with Rocker's window open, a silent run ended with $code"
-              Say (Select-String -Path setup.log -Pattern 'Close its window' -Quiet) 'its log says why'
+              Say (Select-String -Path setup.log -Pattern 'Rocker is open. Close its window' -SimpleMatch -Quiet) 'its log says why'
+              # By hand, it says so and waits: close Rocker, then Retry.
+              $setup = Start-Process new/Rocker-Setup.exe -PassThru
+              Push-Button '^Setup' 'Install'
+              Start-Sleep 8; Save-Picture '6-window-open'
               Close-Rocker
+              Push-Button '^Setup' 'Retry'
+              Say (Until { (Find-Window '^Setup')?.FindFirst('Descendants', $are) } 60) 'after Retry, Setup got to the end'
+              Get-Process Rocker-Setup* | Stop-Process
               $code = Start-Quietly
               Say ($code -eq 0) "a second silent run ended with $code"
               Remove-Rocker
