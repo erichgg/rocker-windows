@@ -64,10 +64,15 @@ def check(root):
     plan = run(*install, "-DryRun", "-NoPrompt")
     if plan["changed"] or plan["would_exit"] != 3 or program.exists():
         raise RuntimeError("Dry run changed state or missed consent")
-    run(*install)
+    actual = run(*install)
+    if set(plan["would_change"]) != set(actual["changed"]) or "settings" not in actual["changed"]:
+        raise RuntimeError(f"First install differs from preview: {plan['would_change']} vs {actual['changed']}")
     verify(first)
     for name, content in second.items():
         (source / name).write_bytes(content)
+    update = run(*install, "-DryRun", "-NoPrompt")
+    if "settings" in update["would_change"]:
+        raise RuntimeError("An update without settings changes shouldn't predict them")
     run(*install)
     verify(second)
     run("-Undo")
