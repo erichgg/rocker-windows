@@ -75,6 +75,15 @@ impl Says {
     pub fn game(self) -> bool {
         self.state || self.bar
     }
+
+    /// What's left of Windows' word when Rocker's own window fills another screen. That window is what Windows means then, so it says
+    /// nothing about an ordinary maximized window on the main screen. A game without a frame still shows by its size.
+    ///
+    /// `kept` is when the bottom of the main screen is kept for a bar. An ordinary maximized window stops above that, so one with a
+    /// frame that covers the whole screen anyway is a game.
+    pub fn about(self, front: Option<&On>, kept: bool, elsewhere: impl FnOnce() -> bool) -> Says {
+        if self.game() && front.is_none_or(|w| w.framed && w.maximized && !kept) && elsewhere() { Says::default() } else { self }
+    }
 }
 
 /// `windows` are the ones on this screen with the front one first, and the desktop's own window among them. `pieces`
@@ -133,6 +142,36 @@ mod tests {
 
     // PixelPerch's cases, with their dock at the side swapped for ours at the bottom. Their "Maximized" mode is ours
     // with "Always show the dock" off, and their "Off" is ours with it on.
+
+    #[test]
+    fn rocker_filling_another_screen_isnt_a_game_on_this_one() {
+        let window = win(SCREEN, true, false);
+        for says in [Says { state: true, bar: false }, Says { state: false, bar: true }] {
+            let now = says.about(Some(&window), false, || true);
+            assert_eq!(cover(std::slice::from_ref(&window), SCREEN, &PIECES, true, now.game()), Cover::Clear);
+            assert_eq!(says.about(None, false, || true), Says::default());
+            // Between two windows there's nothing to say it's a game.
+            assert_eq!(says.about(None, true, || true), Says::default());
+            // Without Rocker there, Windows' word still counts.
+            assert_eq!(says.about(Some(&window), false, || false), says);
+            // A game without a frame counts either way.
+            let game = On { framed: false, ..win(SCREEN, false, false) };
+            assert_eq!(says.about(Some(&game), false, || true), says);
+            assert_eq!(cover(&[game], SCREEN, &PIECES, true, false), Cover::Full);
+        }
+    }
+
+    #[test]
+    fn a_framed_game_over_the_kept_strip_is_a_game_with_rocker_on_another_screen() {
+        let says = Says { state: true, bar: false };
+        let game = win(SCREEN, true, false);
+        let now = says.about(Some(&game), true, || true);
+        assert_eq!(cover(&[game], SCREEN, &PIECES, true, now.game()), Cover::Full);
+        // An ordinary maximized window stops above the strip, whatever Windows says.
+        let editor = win(Rect::new(-8, -8, 1936, 1048), true, false);
+        let now = says.about(Some(&editor), true, || true);
+        assert_eq!(cover(&[editor], SCREEN, &PIECES, true, now.game()), Cover::Clear);
+    }
 
     #[test]
     fn a_game_windows_says_holds_the_screen_removes_the_dock_even_with_a_frame() {

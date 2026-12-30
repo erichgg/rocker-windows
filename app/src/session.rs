@@ -141,10 +141,8 @@ fn dimmed(c: Colour, percent: u8) -> Colour {
 fn ram() -> Option<desk_ram::Ram> {
     if crate::fake::on() {
         desk_ram::Ram::with(Box::new(crate::fake::Sticks))
-    } else if crate::PRIVATE_BUILD {
-        desk_ram::Ram::new()
     } else {
-        None
+        desk_ram::Ram::new()
     }
 }
 

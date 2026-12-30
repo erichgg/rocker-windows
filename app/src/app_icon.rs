@@ -13,8 +13,8 @@ pub struct Pixels {
     pub rgba: Vec<u8>,
 }
 
-/// Nearly every program has one drawn at this size, and it's at least as big as the page ever shows.
-const SIZE: i32 = 32;
+/// The wide Running detail uses 56 pixels. Downsample from the next standard icon size.
+const SIZE: i32 = 64;
 
 /// None when the program has no picture, or can't be read.
 pub fn of(program: &str) -> Option<Pixels> {

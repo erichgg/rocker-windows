@@ -5,7 +5,7 @@
 //! `matches_pin`, `is_web_app`, `versioned`, `is_web_helper`, `same_program`, and `window_key`. Each one is there
 //! because a real app broke the simpler rule; their issue numbers are beside them. The notice is in dock/COPIED.md.
 
-use crate::list::{List, Seen};
+use super::list::{List, Seen};
 
 /// An app he keeps on the dock whether it's open or not.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -154,8 +154,8 @@ pub fn groups(pins: &[Pin], list: &List) -> Vec<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::list::News;
-    use crate::list::tests::Made;
+    use super::super::list::News;
+    use super::super::list::tests::Made;
 
     fn w(id: isize, exe: &str, app_id: &str) -> Seen {
         Seen { id, title: format!("w{id}"), app_id: app_id.into(), exe: exe.into() }

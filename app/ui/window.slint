@@ -9,7 +9,7 @@ export { Desk, Device, KeyBox, Choice, Paint, Change, Wide, Taps }
 
 import { Finder, History, SearchPage, ClipPage, SearchRow, ClipRow, Kid, Use, RecentFile } from "pickers.slint";
 export { Finder, History, SearchRow, ClipRow, Kid, Use, RecentFile }
-import { ThisPc, Pc, Look, AppRow, JobRow, LaterRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure } from "pc.slint";
+import { ThisPc, Pc, Look, TileWords, AppRow, JobRow, LaterRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure } from "pc.slint";
 import { Volume, VolumeRow, VolumeSection, VolumeMenu } from "../../tools/ui/volume.slint";
 import { Mic, MicRow, MicLine, MicSwitch } from "../../mic/ui/mic.slint";
 export { Mic, MicLine, MicSwitch }
@@ -28,13 +28,16 @@ import { WideSearch } from "wide_search.slint";
 import { WideSettings } from "wide_settings.slint";
 import { WideApps } from "wide_apps.slint";
 import { WideTheme } from "wide_theme.slint";
-import { Built, Rail, RailMenu, WideQuick, WideTabs, WideLights, WideDesk, Rig } from "wide.slint";
+import { BigBtn } from "touch.slint";
+import { WideQuick, OpenApps, AppTile, WindowRow } from "wide_quick.slint";
+export { OpenApps, AppTile, WindowRow }
+import { Built, Rail, RailMenu, WideTabs, WideLights, WideDesk, Rig } from "wide.slint";
 export { Built }
 import { Screens, ScreenRow, ScreenLines } from "screens.slint";
 export { Screens, ScreenRow }
 
 export { Volume, VolumeRow, Disk, DiskRow, DiskPart, DiskColumn, DiskBlock, DiskFile, DiskInside, Apps, InstalledRow, AppFact, PriorityRow }
-export { T, LookRow, Pc, Look, AppRow, JobRow, LaterRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure }
+export { T, LookRow, Pc, Look, TileWords, AppRow, JobRow, LaterRow, BandLabel, PieceRow, Fact, LongRow, ThenLine, Figure }
 
 // ---- the desk ----
 
@@ -820,7 +823,7 @@ component Setup inherits Panel {
     // own and the box stands on the bottom of the window, so the tabs jumped as one was picked, and the next press missed
     // them and shut the box. Now it's as tall as its tallest tab, with every line that can come and go counted in.
     property <float> line: 2.9;
-    property <float> general: (Desk.dock-available ? 68 / 14 : 0) + ((Desk.has-sign-in ? 1 : 0) + (Desk.private-build ? 3 : 0) + 3) * root.line;
+    property <float> general: (Desk.dock-available ? 68 / 14 : 0) + ((Desk.has-sign-in ? 1 : 0) + (Desk.private-build ? 1 : 0) + 5) * root.line;
     property <float> shortcuts: ((Desk.can-take-over ? 1 : 0) + 7) * root.line;
     property <length> tabs: T.rem * 26.8;
     width: T.rem * (Desk.setup-wide ? 50 : 29);
@@ -834,19 +837,13 @@ component Setup inherits Panel {
         padding-bottom: T.rem;
         Heading { text: "Settings"; }
         Rectangle { height: T.rem * 0.7; }
-        if Desk.private-build: Seg { width: root.tabs; options: ["General", "Colour match", "Shortcuts", "About"]; chosen: Desk.setup-tab; picked(n) => { Desk.setup-tab = n; } }
-        if !Desk.private-build: Seg {
-            width: root.tabs;
-            options: ["General", "Shortcuts", "About"];
-            chosen: Desk.setup-tab == 0 ? 0 : Desk.setup-tab - 1;
-            picked(n) => { Desk.setup-tab = n == 0 ? 0 : n + 1; }
-        }
+        Seg { width: root.tabs; options: ["General", "Colour match", "Shortcuts", "About"]; chosen: Desk.setup-tab; picked(n) => { Desk.setup-tab = n; } }
         Rectangle { height: T.rem * 0.6; }
         tab := VerticalLayout {
             if Desk.setup-tab == 0: VerticalLayout {
                 if Desk.dock-available: TaskbarSwitch { settings: true; }
                 if Desk.has-sign-in: WideSwitch { text: "Start with Windows"; on: Desk.sign-in; clicked => { Desk.flip("sign-in"); } }
-                if Desk.private-build: WideSwitch { text: "Lights off while the PC is locked"; on: Desk.lock-off; clicked => { Desk.flip("lock-off"); } }
+                WideSwitch { text: "Lights off while the PC is locked"; on: Desk.lock-off; clicked => { Desk.flip("lock-off"); } }
                 WideSwitch { text: "Keep running when I close the window"; on: Desk.stay; clicked => { Desk.flip("stay"); } }
                 WideSwitch {
                     text: "Mic controls and tray icon";
@@ -854,7 +851,7 @@ component Setup inherits Panel {
                     on: Desk.mic;
                     clicked => { Desk.flip("mic"); }
                 }
-                if Desk.private-build: WideSwitch { text: "Keyboard and mousemat red while an app is listening"; on: Desk.red-listening; clicked => { Desk.flip("red-listening"); } }
+                WideSwitch { text: "Keyboard and mousemat red while an app is listening"; on: Desk.red-listening; clicked => { Desk.flip("red-listening"); } }
                 if Desk.private-build: WideSwitch {
                     text: "Exit Steam after I close its window";
                     tip: "Leaves Steam running during games, downloads, and calls";
@@ -874,7 +871,7 @@ component Setup inherits Panel {
                     }
                 }
             }
-            if Desk.private-build && Desk.setup-tab == 1: VerticalLayout {
+            if Desk.setup-tab == 1: VerticalLayout {
                 spacing: T.rem * 0.5;
                 Seg { width: root.tabs; options: Desk.memory-count == 2 ? ["Keyboard", "Mousemat", "Motherboard", "Memory"] : ["Keyboard", "Mousemat", "Motherboard"]; chosen: Desk.match-light; picked(n) => { Desk.match-picked(n); } }
                 HorizontalLayout {
@@ -1010,7 +1007,7 @@ component Setup inherits Panel {
                     }
                 }
                 Rectangle { height: T.rem * 0.3; }
-                Txt { height: T.rem * 1.3; text: "Version 0.3.0"; }
+                Txt { height: T.rem * 1.3; text: "Version 0.4.0"; }
             }
         }
         Rectangle { height: max(0px, T.rem * max(root.general, root.shortcuts) - tab.preferred-height); }
@@ -1079,14 +1076,17 @@ component LooksPanel inherits Panel {
 component Note inherits Panel {
     in property <string> text;
     in property <bool> bad;
+    // On a screen that's touched, its words are the size of the page's and its X fits a finger.
+    in property <bool> touch;
     callback acted;
-    width: min(words.preferred-width + T.rem * 4.6, root.parent-width);
+    width: min(words.preferred-width + (root.touch ? 116px : T.rem * 4.6), root.parent-width);
     in property <length> parent-width;
-    height: T.rem * 3.05;
+    height: root.touch ? 80px : T.rem * 3.05;
     border-color: root.bad ? T.bad : T.line;
     border-radius: T.rem * 0.8;
-    words := Txt { x: T.rem; width: parent.width - T.rem * 4.1; text: root.text; accessible-role: AccessibleRole.text; }
-    Btn { x: root.width - self.width - T.rem * 0.45; icon: I.close; label: "Close"; clicked => { root.acted(); } }
+    words := Txt { x: root.touch ? 24px : T.rem; width: parent.width - (root.touch ? 110px : T.rem * 4.1); font-size: root.touch ? 22px : T.rem; text: root.text; accessible-role: AccessibleRole.text; accessible-label: root.text; }
+    if !root.touch: Btn { x: root.width - self.width - T.rem * 0.45; icon: I.close; label: "Close"; clicked => { root.acted(); } }
+    if root.touch: BigBtn { x: root.width - self.width - 10px; height: 60px; icon: I.close; label: "Close this message"; clicked => { root.acted(); } }
 }
 
 // ---- the dock ----
@@ -1794,9 +1794,9 @@ component QuickLights inherits Rectangle {
     property <length> words: 52 * root.one;
     property <length> each: (root.width - root.words - T.rem - 24 * root.one) / 4;
     property <bool> mixed: Desk.brightness-text == "Mixed";
-    if Desk.private-build: Rectangle { x: Desk.panel-only ? 0px : T.rem; width: parent.width - 2 * self.x; y: 0; height: 1px; background: T.line; }
-    if Desk.private-build && Desk.blocked != "": Soft { x: root.words; y: 9 * root.one; width: parent.width - self.x - T.rem; height: 26 * root.one; text: Desk.blocked; }
-    if Desk.private-build && Desk.blocked == "": Rectangle {
+    Rectangle { x: Desk.panel-only ? 0px : T.rem; width: parent.width - 2 * self.x; y: 0; height: 1px; background: T.line; }
+    if Desk.blocked != "": Soft { x: root.words; y: 9 * root.one; width: parent.width - self.x - T.rem; height: 26 * root.one; text: Desk.blocked; }
+    if Desk.blocked == "": Rectangle {
         x: T.rem;
         y: 10 * root.one;
         width: parent.width - 2 * T.rem;
@@ -1850,7 +1850,7 @@ component QuickLights inherits Rectangle {
             text: round(Desk.brightness * 100);
         }
     }
-    if Desk.private-build && Desk.blocked == "" && Desk.looks.length > 0 && (!Desk.panel-only || !Desk.panel-low): Rectangle {
+    if Desk.blocked == "" && Desk.looks.length > 0 && (!Desk.panel-only || !Desk.panel-low): Rectangle {
         x: root.words;
         y: 66 * root.one;
         width: parent.width - self.x - T.rem;
@@ -1890,11 +1890,11 @@ component QuickPage inherits Rectangle {
         if Desk.mic: MicRow { x: T.rem; y: 0; width: parent.width - 2 * T.rem; fixed-open: true; }
         if !Desk.mic: Btn { x: T.rem; y: 4 * root.one; text: "Turn on mic controls"; clicked => { Desk.flip("mic"); } }
         ScreenLines { x: 0; y: max(Desk.panel-mic, 48 * root.one) + 5 * root.one; width: 100%; inset: T.rem; }
-        if Desk.private-build: QuickLights {
+        QuickLights {
             y: max(Desk.panel-mic, 48 * root.one) + 5 * root.one + Screens.tall; width: 100%;
             height: (Desk.blocked != "" ? 44 : Desk.looks.length == 0 ? 66 : 161) * root.one;
         }
-        property <length> under: max(Desk.panel-mic, 48 * root.one) + (!Desk.private-build ? 5 : Desk.blocked != "" ? 49 : Desk.looks.length == 0 ? 71 : 166) * root.one + Screens.tall;
+        property <length> under: max(Desk.panel-mic, 48 * root.one) + (Desk.blocked != "" ? 49 : Desk.looks.length == 0 ? 71 : 166) * root.one + Screens.tall;
         if Desk.panel-radios > 0: Rectangle { x: T.rem; width: parent.width - 2 * T.rem; y: side.under; height: 1px; background: T.line; }
         Radios { y: side.under; width: 100%; }
         if Desk.dock-available: TaskbarSwitch {
@@ -1964,7 +1964,7 @@ component TrayPanel inherits Rectangle {
     sound := VolumeSection { x: 0; y: root.head; width: 100%; }
     if Desk.mic: MicRow { x: T.rem; y: root.head + sound.height + 4 * root.one; width: parent.width - 2 * T.rem; open => { Mic.expanded = !Mic.expanded; } }
     ScreenLines { x: 0; y: root.lamps - Screens.tall; width: 100%; }
-    if Desk.private-build: QuickLights { y: root.lamps; width: 100%; height: root.chats - self.y; }
+    QuickLights { y: root.lamps; width: 100%; height: root.chats - self.y; }
     if Desk.private-build: Rectangle { y: root.chats; height: 1px; background: T.line; }
     if Desk.private-build: WaitingRow { x: T.rem; y: root.chats + root.one; width: parent.width - 2 * T.rem; }
     if Desk.private-build: PlanLines { y: root.chats + 43 * root.one; width: 100%; }
@@ -1983,10 +1983,10 @@ component TrayPanel inherits Rectangle {
         Image { x: T.rem; y: 16 * root.one; width: 20 * root.one; height: self.width; source: Desk.mark; }
         Bold { x: root.words; y: 10 * root.one; width: self.preferred-width; height: 32 * root.one; text: "Rocker app"; font-size: T.rem * 16 / 14; }
         OpenApp { x: parent.width - self.width - 14 * root.one; y: 10 * root.one; clicked => { Desk.panel-done("open"); } }
-        ToolLine { y: 50 * root.one; text: "Running now"; shape: I.monitor; of: "Memory"; says: Volume.memory; clicked => { Desk.panel-done("pc"); } }
-        ToolLine { y: 84 * root.one; text: "Storage"; shape: I.drive; says: Volume.free; clicked => { Desk.panel-done("disk"); } }
-        if Desk.apps-page: ToolLine { y: 118 * root.one; text: "Installed apps"; shape: I.grid; clicked => { Desk.panel-done("apps"); } }
-        if Pc.has-jobs: ToolLine { y: 118 * root.one + Desk.panel-apps; text: "Jobs"; shape: I.list; clicked => { Desk.panel-done("jobs"); } }
+        if Desk.apps-page: ToolLine { y: 50 * root.one; text: "Installed apps"; shape: I.grid; clicked => { Desk.panel-done("apps"); } }
+        ToolLine { y: 50 * root.one + Desk.panel-apps; text: "Running now"; shape: I.monitor; of: "Memory"; says: Volume.memory; clicked => { Desk.panel-done("pc"); } }
+        if Pc.has-jobs: ToolLine { y: 84 * root.one + Desk.panel-apps; text: "Jobs"; shape: I.list; clicked => { Desk.panel-done("jobs"); } }
+        ToolLine { y: 84 * root.one + Desk.panel-jobs; text: "Storage"; shape: I.drive; says: Volume.free; clicked => { Desk.panel-done("disk"); } }
     }
     // Last, because each list covers all of it.
     VolumeMenu { y: root.head; width: 100%; height: parent.height - self.y; }
@@ -2039,19 +2039,17 @@ component SideList inherits Rectangle {
     in property <bool> small;
     property <int> requested: -1;
     property <length> each: T.rem * 34 / 14;
-    // Decision (28 December 2026): Search comes first. The three tools are above the line, and the
-    // pages are below it. Lights and mouse, and Theme, are only in the private build.
-    property <int> lights: 3;
-    property <int> first: root.lights + (Desk.private-build ? 1 : 0);
-    property <int> storage: root.first + (Pc.has-jobs ? 2 : 1);
-    // Startup opens it even while it's off, so it's in the list for as long as he's on it.
+    // The 29 December order supersedes Search first. Stable ids keep existing settings working.
     property <bool> apps: Desk.apps-page || Desk.top == 3;
-    property <int> map-at: root.storage + (root.apps ? 2 : 1);
-    property <int> settings: root.map-at + (Desk.has-pc-map ? 1 : 0) + (Desk.has-library ? 1 : 0) + (Desk.private-build ? 1 : 0);
+    property <int> first: root.apps ? 3 : 2;
+    property <int> storage: root.first + (Pc.has-jobs ? 2 : 1);
+    property <int> map-at: root.storage + 2;
+    property <int> lights: root.map-at + (Desk.has-pc-map ? 1 : 0) + (Desk.has-library ? 1 : 0) + 1;
+    property <int> settings: root.lights + 1;
     property <int> count: root.settings + 1;
     property <int> regain: Desk.focus-list;
     changed regain => {
-        root.requested = Desk.launcher == "search" ? 0 : Desk.launcher == "quick" ? 2 : root.settings;
+        root.requested = Desk.launcher == "search" ? 1 : Desk.launcher == "quick" ? 0 : root.settings;
     }
     property <length> tools-at: T.rem * 10 / 14;
     // Where the first page would be if nothing were above it, so a page's line is its place in the list.
@@ -2062,22 +2060,18 @@ component SideList inherits Rectangle {
     }
     SideLine {
         y: root.tools-at; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 0; requested <=> root.requested;
-        text: "Search"; shape: I.search; on: Desk.top == 9; keys: Desk.search || Desk.dock-enabled ? Desk.search-words : "Off";
-        clicked => { root.page(9); }
+        text: "Quick controls"; shape: I.sliders; on: Desk.quick; clicked => { root.page(6); }
     }
     SideLine {
         y: root.tools-at + root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 1; requested <=> root.requested;
-        text: "Clipboard history"; shape: I.clipboard; on: Desk.top == 10; keys: Desk.win-v ? "Win+V" : "Ctrl+Alt+V"; clicked => { root.page(10); }
+        text: "Search"; shape: I.search; on: Desk.top == 9; keys: Desk.search || Desk.dock-enabled ? Desk.search-words : "Off";
+        clicked => { root.page(9); }
     }
-    SideLine {
+    if root.apps: SideLine {
         y: root.tools-at + 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: 2; requested <=> root.requested;
-        text: "Quick controls"; shape: I.sliders; on: Desk.quick; clicked => { root.page(6); }
+        text: "Installed apps"; shape: I.grid; on: Desk.top == 3; clicked => { root.page(3); }
     }
-    Rectangle { x: T.rem * 16 / 14; y: root.pages-at + 3 * root.each - T.rem * 9 / 14; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
-    if Desk.private-build: SideLine {
-        y: root.pages-at + root.lights * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.lights; requested <=> root.requested;
-        text: "Lights and mouse"; shape: I.sun; on: Desk.top == 0; clicked => { root.page(0); }
-    }
+    Rectangle { x: T.rem * 16 / 14; y: root.pages-at + root.first * root.each - T.rem * 9 / 14; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
     SideLine {
         y: root.pages-at + root.first * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.first; requested <=> root.requested;
         text: "Running now"; shape: I.monitor; on: Desk.top == 1 && Pc.page != "jobs"; clicked => { root.page(1); }
@@ -2090,9 +2084,9 @@ component SideList inherits Rectangle {
         y: root.pages-at + root.storage * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.storage; requested <=> root.requested;
         text: "Storage"; shape: I.drive; on: Desk.top == 2; clicked => { root.page(2); }
     }
-    if root.apps: SideLine {
+    SideLine {
         y: root.pages-at + (root.storage + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.storage + 1; requested <=> root.requested;
-        text: "Installed apps"; shape: I.grid; on: Desk.top == 3; clicked => { root.page(3); }
+        text: "Clipboard history"; shape: I.clipboard; on: Desk.top == 10; keys: Desk.win-v ? "Win+V" : "Ctrl+Alt+V"; clicked => { root.page(10); }
     }
     if Desk.has-pc-map: SideTool {
         y: root.pages-at + root.map-at * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.map-at; requested <=> root.requested;
@@ -2102,13 +2096,17 @@ component SideList inherits Rectangle {
     // Decision (28 December 2026): the map and its library are two plain names in the
     // list. They're one program of their own, so they add nothing to Rocker's start or memory.
     if Desk.has-library: SideTool {
-        y: root.pages-at + (root.map-at + 1) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.map-at + 1; requested <=> root.requested;
+        y: root.pages-at + (root.map-at + (Desk.has-pc-map ? 1 : 0)) * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.map-at + (Desk.has-pc-map ? 1 : 0); requested <=> root.requested;
         text: "Library"; shape: "M4 4H8V20H4ZM8 4H12V20H8ZM13 5L17 4L21 19L17 20Z";
         clicked => { self.open-map(true); }
     }
-    if Desk.private-build: SideLine {
-        y: parent.height - T.rem * 10 / 14 - 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.settings - 1; requested <=> root.requested;
+    SideLine {
+        y: parent.height - T.rem * 10 / 14 - 3 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.settings - 2; requested <=> root.requested;
         text: "Theme"; shape: I.drop; on: Desk.top == 4; clicked => { root.page(4); }
+    }
+    SideLine {
+        y: parent.height - T.rem * 10 / 14 - 2 * root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.lights; requested <=> root.requested;
+        text: "Lights and mouse"; shape: I.sun; on: Desk.top == 0; clicked => { root.page(0); }
     }
     SideTool {
         y: parent.height - T.rem * 10 / 14 - root.each; width: root.width - 2 * self.x; small: root.small; count: root.count; position: root.settings; requested <=> root.requested;
@@ -2397,9 +2395,9 @@ export component DeskWindow inherits Window {
             width: root.wide-lights && !root.mouse && !root.memory ? scope.width - 920px : scope.width;
             height: root.wide-lights ? scope.height - self.y - (root.mouse ? root.dock - T.rem * 3 : 0px) : scope.height - (root.memory ? T.rem * 3 : root.dock);
             clip: root.wide-lights;
-            if !root.wide-lights && !root.mouse && !root.memory && !Desk.panel-only && !Desk.painting && Desk.top == 0: DeskPage { }
+            if (!root.wide-lights || !Desk.private-build) && !root.mouse && !root.memory && !Desk.panel-only && !Desk.painting && Desk.top == 0: DeskPage { }
             // In the wide layout the desk itself is what he picks from.
-            if root.wide-lights && !root.mouse && !root.memory && !Desk.painting && Desk.top == 0: Rig {
+            if Desk.private-build && root.wide-lights && !root.mouse && !root.memory && !Desk.painting && Desk.top == 0: Rig {
                 width: 100%;
                 height: 100%;
                 picked: Desk.selected;
@@ -2452,9 +2450,6 @@ export component DeskWindow inherits Window {
             visible: !root.under-settings;
             width: 100%;
             height: 100%;
-            // With the switch on they're the accent. Otherwise they're whatever each is showing, and dark when that's nothing.
-            keys: Theme.lights ? T.glow : Desk.devices[0].dot == "plain" || Desk.devices[0].dot == "half" ? Desk.devices[0].first : #4A4B52;
-            mat: Theme.lights ? T.glow : Desk.devices[1].dot == "plain" || Desk.devices[1].dot == "half" ? Desk.devices[1].first : #4A4B52;
         }
         // What went wrong, such as a colour typed that isn't one. Over the preview, so it covers nothing he can press.
         if !Desk.panel-only && Desk.top == 4 && Desk.message != "": Note {
@@ -2493,10 +2488,11 @@ export component DeskWindow inherits Window {
             y: max(0px, parent.height - self.height - T.rem * 0.8);
         }
         // What went wrong with one of the settings, on the pages that have no place of their own for it.
-        if !Desk.panel-only && Desk.top >= 1 && Desk.top != 4 && Desk.message != "" && !Desk.beside-lights: Note {
-            x: root.clear;
+        if !Desk.panel-only && Desk.top >= 1 && Desk.top != 4 && Desk.message != "" && (!Desk.beside-lights || root.wide): Note {
+            touch: root.wide;
+            x: root.wide ? max(34px, root.clear) : root.clear;
             y: scope.height - self.height - T.rem * 0.8;
-            parent-width: scope.width - root.clear - T.rem;
+            parent-width: scope.width - self.x - T.rem;
             bad: Desk.message-bad;
             text: Desk.message;
             acted => { Desk.message = ""; }

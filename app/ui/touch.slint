@@ -54,7 +54,7 @@ export component BigBtn inherits Tap {
     in property <length> letters: 23px;
     property <color> fore: root.go ? T.on-hot : root.on ? T.on-ink : T.ink;
     // In one that's wider than its words, they're in the middle.
-    property <length> needs: 48px + words.preferred-width + (root.icon == "" ? 0px : 38px) + (root.after == "" ? 0px : 36px);
+    out property <length> needs: 48px + words.preferred-width + (root.icon == "" ? 0px : 38px) + (root.after == "" ? 0px : 36px);
     property <length> spare: root.after != "" ? 0px : max(0px, (root.width - root.needs) / 2);
     label: root.text;
     height: 64px;
@@ -258,10 +258,12 @@ component SlideWords inherits Rectangle {
     in property <string> text;
     in property <color> colour;
     in property <length> ends;
+    in property <length> letters;
+    in property <length> inset;
     // It's saying something, which is longer than a name, so it has two lines.
     in property <bool> telling;
-    if root.icon != "": Icon { x: 20px; size: 30px; shape: root.icon; colour: root.colour; }
-    WBold { x: root.icon == "" ? 22px : 62px; width: root.ends - self.x - 12px; text: root.text; color: root.colour; font-size: root.telling ? 18px : 24px; wrap: root.telling ? word-wrap : no-wrap; }
+    if root.icon != "": Icon { x: root.inset; size: 30px; shape: root.icon; colour: root.colour; }
+    WBold { x: root.icon == "" ? 22px : root.inset + 30px + root.letters / 2; width: root.ends - self.x - 12px; text: root.text; color: root.colour; font-size: root.telling ? 18px : root.letters; wrap: root.telling ? word-wrap : no-wrap; }
 }
 
 // A slider across, with its name and its number in it.
@@ -271,37 +273,33 @@ export component Slide inherits Drag {
     in property <bool> telling;
     in property <string> says: round(root.shown * 100);
     in property <length> corner: 18px;
+    in property <length> letters: 24px;
+    // How far in its icon is, and what's kept free after its number.
+    in property <length> inset: 20px;
+    in property <length> after: 22px;
     height: 64px;
     label: root.text;
     value-text: root.says;
-    property <length> filled: root.shown * root.width;
-    // The software renderer can't cut to a round corner, so a fill that's shorter than the corners is pulled in to stay inside.
-    property <length> pull: self.filled >= 2 * root.corner ? 0px : root.corner - sqrt(max(0, pow(root.corner / 1px, 2) - pow((root.corner - self.filled / 2) / 1px, 2))) * 1px;
+    // The whole row takes drags, even above the track.
     Rectangle { border-radius: root.corner; background: root.live ? T.ctl-hover : T.ctl; }
-    if root.filled > 0px: Rectangle {
-        x: 0px;
-        y: root.pull;
-        width: root.filled;
-        height: parent.height - 2 * root.pull;
-        border-radius: min(root.corner, self.width / 2);
-        background: T.ink;
-    }
-    SlideWords { width: 100%; height: 100%; icon: root.icon; text: root.text; telling: root.telling; colour: T.ink; ends: number.x; }
-    Rectangle {
-        x: 0px;
-        width: root.filled;
-        clip: true;
-        SlideWords { x: 0px; width: root.width; height: 100%; icon: root.icon; text: root.text; telling: root.telling; colour: T.on-ink; ends: number.x; }
-    }
-    // The number is never half on the edge: once the fill reaches it, it's inside the fill, and dark.
+    property <length> baseline: root.height - 15px;
+    SlideWords { x: 0px; y: 0px; width: 100%; height: root.baseline; icon: root.icon; text: root.text; telling: root.telling; colour: T.ink; ends: number.x; letters: root.letters; inset: root.inset; }
     number := W {
-        property <length> place: root.width - self.width - 22px;
-        property <bool> reached: root.filled > self.place - 8px;
-        x: self.reached ? min(self.place, root.filled - self.width - 8px) : self.place;
-        width: self.preferred-width;
+        x: root.width - self.width - root.after;
+        y: 0px;
+        height: root.baseline;
+        width: min(self.preferred-width, root.width * 0.44);
         text: root.says;
-        color: self.reached ? T.on-ink : T.ink;
-        font-size: root.live ? 32px : 24px;
+        color: root.live ? T.hot-text : T.ink;
+        font-size: root.live ? 27px : min(23px, root.letters);
+    }
+    Rectangle {
+        x: root.inset; y: root.baseline;
+        width: parent.width - 2 * self.x;
+        height: root.live ? 7px : 5px;
+        border-radius: self.height / 2;
+        background: T.ctl.mix(T.ink, 0.78);
+        Rectangle { x: 0px; width: parent.width * root.shown; height: 100%; border-radius: min(self.width / 2, parent.border-radius); background: T.hot-text; }
     }
 }
 
@@ -334,7 +332,7 @@ export component Fader inherits Rectangle {
         text: root.note != "" && !track.live ? root.note : round(track.shown * 100);
         // The longer ones are smaller, and the longest take two lines, so none is cut off.
         wrap: root.note != "" && !track.live ? word-wrap : no-wrap;
-        font-size: track.live ? 46px : root.note == "" ? 36px : root.note.character-count > 7 ? 20px : 24px;
+        font-size: track.live ? 36px : root.note == "" ? 28px : root.note.character-count > 7 ? 20px : 24px;
         font-weight: 600;
         color: root.enabled ? T.ink : T.soft;
     }
@@ -356,24 +354,19 @@ export component Fader inherits Rectangle {
         let-go => { root.let-go(); }
         turned(by) => { root.turned(by); }
         tapped(x, y) => { if (y > self.height - 100px) { root.mute(); } }
-        property <length> filled: self.shown * self.height;
-        property <length> pull: self.filled >= 56px ? 0px : 28px - sqrt(max(0, 784 - pow(28 - self.filled / 2px, 2))) * 1px;
-        Rectangle { border-radius: 28px; background: track.live ? T.ctl-hover : T.ctl; }
-        if root.shape != "" && !root.has-picture: Icon { y: parent.height - self.height - 20px; size: 50px; shape: root.shape; colour: T.ink; }
-        if track.filled > 0px: Rectangle {
-            x: track.pull;
-            y: parent.height - self.height;
-            width: parent.width - 2 * track.pull;
-            height: track.filled;
-            border-radius: min(28px, self.height / 2);
-            background: root.dim ? T.faint : T.ink;
+        Rectangle { border-radius: 20px; background: track.live ? T.ctl-hover : T.ctl; }
+        Rectangle {
+            y: 14px; width: track.live ? 16px : 12px;
+            height: max(16px, parent.height - 100px);
+            border-radius: self.width / 2;
+            background: T.ctl.mix(T.ink, 0.78);
+            Rectangle {
+                y: parent.height - self.height; height: track.shown * parent.height;
+                width: 100%; border-radius: min(parent.border-radius, self.height / 2);
+                background: root.dim ? T.soft : T.hot-text;
+            }
         }
-        if root.shape != "" && !root.has-picture: Rectangle {
-            y: parent.height - self.height;
-            height: track.filled;
-            clip: true;
-            Icon { y: parent.height - self.height - 20px; size: 50px; shape: root.shape; colour: T.on-ink; }
-        }
+        if root.shape != "" && !root.has-picture: Icon { y: parent.height - self.height - 20px; size: 46px; shape: root.shape; colour: root.dim ? T.soft : T.ink; }
         if root.has-picture: Image { y: parent.height - self.height - 20px; width: 56px; height: 56px; source: root.picture; opacity: root.note != "" ? 0.5 : 1; }
     }
     // The same mute for the keyboard and a screen reader. It takes no touches, or a finger that starts on it couldn't slide.

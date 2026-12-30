@@ -712,6 +712,11 @@ impl Disks {
             disk.set_sentence(if most { page.folders_sentence(sample, biggest) }
                 else if sample { page.sample_sentence(*from, !shrank, all) }
                 else { page.sentence(*from, !shrank, all) }.into());
+            // Wide Storage has the ranked changes beside the graph. Preserve incomplete scan warnings.
+            let measured = known && all.iter().any(|r| !r.unsure && (r.change > 0.0) != shrank);
+            disk.set_chart_summary(if !most && measured {
+                if sample { page.sample_sentence(None, true, &[]) } else { page.sentence(None, true, &[]) }.into()
+            } else { disk.get_sentence() });
             disk.set_from(from.map_or(-1, |f| f as i32));
             *found = page.find(&typed, *from, all);
             let rows: Vec<&Row> = if finding && most { found.iter().filter(|r| !r.loose && matches!(r.now, After::Size(_))).collect() }

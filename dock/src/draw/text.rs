@@ -9,7 +9,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::PCWSTR;
 
-use super::paint::{Canvas, Colour};
+use super::paint::Colour;
+use super::picture::Canvas;
 
 static REGULAR: &[u8] = include_bytes!("../../../app/brand/font/Barlow-Regular.ttf");
 static SEMIBOLD: &[u8] = include_bytes!("../../../app/brand/font/Barlow-SemiBold.ttf");

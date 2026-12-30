@@ -328,13 +328,13 @@ impl Try {
         for (w, h, scale) in self.sizes() {
             self.size((w, h), scale);
             self.wait(300);
-            for (tab, label) in [(1, "Running now"), (2, "Storage"), (3, "Installed apps"), (1, "Running now")] {
+            for (tab, label) in [(0, "Lights and mouse"), (1, "Running now"), (2, "Storage"), (3, "Installed apps"), (4, "Theme"), (1, "Running now")] {
                 if self.press(label) && desk.get_top() != tab { self.wrong(&format!("couldn't open {label}")); }
             }
             self.press("Settings");
             self.press("Shortcuts");
-            for label in ["Lights and mouse", "Theme", "Jobs", "Colour match", "Open Running now instead of Task Manager"] {
-                if self.has(label).is_some() { self.wrong(&format!("unexpected public control: {label}")); }
+            if self.has("Open Running now instead of Task Manager").is_some() {
+                self.wrong("Task Manager replacement appeared in the public build");
             }
             for label in ["Search with a shortcut", "Open clipboard history"] {
                 if self.has(label).is_none() { self.wrong(&format!("missing shortcut: {label}")); }
@@ -1158,9 +1158,6 @@ impl Try {
                 self.keep("tray");
                 self.check_bar();
                 let size = self.ui.window().size();
-                if !desk_control::PRIVATE_BUILD && self.controls().iter().any(|(_, name, _)| name.starts_with("Rocker’s taskbar") || name == "Lights on") {
-                    self.wrong("private controls reached the public tray");
-                }
                 if d.get_dock_available() && BAR.lock().unwrap().2 == 0 {
                     self.switch_bar("tray-switching", true, false);
                     self.keep("tray-on");
@@ -1262,7 +1259,7 @@ impl Try {
                 self.keep("tray-mic");
                 open_mic_settings();
                 undo();
-                if !self.ui.global::<Volume>().get_folded() && room < 580.0 && desk_control::PRIVATE_BUILD {
+                if !self.ui.global::<Volume>().get_folded() && room < 580.0 {
                     self.wrong("the low tray didn’t make room for the mic");
                 }
                 mic.set_lines(crate::model(lines.iter().cycle().take(7).cloned().collect()));
@@ -1333,9 +1330,6 @@ impl Try {
                 self.keep("settings-failed");
                 self.escape();
             }
-            if !desk_control::PRIVATE_BUILD && self.controls().iter().any(|(_, name, _)| name.starts_with("Rocker’s taskbar") || name == "Lights on") {
-                self.wrong("private tools reached the public page");
-            }
             now.apps = apps.iter().cycle().take(32).enumerate().map(|(i, a)| App { key: i.to_string(), ..a.clone() }).collect();
             mixer.show(now.clone());
             self.settle();
@@ -1351,10 +1345,8 @@ impl Try {
                 self.escape();
                 if self.ui.global::<crate::Waiting>().get_choosing() || !mic.get_expanded() { self.wrong("Escape didn’t close only the chat list"); }
             }
-            if desk_control::PRIVATE_BUILD {
-                self.press("Theme");
-                undo();
-            }
+            self.press("Theme");
+            undo();
             self.press("Running now");
             d.set_dock_error("".into());
             if d.get_top() != 1 { self.wrong("couldn’t leave Quick controls"); }
@@ -1432,10 +1424,8 @@ impl Try {
                     self.wrong(&format!("{state}: the panel is {tall:.0} tall, and there's room for {room:.0}"));
                 }
                 self.size([self.ui.get_panel_wide(), tall].map(|v| (v * scale).round() as u32).into(), scale);
-                if !desk_control::PRIVATE_BUILD {
-                    for label in ["Brightness", "Lights on", "Use the dock", "Use Windows’ taskbar", "Jobs"] {
-                        if self.has(label).is_some() { self.wrong(&format!("unexpected public tray control: {label}")); }
-                    }
+                if !self.ui.global::<crate::Pc>().get_has_jobs() && self.has("Jobs").is_some() {
+                    self.wrong("Jobs appeared without a queue");
                 }
                 if state == "outputs" {
                     // Opening the list changes nothing. Picking from it would, so nothing is picked.

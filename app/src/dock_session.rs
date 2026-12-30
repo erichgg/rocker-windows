@@ -64,16 +64,14 @@ pub struct Dock {
     drawn: Cell<bool>,
 }
 
-/// Decision (28 December 2026): only the private build offers a taskbar replacement.
-/// An older saved choice is cleared at startup, so it stays off until its 20-second trial and his own click.
+/// Decision (30 December 2026): every build offers a taskbar replacement, the public one too. It's off until its switch is
+/// pressed, and an older saved choice is cleared at startup.
 pub fn offered() -> bool {
-    desk_control::PRIVATE_BUILD && !desk_control::fake::folder()
-        .is_some_and(|folder| folder.join("dock-trial-only.txt").exists())
+    !desk_control::fake::folder().is_some_and(|folder| folder.join("dock-trial-only.txt").exists())
 }
 
 // The supervised trial and recovery still need the executable before rollout.
 pub fn executable() -> Option<PathBuf> {
-    if !desk_control::PRIVATE_BUILD { return None; }
     let exe = std::env::current_exe().ok()?.with_file_name("rocker-dock.exe");
     exe.is_file().then_some(exe)
 }
@@ -502,10 +500,6 @@ pub fn restore(home: &Path) -> bool {
         return false;
     }
     !home.join(wire::MARKER).exists() && !orphaned(home)
-}
-
-pub fn multiple(home: &Path) -> bool {
-    taskbar::shell_id(home).is_some_and(taskbar::multiple)
 }
 
 // Wait for a job on Start's actual UI loop. Constructing Search alone

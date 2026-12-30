@@ -174,11 +174,11 @@ component AppChosen inherits Rectangle {
             width: parent.width;
             alignment: start;
             spacing: 26px;
-            for f in Apps.facts: AppFactLine { name: f.label; value: f.value; note: f.note; }
-            HorizontalLayout {
+            for f in Apps.sources: AppFactLine { name: f.label; value: f.value; note: f.note; }
+            if Apps.can-start: HorizontalLayout {
                 height: 66px;
-                AppFactLine { horizontal-stretch: 1; name: "Starts with Windows"; value: Apps.one.starts ? "Yes" : "No"; }
-                if Apps.can-start: BigSwitch { about: Apps.one.id; label: "Starts with Windows"; on: Apps.one.starts; clicked => { Apps.starts-picked(!Apps.one.starts); } }
+                W { horizontal-stretch: 1; text: "Start with Windows"; }
+                BigSwitch { about: Apps.one.id; label: "Starts with Windows"; on: Apps.one.starts; clicked => { Apps.starts-picked(!Apps.one.starts); } }
             }
             // Windows has a switch for it too, for when there's none here or this one didn't work.
             if Apps.tab == 3 && (!Apps.can-start || Apps.said-bad): HorizontalLayout {

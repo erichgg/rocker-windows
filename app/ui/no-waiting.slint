@@ -4,7 +4,8 @@
 export global Waiting {
     out property <length> row-tall: 0px;
     out property <length> plans-tall: 0px;
-    out property <bool> choosing: false;
+    in-out property <bool> choosing;
+    public function close() { self.choosing = false; }
 }
 
 export component WaitingRow inherits Rectangle { }
@@ -12,6 +13,8 @@ export component WaitingRow inherits Rectangle { }
 export component WaitingMenu inherits Rectangle { }
 
 export component PlanLines inherits Rectangle { }
+
+export component WaitingTile inherits Rectangle { }
 
 export component WideWaiting inherits Rectangle { }
 

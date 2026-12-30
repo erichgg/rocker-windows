@@ -116,9 +116,9 @@ export global Desk {
     out property <length> panel-radios: !self.has-wifi && !self.has-bluetooth ? 0px
         : T.rem * (12 + (self.has-wifi ? 34 : 0) + (self.has-bluetooth ? 34 : 0)) / 14;
     // How tall the lights' part of it is: brightness, and the looks when there are any. Each number is a part of 14.
-    out property <length> panel-lights: self.panel-mic + self.panel-waiting + T.rem * (!self.private-build ? 0 : self.blocked != "" ? 44 : 66) / 14 + (self.panel-low ? 0px : self.panel-looks);
+    out property <length> panel-lights: self.panel-mic + self.panel-waiting + T.rem * (self.blocked != "" ? 44 : 66) / 14 + (self.panel-low ? 0px : self.panel-looks);
     // The looks' row, when it's there.
-    out property <length> panel-looks: self.private-build && self.blocked == "" && self.looks.length > 0 ? T.rem * 66 / 14 : 0px;
+    out property <length> panel-looks: self.blocked == "" && self.looks.length > 0 ? T.rem * 66 / 14 : 0px;
     // The screen is too low for all of it, so the looks give up their row. They're in the window too.
     in property <bool> panel-low;
     // The two parts that only the private build has.

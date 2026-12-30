@@ -7,12 +7,14 @@
 
 mod glass;
 mod paint;
+mod picture;
 mod text;
 
 use std::sync::Arc;
 
 pub use glass::{Glass, Proc, register};
-pub use paint::{Canvas, Colour, Part, Picture, Shadow, Stroked, shadow};
+pub use paint::{Colour, Part, Shadow, Stroked, shadow};
+pub use picture::{Canvas, Picture};
 pub use text::{Measure, Words};
 
 #[derive(Clone, Debug, PartialEq)]

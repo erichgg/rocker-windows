@@ -20,24 +20,10 @@ use desk_control::onboard::{Action, BUTTONS, Change, button_number, differences}
 
 mod health;
 
-#[cfg(not(feature = "jobs"))]
 const HELP: &str = "\
-rocker-cli: Windows desktop tools
+rocker-cli: Windows desktop tools, lighting, and mouse settings.
 
-  rocker-cli status [--json]        report settings and tray state as JSON
-  rocker-cli status --json --check TOOL   run a diagnostic (pc, search, clipboard, mic, volume, disk, apps, all)
-  rocker-cli --version [--json]     report the installed version
-  rocker-cli scan --help            add up a drive or folder
-  rocker-cli priority --help        run an opted-in Windows backup or sort at lower priority
-  rocker-cli pc [parts|startup]     list running apps, their parts, or startup programs
-  --home FOLDER                     use the settings and log in this folder
-";
-
-#[cfg(feature = "jobs")]
-const HELP: &str = "\
-rocker-cli: lighting and mouse settings without SignalRGB or G HUB. Runs once and exits.
-
-  rocker-cli status                 read everything, change nothing
+  rocker-cli status                 report status (private builds also read devices)
   rocker-cli status --json          report settings and tray state without reading devices
   rocker-cli status --json --check TOOL   also run a diagnostic (pc, search, clipboard, mic, volume, disk, apps, all)
   rocker-cli --version [--json]     report the installed version
@@ -241,9 +227,6 @@ fn usage(e: &Error) -> ExitCode {
 }
 
 fn run(engine: &Engine, command: &str, mut args: Args) -> Result<bool> {
-    if !desk_control::PRIVATE_BUILD && !matches!(command, "status" | "pc") {
-        return Err(Error::Invalid(format!("no command called \"{command}\"")));
-    }
     match command {
         "status" => {
             let json = args.flag("--json");

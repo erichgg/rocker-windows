@@ -41,13 +41,14 @@ def check(root):
         for path, content in preserved.items():
             if path.read_bytes() != content:
                 raise RuntimeError(f"Existing Windows state changed at {path.name}")
-        if any((program / item).exists() for item in ("Rocker Starter.exe", "rocker-dock.exe")):
+        if (program / "Rocker Starter.exe").exists():
             raise RuntimeError("Unexpected shell integration")
         return result
 
     def bundle(version):
-        return {name: f"DESK_CONTROL_FAKE Rocker public build {name} {version}".encode()
-                for name in ("rocker.exe", "rocker-cli.exe")}
+        return {"rocker.exe": f"DESK_CONTROL_FAKE Rocker public build main {version}".encode(),
+                "rocker-cli.exe": f"DESK_CONTROL_FAKE Rocker public build cli {version}".encode(),
+                "rocker-dock.exe": f"DESK_DOCK_FIXTURE dock {version}".encode()}
 
     def verify(files):
         for name, content in files.items():
@@ -61,6 +62,8 @@ def check(root):
     (source / "rocker.exe").write_bytes(first["rocker.exe"])
     run(*install, expected=2)
     (source / "rocker-cli.exe").write_bytes(first["rocker-cli.exe"])
+    run(*install, expected=2)
+    (source / "rocker-dock.exe").write_bytes(first["rocker-dock.exe"])
     plan = run(*install, "-DryRun", "-NoPrompt")
     if plan["changed"] or plan["would_exit"] != 3 or program.exists():
         raise RuntimeError("Dry run changed state or missed consent")
@@ -75,11 +78,29 @@ def check(root):
         raise RuntimeError("An update without settings changes shouldn't predict them")
     run(*install)
     verify(second)
+    for name in ("taskbar-before-dock.txt", "taskbar-auto-hide-owed.txt", "edge-bar-before.txt"):
+        marker = root / "Local/Rocker" / name
+        marker.write_text("2", encoding="utf-8")
+        for args in (install, ("-Undo",), ("-Uninstall",)):
+            run(*args, expected=1)
+            verify(second)
+            assert marker.is_file()
+        marker.unlink()
     run("-Undo")
     verify(first)
+    # A previous public package only had the main program and the console.
+    (program / "rocker-dock.exe").unlink()
+    run(*install)
+    verify(second)
+    run("-Undo")
+    verify({name: data for name, data in first.items() if name != "rocker-dock.exe"})
+    if (program / "rocker-dock.exe").exists():
+        raise RuntimeError("A newer taskbar survived rollback to a two-program package")
+    run(*install)
+    verify(second)
     run("-Undo", "-DeskControl", expected=2)
     run("-Uninstall")
-    if (program / "Rocker.exe").exists() or (root / "Tasks/Rocker.xml").exists():
+    if any((program / name).exists() for name in second) or (root / "Tasks/Rocker.xml").exists():
         raise RuntimeError("Program or sign-in task survived removal")
     print("Passed public package checks, upgrade, undo and removal. Existing Windows state preserved.")
 

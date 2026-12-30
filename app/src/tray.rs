@@ -60,6 +60,7 @@ pub const WIN_V_CHECK: u32 = WM_APP + 13;
 pub const SEARCH_READY: u32 = WM_APP + 117;
 pub const WIN_V_TIMER: usize = 4;
 pub const WIN_START: u32 = WM_APP + 16;
+const QUICK_DOCK: u32 = WM_APP + 121;
 pub const WIN_START_READY: u32 = WM_APP + 17;
 /// Open the microphone panel.
 const MIC: u32 = WM_APP + 7;
@@ -136,7 +137,7 @@ impl Tool {
             "clipboard" => Tool::Clipboard,
             "volume" => Tool::Volume,
             "mic" => Tool::Mic,
-            "jobs" if PRIVATE_BUILD => Tool::Jobs,
+            "jobs" => Tool::Jobs,
             "apps" => Tool::Apps,
             _ => return None,
         })
@@ -432,8 +433,8 @@ pub fn ask(what: &str) {
         "clips" => return open(tray, CLIPS, 0),
         "mic" => return open(tray, MIC, 0),
         "output-keys" => return open(tray, OUTPUT_KEYS, 0),
-        "dock" if PRIVATE_BUILD => return open(tray, TOGGLE_DOCK, 0),
-        "dock-on" | "dock-off" if PRIVATE_BUILD => {
+        "dock" => return open(tray, TOGGLE_DOCK, 0),
+        "dock-on" | "dock-off" => {
             unsafe { PostMessageW(tray, switch::SET, (what == "dock-on") as usize, 0); }
             return;
         }
@@ -452,6 +453,14 @@ pub fn ask(what: &str) {
     };
     // SAFETY: plain numbers go in. A window that has gone only makes the message fail.
     unsafe { PostMessageW(tray, message, 0, 0) };
+}
+
+pub fn quick_start() -> bool {
+    running().is_some_and(|tray| post_open(tray, TOOL, Tool::Search as usize, 0))
+}
+
+pub fn quick_dock(icons: bool) -> bool {
+    running().is_some_and(|tray| post_open(tray, QUICK_DOCK, icons as usize, 0))
 }
 
 pub fn start_visibility(shown: bool) {
@@ -478,15 +487,12 @@ pub fn taskbar_upgrade_shown() {
 
 // Read the choice and its explanation together. A timeout means neither is known.
 pub fn dock_row(quick: bool) -> Option<usize> {
-    running().filter(|_| PRIVATE_BUILD).and_then(|tray| switch::current(tray, quick))
+    running().and_then(|tray| switch::current(tray, quick))
 }
 
 /// Run on a worker so Quick controls stays open and responsive.
 pub fn set_dock(wanted: bool) -> Result<bool, &'static str> {
-    let tray = running().filter(|_| PRIVATE_BUILD).ok_or("The Rocker tray isn’t running.")?;
-    if wanted && dock_session::multiple(Engine::new(None).home()) {
-        return Err(switch::notice(switch::MULTIPLE));
-    }
+    let tray = running().ok_or("The Rocker tray isn’t running.")?;
     switch::request(tray, wanted)
 }
 
@@ -526,15 +532,14 @@ pub fn run(start: Start) {
     let engine = Arc::new(engine);
     let (jobs, inbox) = channel();
     let asked = Arc::new(AtomicU64::new(0));
-    // No device worker in the public tray, including at sign-in, resume, unlock and hotplug.
-    let worker = PRIVATE_BUILD.then(|| {
+    let worker = {
         let (engine, asked) = (engine.clone(), asked.clone());
         thread::spawn(move || work(&engine, inbox, &asked, start))
-    });
+    };
     if PRIVATE_BUILD { thread::spawn(|| Takeover::default().warm_up()); }
     let (stop, stopped) = channel::<()>();
     let memory = LastMemory::default();
-    let dock_fixture = PRIVATE_BUILD && dock_session::fixture();
+    let dock_fixture = dock_session::fixture();
     let history = if dock_fixture {
         if let Ok(mut last) = memory.lock() {
             *last = Some(desk_search::Memory {
@@ -567,7 +572,7 @@ pub fn run(start: Start) {
             return engine.log().line(&format!("FAILED tray: Windows error {}", GetLastError()));
         }
         // Asked for by name and not linked to: see place::from_windows for why.
-        if PRIVATE_BUILD && let Some(register) = desk_control::place::from_windows("wtsapi32.dll", c"WTSRegisterSessionNotification") {
+        if let Some(register) = desk_control::place::from_windows("wtsapi32.dll", c"WTSRegisterSessionNotification") {
             // SAFETY: this is the shape Windows documents for WTSRegisterSessionNotification, and the window is ours.
             let register: unsafe extern "system" fn(HWND, u32) -> i32 = std::mem::transmute(register);
             register(window, NOTIFY_FOR_THIS_SESSION);
@@ -588,7 +593,7 @@ pub fn run(start: Start) {
         // Launch the taskbar first. Its notices are posted to this thread's queue.
         // Keep the tray private until set_dock and begin have both let go of the
         // helpers. Windows can deliver sent messages inside either call.
-        if PRIVATE_BUILD && (desk_control::fake::folder().is_none() || dock_session::fixture()) {
+        if desk_control::fake::folder().is_none() || dock_session::fixture() {
             tray.resume_dock.set(true);
             tray.restore_then_resume(true);
             edge_bar::rescue_soon(tray.engine.home());
@@ -633,7 +638,7 @@ pub fn run(start: Start) {
     with(|t| drop(t.dock.borrow_mut().take()));
     with(Tray::finish);
     drop(stop);
-    let _ = (history.map(thread::JoinHandle::join), worker.map(thread::JoinHandle::join));
+    let _ = (history.map(thread::JoinHandle::join), worker.join());
 }
 
 fn with(job: impl FnOnce(&Tray)) {
@@ -769,13 +774,15 @@ pub fn front_process() -> u32 {
     unsafe { owner(GetForegroundWindow()) }
 }
 
-/// Also catch borderless games that aren't in the list. A maximised window still has a taskbar or a frame.
+/// Also catch borderless games that aren't in the list. A maximised window still has a taskbar or a frame. Rocker's own window fills a
+/// second screen in the wide layout, and it's no game: Win+V and the Windows key stay Rocker's there.
 pub fn full_screen() -> bool {
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     // SAFETY: the foreground handle can go away. Each call that uses it is checked.
     unsafe {
         let front = GetForegroundWindow();
         if front.is_null() || front == GetShellWindow() || front == GetDesktopWindow() { return false }
+        if !GetPropW(front, name("window").as_ptr()).is_null() { return false }
         let mut client = RECT::default();
         let mut origin = POINT::default();
         let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -941,21 +948,23 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             }
         }
         OPEN | TOOL => with(|t| accept(t, message, w, l)),
-        WM_HOTKEY if w == DOCK_KEY && PRIVATE_BUILD => with(Tray::use_windows),
-        switch::QUERY if PRIVATE_BUILD && w == 4 => with(|t| {
+        WM_HOTKEY if w == DOCK_KEY => with(Tray::use_windows),
+        switch::QUERY if w == 4 => with(|t| {
             if t.dock_notice.get() == switch::UPGRADE { t.save(Save::UpgradeShown); }
         }),
-        switch::QUERY if PRIVATE_BUILD && matches!(w, 2 | 3) => return with_value(|t| t.taskbar_row(w == 3) as isize).unwrap_or(0),
-        switch::QUERY if PRIVATE_BUILD && w == 1 => return with_value(|t| t.dock_notice.get() as isize).unwrap_or(0),
-        switch::QUERY if PRIVATE_BUILD => return with_value(|t| t.switch.active.get() as isize).unwrap_or(0),
-        switch::SET if PRIVATE_BUILD && w <= 1 => with(|t| t.request_dock(w == 1, l as u32)),
-        WM_TIMER if w == switch::TIMEOUT && PRIVATE_BUILD => with(|t| {
+        switch::QUERY if matches!(w, 2 | 3) => return with_value(|t| t.taskbar_row(w == 3) as isize).unwrap_or(0),
+        switch::QUERY if w == 1 => return with_value(|t| t.dock_notice.get() as isize).unwrap_or(0),
+        switch::QUERY => return with_value(|t| t.switch.active.get() as isize).unwrap_or(0),
+        switch::SET if w <= 1 => with(|t| t.request_dock(w == 1, l as u32)),
+        WM_TIMER if w == switch::TIMEOUT => with(|t| {
             if !t.switch.active.get() && t.dock.borrow().is_some() { t.failed_dock(switch::TIME); }
         }),
         dock_wire::TAKEN => with(|t| {
             if t.returning_dock.get().is_some() { return; }
             let trial = t.dock.borrow().as_ref().filter(|d| d.confirmed(w as u32, l as HWND)).map(|d| (d.trial, d.pid()));
             if let Some((seconds, pid)) = trial {
+                // The wide layout can have taken the bar while the dock was starting, and then the dock saved that as his own setting.
+                edge_bar::hand_over(t.engine.home());
                 if seconds == 0 { t.save_taken(pid, t.manual_dock.replace(false)); }
                 t.stable_dock.set(Some(Instant::now()));
                 t.dock_notice.set(0);
@@ -975,7 +984,7 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         }
         #[cfg(not(feature = "released"))]
         0x806f if dock_session::fixture() => sleep(Duration::from_secs(if w == 48 { 48 } else { 3 })),
-        dock_wire::RESTORED if PRIVATE_BUILD => with(|t| {
+        dock_wire::RESTORED => with(|t| {
             if t.recovering_dock.take().is_none() { return; }
             if t.engine.home().join(dock_wire::MARKER).exists() || dock_session::orphaned(t.engine.home()) {
                 if t.dock.borrow().as_ref().is_none_or(|d| d.watcher_lost()) { t.recover_taskbar(); }
@@ -987,10 +996,10 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 t.request_dock(true, 0);
             } else { t.restore_then_resume(false); }
         }),
-        dock_session::SAVED if PRIVATE_BUILD => with(|t| {
+        dock_session::SAVED => with(|t| {
             while let Some(heard) = t.saves.next(Duration::ZERO) { t.save_heard(heard); }
         }),
-        WM_TIMER if w == dock_session::MENU_OFF && PRIVATE_BUILD => with(|t| {
+        WM_TIMER if w == dock_session::MENU_OFF => with(|t| {
             unsafe { KillTimer(t.window, dock_session::MENU_OFF); }
             if t.menu_off.get().is_some() { t.use_windows(); }
         }),
@@ -1002,7 +1011,7 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 t.return_delayed();
             }
         }),
-        WM_TIMER if w == dock_wire::RETRY_TIMER && PRIVATE_BUILD => with(|t| {
+        WM_TIMER if w == dock_wire::RETRY_TIMER => with(|t| {
             // A cancelled timer or fallback may have already posted a message.
             // Windows timers can arrive a clock tick before Instant's
             // deadline. Ignoring that tick would double the entire delay.
@@ -1016,7 +1025,7 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 t.restore_then_resume(false);
             }
         }),
-        dock_wire::TRAY_PING if PRIVATE_BUILD => with(|t| {
+        dock_wire::TRAY_PING => with(|t| {
             if t.dock.borrow().as_ref().is_some_and(|d| d.confirmed(w as u32, l as HWND)) {
                 unsafe { PostMessageW(l as HWND, dock_wire::TRAY_PONG, w, t.window as isize); }
             }
@@ -1038,7 +1047,7 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             return ok as isize;
         }
         dock_wire::WATCH_END => with(|t| t.dock_exited(w as u32, Some(l as u32))),
-        dock_wire::TRIAL if PRIVATE_BUILD && (1..=300).contains(&w) => {
+        dock_wire::TRIAL if (1..=300).contains(&w) => {
             let mut ok = false;
             with(|t| {
                 if t.dock.borrow().is_none() && !t.retry_armed.get() && t.deciding.get().is_none() && t.recovering_dock.borrow().is_none()
@@ -1061,6 +1070,7 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         DOCK_STATUS => with(|t| t.dock_status(w)),
         LISTENING => with(Tray::listening),
         OUTPUT_KEYS => with(|t| t.helpers.borrow_mut().pick_output_keys()),
+        QUICK_DOCK if PRIVATE_BUILD => with(|t| t.notify_dock(if w == 1 { dock_wire::QUICK_ICONS } else { dock_wire::PINS_CHANGED })),
         START_VISIBILITY => with(|t| t.notify_dock(if w == 0 { dock_wire::START_CLOSED } else { dock_wire::START_OPENED })),
         WIN_START => with(|t| {
             if let Ok(helpers) = t.helpers.try_borrow() { helpers.start_menu(); }
@@ -1215,13 +1225,11 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         WM_DPICHANGED | WM_DISPLAYCHANGE => with(|t| {
             t.wheel_off();
             t.tell(NIM_MODIFY);
-            t.one_screen_again();
         }),
         // Windows has gone light or dark, and with it the taskbar, or us, or both. It says this for a lot of other things too.
         WM_SETTINGCHANGE => with(|t| {
             if w == SPI_SETWORKAREA as usize {
                 t.wheel_off();
-                t.one_screen_again();
             }
             t.read_settings(false);
         }),
@@ -1249,6 +1257,7 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                     t.helpers.borrow_mut().stop();
                     t.finish_saves();
                     t.engine.log().line("ok saved, because Windows is closing");
+                    desk_control::log::flush();
                 });
                 // SAFETY: `window` is the one Windows called this function for.
                 unsafe { PostMessageW(window, WM_CLOSE, WINDOWS_ENDING, 0) };
@@ -1306,11 +1315,13 @@ unsafe fn dispatch(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 }
                 if message != 0 && message == t.taskbar_created {
                     t.new_taskbar.set(Some(Instant::now()));
-                    if PRIVATE_BUILD && t.dock.borrow().is_none() {
+                    // Explorer may have been gone the last time this was tried.
+                    edge_bar::rescue_soon(t.engine.home());
+                    if t.dock.borrow().is_none() {
                         t.restore_then_resume(true);
                         t.retry_sooner();
                     }
-                    else if PRIVATE_BUILD && t.switch.active.get() && t.dock.borrow().as_ref().is_some_and(|d| d.watcher_lost()) {
+                    else if t.switch.active.get() && t.dock.borrow().as_ref().is_some_and(|d| d.watcher_lost()) {
                         t.recover_taskbar();
                     }
                     t.wheel_off();
@@ -1488,7 +1499,6 @@ impl Tray {
         if child.is_some() || self.deciding.get().is_some() { return switch::STARTING; }
         let notice = self.dock_notice.get();
         if notice == switch::UPGRADE && !quick { return switch::WINDOWS; }
-        if notice == switch::MULTIPLE && self.wanted_dock.get() == Some(true) { return switch::PAUSED; }
         notice
     }
 
@@ -1640,20 +1650,6 @@ impl Tray {
         unsafe { KillTimer(self.window, dock_wire::RETRY_TIMER); }
     }
 
-    /// Rocker's taskbar works with one screen, and a second one made it go. It's how he has it, so it comes back when that screen has
-    /// gone. Windows says that a few times in a row, and its own bars take a moment, so this waits for that.
-    fn one_screen_again(&self) {
-        if !PRIVATE_BUILD || self.dock_notice.get() != switch::MULTIPLE || self.dock.borrow().is_some() || self.retry_armed.get()
-            || self.returning_dock.get().is_some() || self.recovering_dock.borrow().is_some() || dock_session::multiple(self.engine.home()) { return; }
-        // SAFETY: the tray's own window and timer.
-        if unsafe { SetTimer(self.window, dock_wire::RETRY_TIMER, 3000, None) } == 0 { return; }
-        self.dock_notice.set(0);
-        self.retry_dock.set(0);
-        self.retry_armed.set(true);
-        self.retry_due.set(Some(Instant::now() + Duration::from_secs(3)));
-        self.engine.log().line("One screen again. Rocker’s taskbar comes back in 3 seconds.");
-    }
-
     /// Windows' taskbar is what the last try was waiting for, as at sign-in when Rocker is there before Explorer. So don't sit out
     /// the rest of the wait. Once for each time Windows says so, or an Explorer that keeps ending would use up the tries.
     fn retry_sooner(&self) {
@@ -1675,7 +1671,7 @@ impl Tray {
             switch::MISSING | switch::SHORTCUT | switch::FAILED => "Taskbar startup unavailable",
             _ => return,
         };
-        if self.retry_armed.get() || matches!(self.dock_notice.get(), switch::MULTIPLE | switch::RESHOWN | switch::CRASHED | switch::UNSAVED) {
+        if self.retry_armed.get() || matches!(self.dock_notice.get(), switch::RESHOWN | switch::CRASHED | switch::UNSAVED) {
             return;
         }
         // Only a previously confirmed choice can authorize a retry. A
@@ -1708,11 +1704,6 @@ impl Tray {
         if self.dock.borrow().is_some() { return; }
         let fake = desk_control::fake::folder().is_some();
         if fake && !dock_session::fixture() {
-            return self.failed_dock(switch::FAILED);
-        }
-        if dock_session::multiple(self.engine.home()) {
-            self.dock_notice.set(switch::MULTIPLE);
-            self.engine.log().line(switch::notice(switch::MULTIPLE));
             return self.failed_dock(switch::FAILED);
         }
         // The dock saves Windows' setting first, and it has to be his own.
@@ -1821,7 +1812,6 @@ impl Tray {
     }
 
     fn request_dock(&self, wanted: bool, tid: u32) {
-        if !PRIVATE_BUILD { return; }
         if wanted && !dock_session::offered() { return switch::reply(tid, switch::WINDOWS); }
         self.cancel_retry();
         self.dock_notice.set(0);
@@ -1870,11 +1860,6 @@ impl Tray {
         drop(slot);
         if watcher == Some(dock_wire::TRAY_HUNG) {
             self.engine.log().line("The Rocker tray stopped answering. The watcher returned Windows’ taskbar.");
-        }
-        if watcher == Some(dock_wire::MULTIPLE) {
-            self.dock_notice.set(switch::MULTIPLE);
-            self.engine.log().line(switch::notice(switch::MULTIPLE));
-            return self.failed_dock(switch::FAILED);
         }
         if watcher == Some(dock_wire::RESHOW_LIMIT) {
             self.dock_notice.set(switch::RESHOWN);
@@ -2016,15 +2001,12 @@ impl Tray {
     }
 
     fn send(&self, job: Job) {
-        if !PRIVATE_BUILD { return; }
         self.asked.fetch_add(1, Ordering::Relaxed);
         let _ = self.jobs.send(job);
     }
 
     fn listening(&self) {
-        if PRIVATE_BUILD {
-            let _ = self.jobs.send(Job::Listening);
-        }
+        let _ = self.jobs.send(Job::Listening);
     }
 
     fn read_settings(&self, all: bool) {
@@ -2168,7 +2150,7 @@ impl Tray {
             self.show_since(Some(1), at);
         } else if is(Tool::Apps) && self.engine.settings().is_ok_and(|s| s.show_apps()) {
             self.show_since(Some(3), at);
-        } else if PRIVATE_BUILD && is(Tool::Jobs) {
+        } else if is(Tool::Jobs) {
             self.show_since(Some(JOBS_TAB), at);
         } else if is(Tool::Disk) {
             self.show_since(Some(2), at);
@@ -2196,9 +2178,9 @@ impl Tray {
     /// Whether the last window has closed and he doesn't want the icon to stay without one.
     fn may_leave(&self) -> bool {
         !self.window_runs() && self.engine.settings().is_ok_and(|s| !s.stay) && !single::window_open()
-            && !(PRIVATE_BUILD && (self.dock.borrow().is_some() || self.switch.active.get()
+            && !(self.dock.borrow().is_some() || self.switch.active.get()
                 || self.resume_dock.get() || self.retry_armed.get() || self.deciding.get().is_some() || self.recovering_dock.borrow().is_some()
-                || self.wanted_dock.get() == Some(true)))
+                || self.wanted_dock.get() == Some(true))
     }
 
     /// The window's process is running, whether it's opening, open, or closing.
@@ -2437,10 +2419,10 @@ mod wheel_tests {
     #[cfg(not(feature = "jobs"))]
     #[test]
     fn public_shortcuts_open_only_the_shipped_tools() {
-        for name in ["pc", "search", "clipboard", "mic", "volume", "disk", "apps"] {
+        for name in ["pc", "search", "clipboard", "mic", "volume", "disk", "apps", "jobs"] {
             assert!(Tool::named(name).is_some(), "{name}");
         }
-        for name in ["desk", "jobs", "dock"] {
+        for name in ["desk", "dock"] {
             assert!(Tool::named(name).is_none(), "{name}");
         }
     }

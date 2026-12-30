@@ -240,7 +240,7 @@ export component SearchBody inherits Rectangle {
     callback clear-press() -> bool;
     property <bool> clear-selected;
     changed asking-clear => { root.clear-selected = false; }
-    property <length> list-wide: root.two || root.home ? root.width * 1.4 / 2.4 : root.width;
+    property <length> list-wide: !root.home && root.two ? root.width * 1.4 / 2.4 : root.width;
     property <length> pinned-tall: !root.home ? 0px : root.pinned.length > 4 ? T.rem * 9.5 : T.rem * 6.1;
     property <length> foot-tall: T.rem * 3.2;
     property <length> body-tall: max(0px, root.height - field.height - root.pinned-tall - root.foot-tall - root.trouble-tall);
@@ -360,36 +360,6 @@ export component SearchBody inherits Rectangle {
                 y: parent.height - T.rem * 0.6 - self.height;
                 text: root.left + " more";
             }
-        }
-        if root.home: Rectangle {
-            x: root.list-wide;
-            y: field.height + root.pinned-tall;
-            width: parent.width - self.x;
-            height: root.body-tall;
-            clip: true;
-            Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: T.line; }
-            Soft { x: T.rem * 1.1; y: T.rem * 0.65; text: "Memory"; }
-            Txt { x: T.rem * 5.5; y: T.rem * 0.65; width: parent.width - self.x - T.rem; horizontal-alignment: right; text: root.memory-total; }
-            if root.memory.length > 0: Rectangle {
-                x: T.rem;
-                y: T.rem * 2.15;
-                width: parent.width - T.rem * 2;
-                height: min(parent.height - self.y - T.rem * 0.35, root.memory.length * T.rem * 1.62 + T.rem);
-                background: T.mat;
-                border-radius: T.rem * 0.55;
-                clip: true;
-                for entry[i] in root.memory: Rectangle {
-                    visible: T.rem * (0.5 + (i + 1) * 1.62) <= parent.height;
-                    x: T.rem * 0.7;
-                    y: T.rem * (0.5 + i * 1.62);
-                    width: parent.width - T.rem * 1.4;
-                    height: T.rem * 1.62;
-                    Txt { x: 0; y: 0; width: parent.width * 0.42; height: parent.height; text: entry.name; }
-                    Rectangle { x: parent.width * 0.44; y: parent.height * 0.35; width: parent.width * 0.37 * entry.share; height: parent.height * 0.3; background: T.hot; border-radius: 2px; }
-                    Txt { x: parent.width * 0.82; width: parent.width - self.x; height: parent.height; horizontal-alignment: right; text: entry.amount; }
-                }
-            }
-            if root.memory.length == 0: Soft { x: T.rem * 1.1; y: T.rem * 2.4; width: parent.width - T.rem * 2.2; text: "Waiting for memory readings"; }
         }
         if !root.home && root.two: Rectangle {
             x: root.list-wide;

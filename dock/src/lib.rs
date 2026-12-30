@@ -5,6 +5,7 @@
 
 pub mod actions;
 pub mod bar;
+pub mod called;
 pub mod count;
 pub mod cover;
 pub mod draw;
@@ -22,6 +23,7 @@ pub mod pins;
 mod overflow;
 mod peek;
 pub mod popup;
+pub mod real;
 pub mod recovery;
 mod reservation;
 pub mod run;

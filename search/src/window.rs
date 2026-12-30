@@ -966,6 +966,13 @@ impl<W: View> Ui<W> {
 
     /// Put everything on the window. The height comes from the results, not from which row is chosen, so nothing
     /// jumps as he arrows through.
+    fn row_icon_px(&self) -> u32 {
+        let logical = 1.6 * self.shape.rem;
+        // Embedded pins are 72px wide and the same picture also fills the detail pane.
+        let logical = if W::EMBEDDED && self.shape.wide >= 2000.0 { 72.0 } else { logical };
+        (logical * self.shape.scale()).round() as u32
+    }
+
     pub fn update(&mut self) {
         let (win, rem) = (&self.win, self.shape.rem);
         win.set_trouble(self.trouble.as_str().into());
@@ -1001,7 +1008,7 @@ impl<W: View> Ui<W> {
         win.set_count(rows.len() as i32);
         win.set_left(left as i32);
 
-        let px = (1.6 * rem * self.shape.scale()).round() as u32;
+        let px = self.row_icon_px();
         let mut wanted = Vec::new();
         let pinned: Vec<_> = rows.iter().take(self.pin_count).map(|f| row(f, "", px, |app| {
             let picture = self.core.icon(app, px);
@@ -1010,9 +1017,6 @@ impl<W: View> Ui<W> {
         })).collect();
         if home {
             refill(&self.pinned_rows, pinned);
-            let memory = self.core.host.memory().unwrap_or_default();
-            win.set_memory_total(memory.in_use.into());
-            win.set_memory(memory_rows(&memory.apps));
         }
         let shown: Vec<_> = showing.iter().map(|f| row(f, &typed, px, |app| {
             let picture = self.core.icon(app, px);
@@ -1114,7 +1118,7 @@ impl<W: View> Ui<W> {
             win.set_can_locate(path.is_some());
             win.set_name(said(&c.name));
             self.app_facts(&c.key);
-            let px = (self.shape.rem * self.shape.scale() * 3.6).round() as u32;
+            let px = self.row_icon_px().max((self.shape.rem * self.shape.scale() * 3.6).round() as u32);
             let picture = if let Icon::Basic(basic) = c.icon { basic_icon(basic, px) } else {
                 self.rows.row_data(self.chosen.saturating_sub(win.get_from() as usize)).map(|r| r.picture).unwrap_or_default()
             };
@@ -1464,7 +1468,7 @@ impl Ui<Page> {
     pub fn input(&mut self, action: &str, arg: &str, n: usize) {
         while let Some(detail) = self.page.as_ref().and_then(|page| page.ready.try_recv().ok()) {
             match detail {
-                Detail::Icon(app, px) if px == (1.6 * self.shape.rem * self.shape.scale()).round() as u32 => self.draw_icon(&app, px),
+                Detail::Icon(app, px) if px == self.row_icon_px() => self.draw_icon(&app, px),
                 Detail::Icon(..) => {}
                 Detail::Recent(n, files) => self.show_recent(n, files),
                 Detail::Preview(n, preview) => self.show_preview(n, preview),

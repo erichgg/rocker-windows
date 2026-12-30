@@ -178,8 +178,6 @@ pub struct Editor {
     /// The place he pointed at for one of the theme's colours, and how dark that colour stays while he drags.
     theme_aim: Cell<Option<(rocker_theme::Rgb, f32, f32)>>,
     theme_value: Cell<f32>,
-    /// The Theme page has been opened, so the program in its preview has been looked for.
-    theme_seen: Cell<bool>,
 }
 
 fn slot(id: LightId) -> usize {
@@ -243,7 +241,6 @@ impl Editor {
             theme_shown: RefCell::default(),
             theme_aim: Cell::new(None),
             theme_value: Cell::new(1.0),
-            theme_seen: Cell::new(false),
         }
     }
 

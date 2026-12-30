@@ -1,6 +1,6 @@
 [package]
 name = "desk-control"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Windows desktop tools for PC activity, search, volume, clipboard, microphone, apps, and disk usage."
@@ -47,7 +47,7 @@ desk-mic = { path = "../mic" }
 
 [features]
 try = ["dep:i-slint-backend-testing"]
-# Private builds only. This includes the jobs command, hardware controls, and Task Manager integration.
+# Private builds only. This includes the jobs command, local chat tools, and Task Manager integration.
 jobs = []
 # The build that's given out. It has no test switch: nothing in it reads DESK_CONTROL_FAKE, which would put the program on
 # stand-in devices and another folder. build.ps1 asks for this, and install.ps1 refuses a program that still has the switch.
@@ -116,6 +116,9 @@ features = [
 version = "0.62"
 features = [
     "Devices_Radios", "Foundation_Collections",
+    "Win32_Globalization", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse",
+    # The files Quick shares with Rocker's taskbar: src/open_apps.rs.
+    "Win32_Graphics_Dwm", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell",
     "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading",
     "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging",
     "Win32_Storage_EnhancedStorage",

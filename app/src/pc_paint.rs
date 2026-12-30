@@ -159,9 +159,13 @@ pub fn line(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: bool, w: usize
 
 /// The same, with as strong a fill as it's given: 0 for none, and 1 for solid.
 pub fn filled(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: f32, w: usize, h: usize) -> Image {
+    drawn(points, colour, thick, fill, w, h).image()
+}
+
+fn drawn(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: f32, w: usize, h: usize) -> Canvas {
     let mut c = Canvas::new(w, h, None);
     if points.is_empty() {
-        return c.image();
+        return c;
     }
     let room = h as f32 - thick - 1.0;
     let y = |v: f32| h as f32 - thick / 2.0 - 0.5 - v.clamp(0.0, 1.0) * room;
@@ -193,7 +197,7 @@ pub fn filled(points: &[(f32, f32)], colour: Rgb, thick: f32, fill: f32, w: usiz
         let (low, high) = (here.min((here + l) / 2.0).min((here + r) / 2.0), here.max((here + l) / 2.0).max((here + r) / 2.0));
         c.column(x, low - thick / 2.0, high + thick / 2.0, colour, 1.0);
     }
-    c.image()
+    c
 }
 
 #[cfg(test)]

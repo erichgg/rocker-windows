@@ -2,7 +2,7 @@
 // text size, and on the right what it all comes to. The Rust side only fills and reads the global below. Every size is a
 // part of the text size, so the page grows with it.
 
-import { T, I, Tip, Txt, Bold, Soft, Icon, Press, Knob, Input, Panel, Field, Wide } from "parts.slint";
+import { T, Tip, Txt, Bold, Soft, Press, Knob, Input, Panel, Field, Wide } from "parts.slint";
 
 // One theme, as a small window in its own colours.
 export struct ThemeCard {
@@ -38,10 +38,6 @@ export global Theme {
     in property <int> version;
     // Our own icon for a tool, in a card's theme or in the one that's on (-1), at this size.
     pure callback mark(int, int, length, int) -> image;
-    // A program of his, with its own picture, for the volume in the preview.
-    in property <image> app;
-    in property <string> app-name: "Music";
-    in property <bool> has-app;
     // Which colour the field is open for: 0 none, 1 background, 2 accent. And where each colour is on it.
     in-out property <int> picking;
     in property <float> background-hue;
@@ -59,14 +55,6 @@ export global Theme {
     callback text-picked(int);
     callback lights-flipped();
 
-    // Lucide icons (ISC licence), like the ones in parts.slint.
-    out property <string> file: "M6 22a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2h8a2.4 2.4 0 0 1 1.704 0.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1 -2 2zM14 2v5a1 1 0 0 0 1 1h5M10 9H8M16 13H8M16 17H8";
-    out property <string> image: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM11 9a2 2 0 1 1 -4 0a2 2 0 1 1 4 0M21 15l-3.086 -3.086a2 2 0 0 0 -2.828 0L6 21";
-    out property <string> sound: "M11 4.702a0.705 0.705 0 0 0 -1.203 -0.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0 -1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 0.997 0.413l3.383 3.384A0.705 0.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0 -12.728";
-    out property <string> mic: "M12 3a3 3 0 0 0 -3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0 -3 -3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3";
-    out property <string> chevron: "M6 9l6 6 6 -6";
-    // The keys of the keyboard in the preview, on a drawing 568 across and 128 down.
-    out property <string> keys: "M40.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM60.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM80.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM100.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM120.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM140.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM160.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM180.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM200.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM220.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM240.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM260.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM280.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM300.5 15.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM320.5 15.5h31a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-31a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM40.5 35.5h21a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-21a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM70.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM90.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM110.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM130.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM150.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM170.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM190.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM210.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM230.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM250.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM270.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM290.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM310.5 35.5h21a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-21a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM340.5 35.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM40.5 55.5h27a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-27a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM76.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM96.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM116.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM136.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM156.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM176.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM196.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM216.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM236.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM256.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM276.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM296.5 55.5h35a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-35a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM340.5 55.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM40.5 75.5h37a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-37a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM86.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM106.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM126.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM146.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM166.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM186.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM206.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM226.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM246.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM266.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM286.5 75.5h25a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-25a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM320.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM340.5 75.5h11a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-11a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM40.5 95.5h17a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-17a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM66.5 95.5h17a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-17a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM92.5 95.5h17a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-17a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM118.5 95.5h111a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-111a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM238.5 95.5h17a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-17a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM264.5 95.5h17a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-17a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM290.5 95.5h17a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-17a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM316.5 95.5h13a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-13a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3zM338.5 95.5h13a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-13a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3z";
 }
 
 component Ring inherits Rectangle {
@@ -214,201 +202,44 @@ component Line inherits Rectangle {
 
 // ---- what it looks like ----
 
-component Window inherits Rectangle {
-    border-radius: T.rem * 10 / 14;
-    background: T.panel;
-    @children
-    Rectangle { border-radius: parent.border-radius; border-width: 1px; border-color: T.line; }
-}
-
-component Hit inherits Rectangle {
-    in property <string> shape;
-    in property <string> found;
-    in property <string> rest;
-    in property <string> where;
-    in property <bool> on;
-    property <length> u: T.rem / 14;
-    height: 40 * root.u;
-    border-radius: 7 * root.u;
-    background: root.on ? T.ctl : transparent;
-    border-width: root.on ? 2px : 0px;
-    border-color: T.ink;
+// Use the current palette and actual icon renderer. There are no pretend controls here.
+export component ThemeSample inherits Rectangle {
+    // Both layouts show the same preview. Scale the spacing with the available area.
+    property <length> unit: min(1px, min(root.width / 540, root.height / 648));
+    background: T.strip;
+    Bold { font-size: 27 * root.unit; x: 34 * root.unit; y: 26 * root.unit; height: 56 * root.unit; text: "Preview"; }
     Rectangle {
-        x: 9 * root.u;
-        width: 26 * root.u;
-        height: 26 * root.u;
-        border-radius: 5 * root.u;
-        background: T.ctl-hover;
-        Icon { shape: root.shape; size: 15 * root.u; }
-    }
-    bold := Bold { x: 46 * root.u; width: self.preferred-width; text: root.found; }
-    Rectangle { x: bold.x; y: parent.height / 2 + T.rem * 0.62; width: bold.width; height: 1px; background: T.soft; }
-    Txt { x: bold.x + bold.width; width: self.preferred-width; text: root.rest; }
-    Soft { x: 163 * root.u; width: self.preferred-width; text: root.where; }
-    if !root.on: Soft { x: parent.width - 9 * root.u - self.width; width: self.preferred-width; text: "Open"; }
-    if root.on: Rectangle {
-        x: parent.width - 9 * root.u - self.width;
-        width: open.width + enter.width + 25 * root.u;
-        height: 28 * root.u;
-        border-radius: 7 * root.u;
-        background: T.hot;
-        border-width: 1.5px;
-        border-color: T.edge;
-        open := Bold { x: 9 * root.u; width: self.preferred-width; text: "Open"; color: T.on-hot; }
-        enter := Txt { x: open.x + open.width + 7 * root.u; width: self.preferred-width; text: "Enter"; color: T.on-hot; }
-    }
-}
-
-// The search, with something typed.
-component Shelf inherits Window {
-    property <length> u: T.rem / 14;
-    height: 192 * root.u;
-    Rectangle {
-        y: 0;
-        height: 52 * root.u;
-        border-top-left-radius: parent.border-radius;
-        border-top-right-radius: parent.border-radius;
-        background: T.strip;
-        Icon { x: 20 * root.u; shape: I.search; colour: T.soft; size: 21 * root.u; }
-        typed := Text { x: 55 * root.u; height: 100%; text: "shelf"; color: T.ink; font-size: 21 * root.u; vertical-alignment: center; }
-        Rectangle { x: typed.x + typed.width; width: 1.5px; height: 26 * root.u; background: T.ink; }
-    }
-    Hit { x: 10 * root.u; y: 62 * root.u; width: parent.width - 20 * root.u; shape: Theme.file; found: "Shelf"; rest: " plan.pdf"; where: "Documents\\Garage"; on: true; }
-    Hit { x: 10 * root.u; y: 102 * root.u; width: parent.width - 20 * root.u; shape: Theme.file; found: "shelf"; rest: "-cut-list.txt"; where: "Documents\\Garage"; }
-    Hit { x: 10 * root.u; y: 142 * root.u; width: parent.width - 20 * root.u; shape: Theme.image; found: "shelf"; rest: "-corner.jpg"; where: "Pictures\\2026"; }
-}
-
-component Loud inherits Rectangle {
-    in property <string> name;
-    in property <int> percent;
-    property <length> u: T.rem / 14;
-    property <length> run: self.width - 106 * root.u;
-    height: 48 * root.u;
-    @children
-    Bold { x: 54 * root.u; y: 6 * root.u; width: self.preferred-width; height: 18 * root.u; text: root.name; }
-    Icon { x: parent.width - 28 * root.u; y: 8 * root.u; shape: Theme.chevron; colour: T.soft; size: 14 * root.u; }
-    Soft { x: parent.width - 32 * root.u - self.width; y: 6 * root.u; width: self.preferred-width; height: 18 * root.u; text: "Speakers"; }
-    Rectangle { x: 54 * root.u; y: 30 * root.u; width: root.run; height: 7 * root.u; border-radius: self.height / 2; background: T.track; }
-    Rectangle { x: 54 * root.u; y: 30 * root.u; width: root.run * root.percent / 100; height: 7 * root.u; border-radius: self.height / 2; background: T.ink; }
-    Rectangle {
-        x: 54 * root.u + root.run * root.percent / 100 - self.width / 2;
-        y: 24.5 * root.u;
-        width: 18 * root.u;
-        height: self.width;
-        border-radius: self.width / 2;
-        background: T.ink;
-        Rectangle { width: parent.width - 4px; height: self.width; border-radius: self.width / 2; background: T.panel; }
-        Rectangle { width: parent.width - 8px; height: self.width; border-radius: self.width / 2; background: T.ink; }
-    }
-    Txt { x: parent.width - 14 * root.u - self.width; y: 24 * root.u; width: self.preferred-width; height: 18 * root.u; text: root.percent; }
-}
-
-// The volume: everything, one program with its own picture, and the microphones.
-component Sound inherits Window {
-    property <length> u: T.rem / 14;
-    height: 182 * root.u;
-    Loud {
-        y: 8 * root.u;
-        width: 100%;
-        name: "Everything";
-        percent: 72;
-        Icon { x: 20 * root.u; shape: Theme.sound; size: 18 * root.u; }
-    }
-    Rectangle { y: 62 * root.u; height: 1px; background: T.line; }
-    Loud {
-        y: 69 * root.u;
-        width: 100%;
-        name: Theme.app-name;
-        percent: 60;
-        if Theme.has-app: Image { x: 18 * root.u; width: 22 * root.u; height: 22 * root.u; source: Theme.app; }
-        if !Theme.has-app: Icon { x: 20 * root.u; shape: I.app; size: 18 * root.u; }
-    }
-    Rectangle { y: 123 * root.u; height: 1px; background: T.line; }
-    Rectangle {
-        y: 130 * root.u;
-        height: 44 * root.u;
-        Icon { x: 19 * root.u; shape: Theme.mic; colour: T.good; size: 20 * root.u; }
-        Txt { x: 54 * root.u; width: self.preferred-width; text: "Mic preview"; }
+        x: 34 * root.unit; y: 102 * root.unit; width: parent.width - 68 * root.unit; height: parent.height - 136 * root.unit;
+        background: T.panel;
+        border-radius: 18 * root.unit;
+        Image {
+            x: 34 * root.unit; y: 32 * root.unit; width: 84 * root.unit; height: 84 * root.unit;
+            source: Theme.mark(-1, 0, self.width, Theme.version);
+        }
+        Bold {
+            x: 34 * root.unit; y: 144 * root.unit; width: parent.width - 68 * root.unit;
+            height: 66 * root.unit; font-size: min(50 * root.unit, 3 * T.rem);
+            text: Theme.cards[Theme.chosen].name;
+        }
+        Soft {
+            x: 34 * root.unit; y: 224 * root.unit; width: parent.width - 68 * root.unit;
+            height: 54 * root.unit; font-size: T.rem * 1.8;
+            text: "Aa Bb Cc   0123456789";
+        }
         Rectangle {
-            x: parent.width - 14 * root.u - self.width;
-            width: mute.width + T.rem * 1.6;
-            height: T.rem * 2.15;
-            border-radius: 7 * root.u;
-            background: T.ctl;
-            mute := Txt { width: self.preferred-width; text: "Mute"; }
+            x: 34 * root.unit; y: 316 * root.unit; width: parent.width - 68 * root.unit; height: 74 * root.unit;
+            border-radius: 14 * root.unit; background: T.hot;
+            Bold { x: 22 * root.unit; width: parent.width - 44 * root.unit; color: T.on-hot; font-size: T.rem * 1.6; text: "Accent text"; }
+        }
+        for tool[i] in [2, 3, 4, 5, 6]: Image {
+            width: 58 * root.unit; height: 58 * root.unit; y: parent.height - self.height - 44 * root.unit;
+            x: 34 * root.unit + i * (parent.width - 68 * root.unit - self.width) / 4;
+            source: Theme.mark(-1, tool, self.width, Theme.version);
         }
     }
 }
 
-// Our own icons, in the theme that's on.
-component Marks inherits Window {
-    property <length> u: T.rem / 14;
-    property <length> each: (self.width - 28 * root.u) / 3;
-    property <length> from: 39 * root.u + (self.height - 51 * root.u - 88 * root.u) / 2;
-    Bold { x: 14 * root.u; y: 12 * root.u; width: self.preferred-width; height: T.rem * 1.3; text: "Icons"; }
-    // The six in the picture: Rocker, the search, volume, microphone, disk, and clipboard.
-    for tool[i] in [0, 2, 3, 4, 5, 6]: Image {
-        x: 14 * root.u + mod(i, 3) * root.each + (root.each - self.width) / 2;
-        y: root.from + floor(i / 3) * 52 * root.u;
-        width: 36 * root.u;
-        height: 36 * root.u;
-        source: Theme.mark(-1, tool, self.width, Theme.version);
-    }
-}
-
-// The keyboard and the mousemat, lit. It's a picture of real things, so the theme only changes the light.
-component Lit inherits Rectangle {
-    in property <color> keys;
-    in property <color> mat;
-    property <length> k: self.width / 568;
-    height: self.width * 128 / 568;
-    for ring in [{ far: 5.5, shade: 0.07 }, { far: 3.5, shade: 0.16 }, { far: 1.5, shade: 0.3 }]: Rectangle {
-        x: (8 - ring.far) * root.k;
-        y: (6 - ring.far) * root.k;
-        width: (552 + 2 * ring.far) * root.k;
-        height: (116 + 2 * ring.far) * root.k;
-        border-radius: (10 + ring.far) * root.k;
-        border-width: 2.2 * root.k;
-        border-color: root.mat;
-        opacity: ring.shade;
-    }
-    Rectangle {
-        x: 6.75 * root.k;
-        y: 4.75 * root.k;
-        width: 554.5 * root.k;
-        height: 118.5 * root.k;
-        border-radius: 11 * root.k;
-        background: #121214;
-        border-width: 2.5 * root.k;
-        border-color: root.mat;
-    }
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 568;
-        viewbox-height: 128;
-        commands: Theme.keys;
-        fill: #17171A;
-        stroke: root.keys;
-        stroke-width: 1.4 * root.k;
-    }
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 568;
-        viewbox-height: 128;
-        commands: "M472 28c14 0 22 10 22 24v22c0 16 -10 26 -22 26s-22 -10 -22 -26V52c0 -14 8 -24 22 -24z";
-        fill: #26272C;
-        stroke: #4A4B52;
-        stroke-width: 1 * root.k;
-    }
-    Rectangle { x: 470.5 * root.k; y: 36.5 * root.k; width: 3 * root.k; height: 15 * root.k; border-radius: 1.5 * root.k; background: #8A8C94; }
-}
-
 export component ThemePage inherits Rectangle {
-    // What the keyboard and the mousemat are showing now.
-    in property <color> keys;
-    in property <color> mat;
     property <length> u: T.rem / 14;
     property <length> left: 560 * root.u;
     property <length> card: (root.left - 68 * root.u) / 3;
@@ -419,11 +250,6 @@ export component ThemePage inherits Rectangle {
     property <length> line: max(52 * root.u, (root.height - 10 * root.u - root.lines) / 5);
     property <length> controls: 146 * root.u;
     property <length> controls-wide: root.left - 170 * root.u;
-    property <length> view: root.width - root.left - 48 * root.u;
-    // In a window that's wide and low, the desk is as wide as the room under the rest of the preview allows.
-    property <length> board: min(root.view + 12 * root.u, (root.height - 414 * root.u) * 568 / 128);
-    property <length> board-tall: root.board * 128 / 568;
-    property <length> gap: max(4 * root.u, (root.height - 12 * root.u - root.board-tall - 394 * root.u) / 2);
     // The field for every colour: where it goes, under its box or over it.
     property <length> field-tall: T.rem * 13.6;
     property <length> field-under: root.lines + (Theme.picking - 1) * root.line + (root.line + 30 * root.u) / 2 + 6 * root.u;
@@ -539,17 +365,7 @@ export component ThemePage inherits Rectangle {
         Knob { x: parent.width - self.width; on: Theme.lights; }
     }
 
-    Rectangle {
-        x: root.left;
-        width: root.width - root.left;
-        background: T.mat;
-        Rectangle { x: 0; width: 1px; background: T.line; }
-        Text { x: 24 * root.u; y: 0; height: 20 * root.u; text: "Preview"; color: T.soft; font-size: 12 * root.u; vertical-alignment: center; }
-        Shelf { x: 24 * root.u; y: 20 * root.u; width: root.view; }
-        Sound { x: 24 * root.u; y: 212 * root.u + root.gap; width: 350 * root.u; }
-        Marks { x: 394 * root.u; y: 212 * root.u + root.gap; width: root.view - 370 * root.u; height: 182 * root.u; }
-        Lit { x: 18 * root.u; y: parent.height - 12 * root.u - self.height; width: root.board; keys: root.keys; mat: root.mat; }
-    }
+    ThemeSample { x: root.left; width: root.width - root.left; height: 100%; }
 
     // Anything else pressed puts the field away.
     if Theme.picking != 0: TouchArea { clicked => { Theme.picking = 0; } }

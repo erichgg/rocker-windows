@@ -251,7 +251,12 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 crate::screens::look(ui);
             }),
             WM_POWERBROADCAST if w as u32 == PBT_APMRESUMEAUTOMATIC => with(crate::screens::look),
-            WM_ENDSESSION if w != 0 => crate::panel::save(),
+            WM_ENDSESSION if w != 0 => {
+                crate::panel::save();
+                // Windows can end this program before its loop does, and his own setting has to be back by then.
+                crate::edge_bar::leave();
+                desk_control::log::flush();
+            }
             WM_SIZE => {
                 with(|ui| {
                     let desk = ui.global::<Desk>();
@@ -286,6 +291,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 });
                 return page;
             }
+            m if m != 0 && m == new_taskbar() => crate::edge_bar::explorer_is_new(window),
             crate::pickers::CHANGED => with(|ui| match ui.global::<Desk>().get_top() {
                 crate::FIND if w == crate::FIND as usize && l == 1 => ui.global::<crate::Finder>().invoke_details(),
                 crate::FIND if w == 0 || w == crate::FIND as usize => ui.global::<crate::Finder>().invoke_refresh(),
@@ -362,6 +368,12 @@ fn without_button(window: HWND, on: bool) {
 
 fn past_edges(screen: RECT, edge: i32) -> RECT {
     RECT { left: screen.left - edge, top: screen.top - edge, right: screen.right + edge, bottom: screen.bottom + edge }
+}
+
+/// What Explorer sends every window when it has made its taskbar.
+fn new_taskbar() -> u32 {
+    static NUMBER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *NUMBER.get_or_init(|| unsafe { RegisterWindowMessageW(windows_sys::core::w!("TaskbarCreated")) })
 }
 
 fn update_page() -> u32 {

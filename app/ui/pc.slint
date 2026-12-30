@@ -144,6 +144,11 @@ export struct LaterRow {
     coming: bool,
 }
 
+export struct TileWords {
+    number: string, // "17.8 GB". Empty until it's known.
+    under: string, // "of 32 GB"
+}
+
 export global Pc {
     // "apps", "watch", or "jobs".
     in-out property <string> page: "apps";
@@ -244,14 +249,16 @@ export global Pc {
     callback jobs-step(int);
     callback jobs-refresh();
 
-    // The memory over the last hour, whatever Running now is showing: for Quick in the wide layout. The biggest is first.
-    in property <[BandLabel]> memory-bands;
-    in property <string> memory-says; // "17.3 of 32.0 GB"
-    in property <string> busy-says; // "19%"
-    pure callback memory-picture(length, length, int) -> image;
-    in property <int> memory-version;
+    // Quick's tiles in the wide layout, whatever Running now is showing: memory, the processor, and the graphics card.
+    in property <[TileWords]> tiles;
 
     in property <string> sentence;
+    in property <bool> sample-readings;
+    in property <bool> summary-in-row;
+    out property <string> chart-heading: self.bad || self.sentence == "" || (self.metric == 2 && self.tabs[2] == "") ? self.sentence
+        : (self.sample-readings ? "Sample readings · " : "") + ["Memory", "Processor", "Graphics memory", "File activity"][self.metric] + "  ·  " + self.count;
+    out property <string> chart-start: self.then == "" ? "" : self.then + " now" == self.now ? "Start" : "Start  " + self.then;
+    out property <string> chart-end: self.summary-in-row ? "Now" : self.now;
     in property <bool> bad;
     // What's wrong is that memory is nearly full, whichever app is on the right.
     in property <bool> full;
@@ -661,7 +668,7 @@ component Stack inherits Rectangle {
         y: T.rem * 0.6;
         width: net.x - self.x - T.rem;
         height: T.rem * 2.15;
-        text: Pc.sentence;
+        text: Pc.chart-heading;
         color: Pc.bad ? T.bad : T.ink;
     }
     net := Soft { x: span.x - self.width - T.rem; y: T.rem * 0.6; height: T.rem * 2.15; text: Pc.network; }
@@ -1141,7 +1148,7 @@ component Chosen inherits Rectangle {
     two-words := Txt { visible: false; text: root.two; font-weight: Pc.admin ? 600 : 400; }
 
     // What's asked before something ends is never cut off, so it takes the lines it needs.
-    property <length> big-tall: root.asking ? max(T.rem * 1.45, big.preferred-height) : T.rem * 1.45;
+    property <length> big-tall: Pc.summary-in-row && !root.asking ? 0px : root.asking ? max(T.rem * 1.45, big.preferred-height) : T.rem * 1.45;
     property <length> say-tall: say.preferred-height > T.rem * 2 ? max(T.rem * 2.8, say.preferred-height) : T.rem * 1.4;
     property <length> do-at: Pc.big == "" ? T.rem * 2.4 : T.rem * 2.65 + root.big-tall + root.say-tall;
     property <length> two-at: root.do-at + (root.one == "" ? 0px : T.rem * 2.35);
@@ -1189,7 +1196,7 @@ component Chosen inherits Rectangle {
             }
 
             big := Bold {
-                visible: Pc.big != "";
+                visible: Pc.big != "" && (!Pc.summary-in-row || root.asking);
                 x: 0;
                 y: T.rem * 2.4;
                 width: root.side;
@@ -1282,8 +1289,8 @@ component Chosen inherits Rectangle {
                     accessible-label: Pc.span + ", " + Pc.then + " to " + Pc.now;
                 }
                 Rectangle { y: T.rem * 1.55 + parent.tall; height: 1px; background: T.line; }
-                Soft { x: 0; y: parent.height - self.height; height: T.rem * 1.4; text: Pc.then; }
-                Bold { x: parent.width - self.width; y: parent.height - self.height; height: T.rem * 1.4; text: Pc.now; color: Pc.growing ? T.bad : T.ink; }
+                Soft { x: 0; y: parent.height - self.height; height: T.rem * 1.4; text: Pc.chart-start; }
+                Bold { x: parent.width - self.width; y: parent.height - self.height; height: T.rem * 1.4; text: Pc.chart-end; color: Pc.growing ? T.bad : T.ink; }
             }
 
             if Pc.figures.length > 0: HorizontalLayout {

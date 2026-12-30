@@ -1,7 +1,7 @@
 //! Lighting and mouse control for one desk, with no account, network code, service, or driver.
 //! Start at [`engine::Engine`]; everything else is what it's made of.
 
-/// Decision: the same opt-in that enables private jobs selects the private desk and shell integrations.
+/// Decision: the same opt-in that enables private jobs selects the private artwork and shell integrations.
 /// `released` only removes the test switches and applies to both distributions.
 pub const PRIVATE_BUILD: bool = cfg!(feature = "jobs");
 

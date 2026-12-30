@@ -24,7 +24,7 @@ pub const TIME: usize = 7;
 pub const RESTORE: usize = 8;
 pub const FAILED: usize = 9;
 pub const DISCONNECTED: usize = 10;
-pub const MULTIPLE: usize = 11;
+// 11 and 21 meant that a second screen was connected, in versions that needed there to be one.
 
 // Panel snapshots only. Keep the original active flag and request replies for other callers.
 pub const WAITING: usize = 12;
@@ -36,7 +36,6 @@ pub const RESHOWN: usize = 17;
 pub const UNSAVED: usize = 18;
 pub const UPGRADE: usize = 19;
 pub const RESUMING: usize = 20;
-pub const PAUSED: usize = 21;
 
 pub fn notice(code: usize) -> &'static str {
     match code {
@@ -46,13 +45,11 @@ pub fn notice(code: usize) -> &'static str {
         START => "Start didn’t respond. Turn it on to retry.",
         TIME => "Startup took too long. Turn it on to retry.",
         WATCHER => "Couldn’t start safely. Turn it on to retry.",
-        MULTIPLE => "Rocker’s taskbar works with one screen.",
         WAITING => "Waiting for full screen to end. Turn off to cancel.",
         RETRYING => "Trying again soon. Turn off to cancel.",
         STARTING => "Switching to Rocker’s taskbar…",
         RESTORE => "Restoring Windows’ taskbar…",
         RESUMING => "Restoring Windows’ taskbar first. Turn off to cancel.",
-        PAUSED => "Off while a second screen is connected. It returns when Rocker next starts.",
         DELAYED => "Windows hasn’t switched back. Try again.",
         CRASHED => "It stopped twice. Turn it on to retry.",
         RESHOWN => "Windows kept bringing its taskbar back.",
@@ -67,7 +64,6 @@ fn result(code: usize) -> Result<bool, &'static str> {
     match code {
         WINDOWS => Ok(false),
         ROCKER => Ok(true),
-        MULTIPLE => Err(notice(MULTIPLE)),
         MISSING => Err("Couldn’t find Rocker’s taskbar."),
         SHORTCUT => Err("Another app is using Ctrl+Alt+D."),
         START => Err("Start didn’t respond."),

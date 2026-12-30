@@ -81,16 +81,6 @@ pub struct Live {
 }
 
 impl Live {
-    /// Public windows still share the settings editor, but never start device threads.
-    /// Direct stand-in tests can exercise the worker separately through `start`.
-    pub fn for_window(setups: [(Option<Light>, Setup); 4], tell: impl Fn(Event) + Send + Sync + 'static) -> Live {
-        if crate::PRIVATE_BUILD {
-            Self::start(setups, tell)
-        } else {
-            Live { slots: Vec::new(), threads: Mutex::default() }
-        }
-    }
-
     /// `last` is the colour each light was last given, and `tell` is called from the lights' threads.
     pub fn start(setups: [(Option<Light>, Setup); 4], tell: impl Fn(Event) + Send + Sync + 'static) -> Live {
         let tell = Arc::new(tell);
@@ -637,16 +627,6 @@ impl<'a> Worker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(not(feature = "jobs"))]
-    #[test]
-    fn public_settings_refresh_starts_no_device_workers() {
-        let live = Live::for_window(LightId::ALL.map(|_| (None, Setup::default())), |_| panic!("unexpected device event"));
-        live.look_now();
-        live.set_brightness(LightId::Keyboard, 75);
-        assert!(live.threads.lock().unwrap().is_empty());
-        live.finish();
-    }
 
     #[test]
     fn setup_and_pending_light_changes_share_one_send() {

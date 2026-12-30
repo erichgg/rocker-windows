@@ -25,7 +25,6 @@ pub const TRAY_PING: u32 = 0x8000 + 105;
 pub const TRAY_PONG: u32 = 0x8000 + 106;
 pub const DOCK_PONG: u32 = 0x8000 + 107;
 pub const TRAY_HUNG: u32 = 47;
-pub const MULTIPLE: u32 = 48;
 pub const RETRY_TIMER: usize = 108;
 pub const LOOP_TIME: &str = "Rocker.Watcher.LastLoop";
 pub const PING: u32 = 0x8000 + 86;
@@ -68,6 +67,8 @@ pub const THEME: usize = 14;
 pub const APPLY_ALWAYS_ON: usize = 15;
 pub const APPLY_ALWAYS_OFF: usize = 16;
 pub const UNLOCKED: usize = 29;
+pub const QUICK_ICONS: usize = 30;
+pub const PINS_CHANGED: usize = 31;
 pub const STATUS_DATA: usize = 0x5244_5301;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

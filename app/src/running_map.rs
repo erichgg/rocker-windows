@@ -1,7 +1,7 @@
 //! The map that's already open comes to the front when he clicks its row. The map does that itself, once a second copy of it has
 //! asked. Rocker has the front at his click, so it lets the open one take it.
 //!
-//! Decision (29 December 2026, the owner: "let Rocker bring the map to the front"): Rocker gives its turn at the front to one
+//! Decision (29 December 2026): Rocker gives its turn at the front to one
 //! process, the installed map, by its number, and only on his click. The map raises its own window. Nothing else here may
 //! touch a window, press a key, or name another program.
 //!

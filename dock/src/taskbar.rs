@@ -75,27 +75,6 @@ fn tray_class(win: HWND) -> bool {
     String::from_utf16_lossy(&name[..len.max(0) as usize]) == "Shell_TrayWnd"
 }
 
-pub fn multiple(fake: u32) -> bool {
-    unsafe {
-        if fake != 0 {
-            return explorer_tray(fake)
-                .is_some_and(|(w, _)| !GetPropW(w, w!("Rocker.Fake.Secondary")).is_invalid());
-        }
-        // The new monitor can arrive before Explorer builds its second bar.
-        if GetSystemMetrics(SM_CMONITORS) > 1 { return true; }
-        let pid = owner(GetShellWindow());
-        let mut after = None;
-        while let Ok(win) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null())
-        {
-            if owner(win) == pid && IsWindowVisible(win).as_bool() {
-                return true;
-            }
-            after = Some(win);
-        }
-        false
-    }
-}
-
 pub fn owner(window: HWND) -> u32 {
     let mut pid = 0;
     unsafe {
@@ -363,11 +342,11 @@ impl<'a> Shell<'a> {
     // Keep both observations for the trial. Explorer may still be
     // reporting the temporary value from an earlier handover.
     pub fn ready(&self) -> bool {
-        self.unchanged() && !multiple(self.fake) && self.answers(self.window, 180)
+        self.unchanged() && self.answers(self.window, 180)
     }
 
     pub fn save(&self) -> Option<(bool, bool)> {
-        let win = self.bar().filter(|&w| self.answers(w, 180) && !multiple(self.fake))?;
+        let win = self.bar().filter(|&w| self.answers(w, 180))?;
         let before = self.state(win, None);
         // Rocker only ever turns auto-hide on. Once Windows has it off
         // again an old, unconfirmed return has no claim on this take.

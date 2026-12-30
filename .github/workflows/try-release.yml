@@ -125,7 +125,7 @@ jobs:
                   f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(lines)) + part(b"IEND", b""))
               return len({b[i:i + 4] for i in range(0, len(b), 4)})
 
-          PRIVATE = re.compile(r"Lights and mouse|All lights|^Theme$|^Jobs\b|Colour match|BlackWidow|G502|Goliathus|PRIME Z790|Memory lights|Motherboard|Mousemat")
+          PRIVATE = re.compile(r"^Jobs\b|Open Running now instead of Task Manager|Exit Steam after I close its window")
           READ = """Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $all = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
@@ -152,6 +152,7 @@ jobs:
               sys.exit(3)
 
           print(subprocess.run([os.path.join(os.path.dirname(exe), "rocker-cli.exe"), "--version"], capture_output=True, text=True).stdout.strip())
+          say(os.path.isfile(os.path.join(os.path.dirname(exe), "rocker-dock.exe")), "the optional taskbar is in the package")
           say(not rockers(), "no Rocker is running before the start")
           started = []
           try:
@@ -179,7 +180,7 @@ jobs:
                       u.PostMessageW(x, 0x10, None, None)
                   say(until(lambda: not windows(), 20), f"{tool}: it closed")
                   time.sleep(1)
-              # Every page by its number, with the window closed each time. A public copy never shows a page or a device that isn't in it.
+              # This fresh profile has no jobs.json and no private integrations.
               for n in range(-1, 13):
                   began = time.monotonic()
                   started.append(subprocess.Popen([exe, "--window", str(n)]))
@@ -197,6 +198,9 @@ jobs:
                       say(len(seen) > 8, f"page {n}, {when}: {len(seen)} words were read")
                       private = sorted({s for s in seen if PRIVATE.search(s)})
                       say(not private, f"page {n}, {when}: nothing private is in it {private or ''}")
+                      if n in (0, 4):
+                          expected = "Lights and mouse" if n == 0 else "Theme"
+                          say(expected in seen, f"page {n}: {expected} is available")
                       if when != "opened":
                           say("General" not in seen and any("Everything" in s or "No apps to adjust" in s for s in seen),
                               f"page {n}: Quick controls, the page before it, is under Settings")

@@ -64,9 +64,6 @@ struct Handle(HANDLE);
 
 impl Handle {
     fn open(path: &[u16], access: u32, flags: u32) -> Result<Handle> {
-        if !crate::PRIVATE_BUILD {
-            return Err(Error::Refused("Device controls are unavailable in this build".into()));
-        }
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
         let h = unsafe { CreateFileW(path.as_ptr(), access, share, null(), OPEN_EXISTING, flags, null_mut()) };
         if h == INVALID_HANDLE_VALUE { Err(last_error("opening the device")) } else { Ok(Handle(h)) }
@@ -84,7 +81,6 @@ pub fn enumerate() -> Vec<HidInfo> {
     if let Some(stand_ins) = fake::enumerate() {
         return stand_ins;
     }
-    if !crate::PRIVATE_BUILD { return Vec::new(); }
     let mut out = Vec::new();
     unsafe {
         let mut guid = std::mem::zeroed();

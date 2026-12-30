@@ -3,6 +3,9 @@
 //! back when the wide layout leaves that screen, when that screen is unplugged, and when Rocker closes. If Rocker was ended before
 //! it could, the tray puts it back.
 //!
+//! Rocker's taskbar can be on the main screen at the same time. It has turned auto-hide on already, for every screen, so there's
+//! nothing to do then. When it gives the bar back, this takes it again.
+//!
 //! Decision (29 December 2026): this uses Windows' own auto-hide, and never hides a window that isn't ours. So nothing Rocker does
 //! or fails to do can leave him without a bar.
 
@@ -194,7 +197,7 @@ pub fn rescue_soon(home: &Path) {
     let _ = std::thread::Builder::new().name("put the bar back".into()).spawn(move || rescue(&home));
 }
 
-/// The dock is about to take the bar, and there's only one screen. What's still to be put back becomes the dock's to put back, so
+/// The dock is about to take the bar. What's still to be put back becomes the dock's to put back, so
 /// there's never more than one note of how he had it.
 pub fn hand_over(home: &Path) {
     let Some(before) = Before::read(home) else { return };
@@ -212,14 +215,27 @@ enum Ask {
 /// Does what was asked last, on a thread that only exists once the wide layout has filled a second screen.
 fn work(bar: &dyn Bar, home: &Path, asks: &Receiver<Ask>, settle: Duration, again: Duration, tell: &dyn Fn(&str)) {
     let (mut want, mut left, mut wait) = (false, 0u32, None::<Duration>);
+    // Whether the dock had the bar at the last look. Only while this wants it too, so it costs one look at a file now and then.
+    let mut docked = false;
+    // Its own note was there. The dock takes that note over, so without it a dock came, even one that has gone again since.
+    let mut noted = false;
     loop {
         let ask = match wait {
             Some(time) => asks.recv_timeout(time),
             None => asks.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match ask {
-            // A window being moved between screens, or a screen coming on, changes its mind a few times.
-            Ok(Ask::Want(now)) => (want, left, wait) = (now, 30, Some(settle)),
+            // A window being moved between screens, or a screen coming on, changes its mind a few times. Every change makes Windows lay
+            // out each window on every screen again. So giving the bar back waits longer: on 29 December 2026 it went back and away
+            // again within a second, three times in sixteen minutes.
+            Ok(Ask::Want(now)) => {
+                if now && !want && left == 30 && noted && home.join(MARKER).exists() {
+                    // It was never given back, so there's nothing to take.
+                    (want, left, wait) = (true, 0, Some(again * 3));
+                    continue;
+                }
+                (want, left, wait) = (now, 30, Some(if now { settle } else { settle * 5 }));
+            }
             Ok(Ask::Leave(done)) => {
                 if put_back(bar, home, false) == Went::Again { tell("Windows’ taskbar setting isn’t back yet. The tray will try again."); }
                 let _ = done.send(());
@@ -230,9 +246,23 @@ fn work(bar: &dyn Bar, home: &Path, asks: &Receiver<Ask>, settle: Duration, agai
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
+                let dock = home.join(wire::MARKER).exists();
+                if want && dock {
+                    if !docked { tell("ok Rocker’s taskbar has Windows’ sliding away already"); }
+                    (docked, left, wait) = (true, 30, Some(again * 3));
+                    continue;
+                }
+                // Nothing changed. Only a dock that came and went is news.
+                if want && !docked && left == 0 && !(noted && !home.join(MARKER).exists()) {
+                    wait = Some(again * 3);
+                    continue;
+                }
+                docked = false;
                 let went = if want { take(bar, home) } else { put_back(bar, home, false) };
                 left = left.saturating_sub(1);
-                wait = (went == Went::Again && left > 0).then_some(again);
+                wait = (went == Went::Again && left > 0).then_some(again).or_else(|| want.then_some(again * 3));
+                if went == Went::Done { left = 0; }
+                noted = home.join(MARKER).exists();
                 match (went, want) {
                     (Went::Done, true) => tell("ok Windows’ taskbar slides away while Rocker fills the second screen"),
                     (Went::Done, false) => tell("ok Windows’ taskbar setting is back as it was"),
@@ -279,6 +309,11 @@ pub fn look(window: HWND, wide: bool) {
         });
         let _ = asks.send(Ask::Want(want));
     });
+}
+
+/// Explorer started again. The new one hasn't been told about the window.
+pub fn explorer_is_new(window: HWND) {
+    if WANTED.with(Cell::get) { full(window, true); }
 }
 
 /// Windows keeps its bar, and the strip that calls it up, under a window it has been told is full screen. Hiding the window ends that

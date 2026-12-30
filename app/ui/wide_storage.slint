@@ -30,7 +30,7 @@ component DiskChart inherits Rectangle {
         width: max(0px, beside.x - self.x - 16px);
         height: 68px;
         colour: Disk.reading && root.slow ? T.soft : T.ink;
-        text: Disk.reading && root.slow ? "Still reading saved scans." : Disk.reading && root.n == 0 ? "" : Disk.sentence;
+        text: Disk.reading && root.slow ? "Still reading saved scans." : Disk.reading && root.n == 0 ? "" : Disk.chart-heading;
         accessible-role: text;
         accessible-label: self.text;
         accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;

@@ -74,9 +74,10 @@ impl Engine {
         let show = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             panic_log.line(&format!("CRASH {info}"));
+            crate::log::flush();
             show(info);
         }));
-        if crate::PRIVATE_BUILD || crate::fake::on() { let _ = settings::pending(&home); }
+        let _ = settings::pending(&home);
         Engine { home, log }
     }
 
@@ -199,8 +200,8 @@ impl Engine {
     /// A window uses `live` instead, which holds the devices open.
     pub fn set_lights(&self, look: &Look) -> Vec<(LightId, Outcome)> {
         let wanted = LightId::ALL.into_iter().filter_map(|id| Some((id, look.get(id)?))).filter(|&(id, _)| {
-            is_offered(id) || ((crate::PRIVATE_BUILD || crate::fake::on()) && (self.settings().is_ok_and(|s| s.last.ram.is_some())
-                || LightId::ALL.into_iter().all(|i| i == id || look.get(i).is_none())))
+            is_offered(id) || self.settings().is_ok_and(|s| s.last.ram.is_some())
+                || LightId::ALL.into_iter().all(|i| i == id || look.get(i).is_none())
         });
         let (hids, mut set) = (hid::enumerate(), Vec::new());
         let done = wanted

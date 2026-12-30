@@ -27,25 +27,6 @@ fn id(card: i32) -> &'static str {
     usize::try_from(card).ok().and_then(|n| THEMES.get(n)).map_or(OWN, |t| t.id)
 }
 
-fn preview_program<T>(seen: &std::cell::Cell<bool>, fake: bool, read: impl FnOnce() -> Option<T>) -> Option<T> {
-    if seen.replace(true) || fake { None } else { read() }
-}
-
-/// A program of his that plays sound, for the volume in the preview: its name, and its own picture. Read from its file.
-fn a_program() -> Option<(&'static str, Image)> {
-    let folder = |name: &str| std::env::var(name).unwrap_or_default();
-    let known = [
-        ("Spotify", format!("{}/Spotify/Spotify.exe", folder("APPDATA"))),
-        ("Firefox", format!("{}/Mozilla Firefox/firefox.exe", folder("ProgramFiles"))),
-        ("Steam", format!("{}/Steam/steam.exe", folder("ProgramFiles(x86)"))),
-        ("Edge", format!("{}/Microsoft/Edge/Application/msedge.exe", folder("ProgramFiles(x86)"))),
-    ];
-    known.into_iter().find_map(|(name, file)| {
-        let p = desk_tools::program::picture(&file, 0, 44)?;
-        Some((name, Image::from_rgba8_premultiplied(SharedPixelBuffer::clone_from_slice(&p.rgba, p.size as u32, p.size as u32))))
-    })
-}
-
 impl Editor {
     /// Fill the page. Only when what it shows has changed, because its pictures are drawn again each time.
     pub(super) fn show_theme(&self, ui: &DeskWindow) {
@@ -92,14 +73,6 @@ impl Editor {
         (theme.set_background_hue(bh), theme.set_background_sat(bs), theme.set_accent_hue(ah), theme.set_accent_sat(a_s));
         theme.set_version(theme.get_version().wrapping_add(1));
         *self.theme_shown.borrow_mut() = Some((chosen, dark));
-    }
-
-    /// The first time the page is opened: the program in its preview. Nothing is read from the drive before that.
-    pub fn theme_opened(&self, ui: &DeskWindow) {
-        let theme = ui.global::<Theme>();
-        if let Some((name, picture)) = preview_program(&self.theme_seen, desk_control::fake::on(), a_program) {
-            (theme.set_app(picture), theme.set_app_name(name.into()), theme.set_has_app(true));
-        }
     }
 
     /// One of our own icons, in a card's theme or the one that's on, this many pixels across.
@@ -227,19 +200,4 @@ impl Editor {
 
 fn recolour(theme: &mut Chosen, which: i32, to: Rgb) {
     if which == 1 { theme.recolour(Some(to), None) } else { theme.recolour(None, Some(to)) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::preview_program;
-    use std::cell::Cell;
-
-    #[test]
-    fn theme_fixture_keeps_the_placeholder_without_reading_an_app() {
-        let unexpected = || -> Option<&'static str> { panic!("looked up an installed program") };
-        assert_eq!(preview_program(&Cell::new(false), true, unexpected), None);
-        let seen = Cell::new(false);
-        assert_eq!(preview_program(&seen, false, || Some("sample")), Some("sample"));
-        assert_eq!(preview_program(&seen, false, unexpected), None);
-    }
 }

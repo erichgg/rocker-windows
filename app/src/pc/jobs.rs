@@ -1,8 +1,7 @@
 //! What the agents are working on: which chat a program belongs to, and what's running or waiting for it.
 //!
-//! Another tool on this PC knows that and prints it (the format is "The jobs format", version 1, in its own README). Its
-//! command is in settings.json as `jobs_command`, and without one the page is just as it was. It's only asked while the page
-//! is open. The names of chats are private, so they're shown and never written down.
+//! Public builds read a timestamped version 1 report from jobs.json in the profile. Private builds
+//! request one from the configured jobs_command. Reports stay local.
 
 use std::collections::{BTreeMap, HashSet};
 

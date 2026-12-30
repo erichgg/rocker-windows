@@ -1,11 +1,12 @@
 //! From the window rules to what the dock shows: each cell's name and face, and how long to wait for quiet. Plain
 //! facts in and out, so tests need no Windows.
 
+pub use crate::called::{icon_names, name_from_path};
 use crate::group::{Group, Pin};
-use crate::list::{News, Seen};
+use crate::list::News;
 use crate::look::Mark;
 use crate::model::{App, Face, Win};
-use crate::pins::{APPS, EXPLORER_ID};
+use crate::pins::EXPLORER_ID;
 
 /// How long nothing must have been said before the dock works things out again: Windows sends its news in floods
 /// while a window is dragged.
@@ -67,38 +68,6 @@ pub fn ours(app_id: &str, exe: &str, open: &str) -> Option<Mark> {
     }
 }
 
-/// What to ask the shell for a cell's icon, the best first: the app by its ID, its program, then what the pin opens.
-/// A shortcut comes last because the shell may draw its little arrow on the icon.
-pub fn icon_names(pin: Option<&Pin>, first: Option<&Seen>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut add = |name: String| {
-        if !name.is_empty() && !name.ends_with('\\') && !out.contains(&name) {
-            out.push(name);
-        }
-    };
-    if let Some(p) = pin {
-        add(format!("{APPS}{}", p.app_id));
-        add(p.exe.clone());
-        add(p.open.clone());
-    }
-    if let Some(w) = first {
-        add(format!("{APPS}{}", w.app_id));
-        add(w.exe.clone());
-    }
-    out
-}
-
-/// A name from a program's path when nothing better is known: `c:\tools\paint shop.exe` gives "Paint shop".
-pub fn name_from_path(exe: &str) -> String {
-    let file = exe.rsplit('\\').next().unwrap_or(exe);
-    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let mut letters = stem.chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => String::new(),
-    }
-}
-
 /// The dock's apps from its cells. `name` and `face` are asked once for each cell, and may look things up.
 pub fn apps(pins: &[Pin], groups: &[Group], mut name: impl FnMut(&Group, Option<&Pin>) -> String, mut face: impl FnMut(&Group, Option<&Pin>) -> Face) -> Vec<App> {
     groups
@@ -122,8 +91,8 @@ pub fn apps(pins: &[Pin], groups: &[Group], mut name: impl FnMut(&Group, Option<
 mod tests {
     use super::*;
     use crate::group::groups;
-    use crate::list::List;
     use crate::list::tests::Made;
+    use crate::list::{List, Seen};
 
     #[test]
     fn a_flood_is_waited_out_but_never_for_long() {

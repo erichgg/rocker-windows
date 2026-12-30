@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellItem, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromIDList, SHGetKnownFolderPath, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, ShellLink};
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
-use crate::group::Pin;
+use super::group::Pin;
 
 /// The shell's own place for File Explorer, which is what Windows' pin of it opens.
 const FILE_EXPLORER: &str = "::{52205FD8-5DFB-447D-801A-D0B52F2E83E1}";
@@ -192,6 +192,33 @@ pub fn from_text(text: &str) -> Option<Vec<Pin>> {
     Some(all.as_array()?.iter().map(|v| Pin { name: word(v, "name"), app_id: word(v, "app_id"), exe: word(v, "exe"), open: word(v, "open") }).filter(|p| !p.open.is_empty()).collect())
 }
 
+pub fn for_window(name: &str, first: &super::list::Seen) -> Option<Pin> {
+    let open = if first.app_id.is_empty() { first.exe.clone() } else { format!("{APPS}{}", first.app_id) };
+    (!open.is_empty()).then(|| Pin { name: name.into(), app_id: first.app_id.clone(), exe: first.exe.clone(), open })
+}
+
+/// Both Quick and the dock can change the order. Serialize writers and refuse to replace a list that changed under a tap.
+pub fn save(folder: &Path, before: &[Pin], next: &[Pin]) -> std::io::Result<()> {
+    use std::{fs, io::{Error, ErrorKind, Write}};
+    fs::create_dir_all(folder)?;
+    let lock = fs::File::options().create(true).truncate(false).write(true).open(folder.join("dock-pins.lock"))?;
+    lock.try_lock().map_err(Error::from)?;
+    let file = folder.join("dock-pins.json");
+    match fs::read_to_string(&file) {
+        Ok(text) if from_text(&text).as_deref() == Some(before) => {}
+        Ok(_) => return Err(Error::other("Taskbar pins changed or could not be read")),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let temp = folder.join(format!("dock-pins.json.{}.tmp", std::process::id()));
+    let mut out = fs::File::create_new(&temp)?;
+    let result = out.write_all(to_text(next).as_bytes()).and_then(|_| out.sync_all());
+    drop(out);
+    let result = result.and_then(|_| fs::rename(&temp, file));
+    if result.is_err() { let _ = fs::remove_file(temp); }
+    result
+}
+
 /// The dock's pins: its own file if there is one, and otherwise Windows' pins, written to that file so they're read
 /// from Windows only this once. With no folder they're read from Windows and kept nowhere.
 pub fn load(folder: Option<&Path>, windows: impl FnOnce() -> Vec<Pin>) -> Vec<Pin> {
@@ -202,8 +229,10 @@ pub fn load(folder: Option<&Path>, windows: impl FnOnce() -> Vec<Pin>) -> Vec<Pi
     }
     let pins = windows();
     // A file that exists but can't be read is left alone, so nothing of his is overwritten.
-    if !file.exists() && std::fs::create_dir_all(folder).is_ok() {
-        let _ = std::fs::write(&file, to_text(&pins));
+    if !file.exists() && save(folder, &pins, &pins).is_err()
+        && let Some(other) = std::fs::read_to_string(&file).ok().and_then(|text| from_text(&text))
+    {
+        return other;
     }
     pins
 }
@@ -317,7 +346,7 @@ mod tests {
     #[test]
     #[ignore]
     fn this_pcs_pins_can_be_read() {
-        let _com = crate::apps::Com::new();
+        let _com = super::super::apps::Com::new();
         let blob = read_favorites().unwrap_or_default();
         let (items, pins) = (parse_favorites(&blob).len(), from_windows());
         println!("{items} items in Windows' value, {} read as pins, {} with an app ID, {} with a program", pins.len(), pins.iter().filter(|p| !p.app_id.is_empty()).count(), pins.iter().filter(|p| !p.exe.is_empty()).count());

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use desk_clipboard::Clipboard;
-use desk_control::PRIVATE_BUILD;
 use desk_control::engine::{Engine, Outcome};
 use desk_control::error::Result;
 use desk_control::look::{Colour, Effect, Look, LightId};
@@ -133,7 +132,6 @@ impl desk_search::Host for Things {
             thing("settings", "Settings", "Rocker", "Open", "rocker preferences", "settings"),
             Thing { memory: true, ..thing("memory", "What's eating memory", "Running now", "Show", "ram slow leak task manager processes using", "memory-stick") },
         ];
-        if !PRIVATE_BUILD { return all; }
         all.push(thing("off", "Lights off", "Rocker", "Turn off", "rgb dark keyboard turn", "lightbulb-off"));
         for (name, look) in self.engine.settings().unwrap_or_default().looks.iter() {
             let one = thing(&format!("look:{name}"), &format!("{name} look"), "Rocker", "Put on", "lights colour rgb", "palette");
@@ -144,7 +142,7 @@ impl desk_search::Host for Things {
 
     fn run(&self, id: &str) -> std::result::Result<(), String> {
         match id {
-            "off" if PRIVATE_BUILD => failed(self.engine.lights_off()),
+            "off" => failed(self.engine.lights_off()),
             "settings" => {
                 crate::tray::ask("setup");
                 Ok(())
@@ -154,7 +152,7 @@ impl desk_search::Host for Things {
                 Ok(())
             }
             _ => match id.strip_prefix("look:") {
-                Some(name) if PRIVATE_BUILD => failed(self.engine.use_look(name)),
+                Some(name) => failed(self.engine.use_look(name)),
                 _ => Err("This Rocker action is no longer available.".into()),
             },
         }
@@ -653,7 +651,7 @@ impl Helpers {
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(self.window, crate::tray::dock_session::DOCK_STATUS, 1, 0); }
         }
         // In a test these are the made-up microphones, as they are for the icon.
-        let ears = PRIVATE_BUILD && red && self.mic.is_none();
+        let ears = red && self.mic.is_none();
         if ears && self.ears.is_none() {
             let (to, window) = (self.engine.clone(), self.window as isize);
             let log: desk_mic::Log = Arc::new(move |line| to.log().line(line));

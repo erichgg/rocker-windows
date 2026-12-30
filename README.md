@@ -2,7 +2,7 @@
 
 # Rocker for Windows
 
-**Rocker is free.** It brings nine tools together in one Windows app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
+**Rocker is free.** It brings Windows desktop tools together in one app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
 
 ## [Download Rocker for Windows](../../releases/latest/download/Rocker-Setup.exe)
 
@@ -28,13 +28,15 @@ Click Rocker's icon by the clock with either mouse button to open **Quick contro
 
 ## A layout for wide touch screens
 
-Put Rocker on a wide, low touch screen, such as a 2560 by 720 one, and make the window full size. Every page changes to a layout with targets big enough for a finger.
+Put Rocker on a wide, low touch screen, such as a 2560 by 720 one, and make the window full size. On **Quick**, tap an open app to switch to it, or tap a pinned app to start it. For an app with several windows, choose the window you want. Open its three-dot menu to start a new window, change its pin, or close the group.
+
+The top row opens Start, the window switcher, the desktop, hidden icons, the calendar, and notifications. Drag the sound or brightness anywhere along its row. Tap the arrow beside Sound for individual app volumes.
 
 ![The wide layout: Quick controls, Running now, Search, and Clipboard history on wide screens](docs/wide.png)
 
 ## What's in it
 
-The window opens on **Running now**. The list on the left starts with **Search** and **Clipboard history**. **Settings** is at the bottom. In a narrow window, point to an icon to see its name.
+The window first opens on **Running now**. The list on the left starts with **Quick controls**, **Search**, and **Installed apps** when enabled. **Settings** is at the bottom. In a narrow window, point to an icon to see its name.
 
 | Tool | Where to start |
 |---|---|
@@ -54,7 +56,17 @@ In **Settings > Shortcuts**, you can also turn on **Clipboard history with Win+V
 
 The same page lets you set a shortcut to switch sound outputs and turn on file previews. With previews on, select a file in File Explorer or on the desktop. Press Space to preview it and Space again to close it.
 
-The public build leaves out lights, mouse controls, Jobs, and the Theme page. The installer skips the dock and starter. It leaves Ctrl+Shift+Esc alone. No personal profiles ship with the source.
+## Taskbar and controls
+
+**Settings > General** lets you switch to **Rocker’s taskbar** and back. Windows keeps its taskbar by default. Leave `rocker-dock.exe` beside Rocker. A watcher restores Windows’ taskbar if Rocker stops unexpectedly. If Windows hasn't confirmed the restore, the installer keeps the current programs so you can retry. Ctrl+Shift+Esc still opens Task Manager.
+
+Open **Theme** to change colours and text size. **Lights and mouse** supports specific USB devices. The keyboard and mousemat use IDs `1532:0293` and `1532:0C02`, the motherboard controller uses `0B05:19AF`, and the G502 X mouse uses `046D:C099`. Memory lights need a compatible helper already installed. The installer adds no driver.
+
+## Jobs
+
+Jobs appears when you open the window with a `jobs.json` report beside `settings.json`. For an installed copy that's `%LOCALAPPDATA%\Rocker`. Rocker reads the file while the page is open. It doesn't start a queue or run commands from the report.
+
+Have your queue replace the file with UTF-8 JSON at least every 20 seconds. Use `version` 1, `at` in Unix seconds, and a `jobs` array. Each row needs a unique `id` and a `state` of `running` or `waiting`. Send an empty array when the queue is empty. Rocker marks the last reading as old if the file disappears or stops updating. See the [report fields and examples](app/src/pc/jobs.rs).
 
 ## Install
 
@@ -73,6 +85,18 @@ Rocker isn't signed, so Windows may say it protected your PC. If you trust the d
 
 **To check the download,** compare `Get-FileHash .\Rocker-Setup.exe` with the line for it in the release's `SHA256SUMS`. For a script, `Rocker-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES` installs it with no window of its own, and ends with 0 when it worked. Run it as the person who'll use Rocker. Windows still asks, unless it's started as an administrator.
 
+## Install from the ZIP
+
+Download `rocker-windows-0.4.0-x64.zip` and `SHA256SUMS` from the same release. In PowerShell, run `Get-FileHash .\rocker-windows-0.4.0-x64.zip` in the download folder. Check the result against the x64 ZIP entry in `SHA256SUMS`. Stop if the hashes differ.
+
+Choose **Extract All** in File Explorer. Open PowerShell in the extracted folder containing `README.txt` and `app`, then run the installer.
+
+```powershell
+powershell -NoProfile -File .\app\install.ps1 -NoBuild
+```
+
+Keep the extracted files together. The installer uses the app, the command-line tool, and the optional taskbar. Windows may ask for administrator approval.
+
 ## Build and install from source
 
 Use PowerShell on Windows with Rust for MSVC, the C++ build tools, and the Windows SDK installed. Run these commands from the repository root. Cargo may need to download dependencies on the first build.
@@ -84,7 +108,7 @@ powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app\install.
 
 Add `-BuildJobs 1` to the build command to use one Cargo worker. The second command previews the install without changing your system. Read `would_exit` and `needs` in its output.
 
-When you're ready, install the app and its command-line tool from the same folder. Windows may ask for administrator approval to install under `%ProgramFiles%\Rocker`. Rocker keeps settings and history in `%LOCALAPPDATA%\Rocker`.
+When you're ready, install the app, its command-line tool, and the optional taskbar from the same folder. Windows may ask for administrator approval to install under `%ProgramFiles%\Rocker`. Rocker keeps settings and history in `%LOCALAPPDATA%\Rocker`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -NoBuild

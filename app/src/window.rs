@@ -16,6 +16,7 @@ mod helpers;
 mod last_word;
 mod launchers;
 mod mouse_tab;
+mod open_apps;
 mod panel;
 mod pickers;
 // Files called private-* never go in the public copy. See public/export.ps1.
@@ -150,8 +151,7 @@ fn main() {
         // The tray also says when he asked, and then "last" is no page in particular.
         Some("--window") => window(None, std::env::args().nth(2).filter(|page| page != "last").map(|page| match page.as_str() {
             "pc" => 1,
-            "jobs" if PRIVATE_BUILD => tray::JOBS_TAB,
-            "jobs" => wrong_use("--window jobs"),
+            "jobs" => tray::JOBS_TAB,
             // From the tray, any other page by its number.
             page => page.parse().unwrap_or(0),
         }), std::env::args().nth(3).and_then(|at| at.parse().ok()), main_ms),
@@ -211,8 +211,13 @@ fn main() {
             }
             std::process::exit(done.is_err() as i32)
         }
-        Some("--restore-taskbar") if PRIVATE_BUILD => {
-            let ok = std::env::args_os().nth(2).is_some_and(|folder| tray::dock_session::rescue(std::path::Path::new(&folder)));
+        // "all" is from install.ps1, once the tray has gone: the auto-hide that the wide layout turned on goes back too.
+        Some("--restore-taskbar") => {
+            let all = std::env::args_os().nth(3).is_some_and(|arg| arg == "all");
+            let ok = std::env::args_os().nth(2).is_some_and(|folder| {
+                let folder = std::path::Path::new(&folder);
+                tray::dock_session::rescue(folder) & (!all || edge_bar::rescue(folder))
+            });
             std::process::exit(!ok as i32)
         }
         Some("--quit") => std::process::exit(!tray::quit() as i32),
@@ -263,12 +268,13 @@ fn main() {
         // A switch there isn't must never open his window: whoever sent it meant something else.
         Some(other) => wrong_use(other),
     }
+    desk_control::log::flush();
 }
 
 /// Every way this program is started, by a person, by Windows, by `install.ps1`, or by itself.
 #[cfg(not(feature = "jobs"))]
 const USAGE: &str = "Rocker.exe                     open the window, on the page it was on last
-Rocker.exe --open <tool>       open one tool: pc, disk, apps, search, clipboard, volume, or mic
+Rocker.exe --open <tool>       open one tool: pc, jobs, disk, apps, search, clipboard, volume, or mic
 Rocker.exe --tray              start by the clock, with no window
 Rocker.exe --sign-in           start by the clock if enabled
 Rocker.exe --quit              end the copy by the clock
@@ -425,10 +431,10 @@ const HISTORY: i32 = 10;
 
 // Also covers requests from an existing tray or a registered window message.
 fn tab_for_build(tab: i32) -> i32 {
-    if matches!(tab, 1..=3 | QUICK | FIND | HISTORY | tray::SEARCH_TAB | tray::SETTINGS_TAB) || PRIVATE_BUILD && matches!(tab, 0 | 4 | tray::JOBS_TAB) { tab } else { 1 }
+    if matches!(tab, 0..=4 | QUICK | FIND | HISTORY | tray::SEARCH_TAB | tray::SETTINGS_TAB | tray::JOBS_TAB) { tab } else { 1 }
 }
 
-/// The page the window is on. Every change of it goes through here, so the public build never comes up on a private one.
+/// Validate page numbers from saved state and other processes.
 fn set_page(desk: &Desk, page: i32) { desk.set_top(tab_for_build(page)); }
 
 /// Whether a new window comes up on Running now. In the public build that's also the page under Settings, so it has to be running.
@@ -438,11 +444,14 @@ fn starts_on_pc(tab: i32) -> bool {
 
 #[cfg(all(test, not(feature = "jobs")))]
 #[test]
-fn public_navigation_defaults_to_this_pc_and_rejects_private_tabs() {
-    for tab in [-1, 0, 4, tray::JOBS_TAB, i32::MAX] {
+fn public_navigation_defaults_to_this_pc_and_restores_available_pages() {
+    assert_eq!(last_page(None, false, true), 1);
+    assert_eq!(last_page(Some("jobs"), false, true), 1);
+    assert_eq!(last_page(Some("jobs"), true, true), tray::JOBS_TAB);
+    for tab in [-1, i32::MAX] {
         assert_eq!(tab_for_build(tab), 1);
     }
-    for tab in [1, 2, 3, QUICK, tray::SEARCH_TAB, tray::SETTINGS_TAB] {
+    for tab in [0, 1, 2, 3, 4, tray::JOBS_TAB, QUICK, tray::SEARCH_TAB, tray::SETTINGS_TAB] {
         assert_eq!(tab_for_build(tab), tab);
     }
 }
@@ -470,7 +479,7 @@ fn page_name(ui: &DeskWindow) -> &'static str {
 /// The page he was on last, or the usual first one when it isn't in his list now.
 fn last_page(name: Option<&str>, jobs: bool, apps: bool) -> i32 {
     let last = PAGES.iter().find(|page| Some(page.0) == name).map(|page| page.1);
-    tab_for_build(last.filter(|&tab| (tab != tray::JOBS_TAB || jobs) && (tab != 3 || apps)).unwrap_or(0))
+    tab_for_build(last.filter(|&tab| (tab != tray::JOBS_TAB || jobs) && (tab != 3 || apps)).unwrap_or(if PRIVATE_BUILD { 0 } else { 1 }))
 }
 
 /// The window, or the small panel over the tray icon at `panel`. They're one program with one set of lights
@@ -504,14 +513,13 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     steps::at("settings");
     // Settings and its search switch open over a page, and that's the one he was on too.
     let over = asked.filter(|tab| matches!(*tab, tray::SEARCH_TAB | tray::SETTINGS_TAB));
+    #[cfg(feature = "jobs")]
+    let has_jobs = settings.as_ref().is_ok_and(|s| !s.jobs_command.is_empty());
+    #[cfg(not(feature = "jobs"))]
+    let has_jobs = this_pc::jobs_file(engine.home()).is_some();
     let first_tab = asked.filter(|_| over.is_none()).unwrap_or_else(|| {
-        // Only his own build has the setting.
-        #[cfg(feature = "jobs")]
-        let jobs = settings.as_ref().is_ok_and(|s| !s.jobs_command.is_empty());
-        #[cfg(not(feature = "jobs"))]
-        let jobs = false;
         let apps = settings.as_ref().is_ok_and(|s| s.show_apps());
-        last_page(remember::Kept::read(engine.home()).page.as_deref(), jobs, apps)
+        last_page(remember::Kept::read(engine.home()).page.as_deref(), has_jobs, apps)
     });
     let on_pc = starts_on_pc(first_tab);
     let page = panel.is_none().then(|| {
@@ -521,7 +529,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
         #[cfg(not(feature = "jobs"))]
         let jobs = Vec::new();
         let watch = known.filter(|_| PRIVATE_BUILD).and_then(|s| s.watch_file.clone());
-        ThisPc::start(engine.home().to_path_buf(), watch, jobs, on_pc)
+        ThisPc::start(engine.home().to_path_buf(), watch, jobs, has_jobs, on_pc)
     });
     steps::at("reader");
     let ui = match panel::dress(panel.is_some()).and_then(|_| DeskWindow::new()) {
@@ -549,8 +557,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     panel::follow_theme(&ui, panel.is_some());
     steps::at("theme");
     let known = settings.clone().unwrap_or_default();
-    #[cfg(feature = "jobs")]
-    ui.global::<Pc>().set_has_jobs(!known.jobs_command.is_empty());
+    ui.global::<Pc>().set_has_jobs(has_jobs);
     let known_share = known.list_share;
     let home = engine.home().to_path_buf();
     let scans = scans(&home, known.disk_scans.clone());
@@ -563,7 +570,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     let closed = desk_control::session::closer();
     let live = {
         let (ui, jobs, log) = (ui.as_weak(), jobs.clone(), log.clone());
-        Live::for_window(LightId::ALL.map(|id| (known.last.get(id).cloned(), known.setup(id))), move |event| {
+        Live::start(LightId::ALL.map(|id| (known.last.get(id).cloned(), known.setup(id))), move |event| {
             match &event {
                 Event::Settled { id, light, result } => drop(jobs.send(Job::Settled(*id, light.clone(), result.clone()))),
                 Event::Unread { why } => log(&format!("the memory lights weren't read: {why}")),
@@ -580,7 +587,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     connect(&ui, &editor);
     desk.set_dock_available(tray::dock_available());
     #[cfg(feature = "try")]
-    if PRIVATE_BUILD && desk_control::fake::on() {
+    if desk_control::fake::on() {
         desk.set_dock_available(std::env::var_os("TRY_NO_DOCK").is_none());
     }
     if desk.get_dock_available() {
@@ -596,6 +603,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     steps::at("editor");
     let radios = radios::connect(&ui);
     screens::connect(&ui);
+    let open_apps = open_apps::Page::connect(&ui, &home);
     steps::at("radios");
     if panel.is_none() {
         background_priority::connect(&ui, &home);
@@ -703,9 +711,6 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
             set_page(&desk, n);
             if n == 1 && !jobs && ui.global::<Pc>().get_page() == "jobs" {
                 ui.global::<Pc>().invoke_page_picked("apps".into());
-            }
-            if n == 4 {
-                theme.theme_opened(&ui);
             }
             // Route before waking the worker so returning to Performance
             // doesn't restart a Jobs read that was cancelled on departure.
@@ -818,7 +823,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
         let Some(ui) = window.upgrade() else { return };
         let desk = ui.global::<Desk>();
         if !visible && !desk.get_dock_upgrade().is_empty() { desk.set_dock_upgrade("".into()); }
-        if PRIVATE_BUILD && following != visible {
+        if following != visible {
             following = visible;
             follow.send(Job::QuickVisible(visible));
         }
@@ -852,7 +857,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     });
     if panel.is_some() { desk.invoke_read_quick(true); }
     #[cfg(feature = "try")]
-    desk.set_dock_known(PRIVATE_BUILD);
+    desk.set_dock_known(true);
     let paused = Arc::new(AtomicBool::new(false));
     let worker = {
         let (ui, paused) = (ui.as_weak(), paused.clone());
@@ -888,7 +893,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
             let gone = minimized || panel.is_none() && !front && single::covered();
             let resumed = d.get_asleep() && !gone;
             d.set_asleep(gone);
-            // Quick in the wide layout has the memory on it.
+            // Quick in the wide layout has the open apps and three readings on it.
             let quick = panel.is_none() && top == QUICK && ui.global::<Wide>().get_on();
             let on_pc = top == 1 || quick;
             let away = gone || !matches!(top, 0 | QUICK);
@@ -902,6 +907,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
                 pause.live.pause(away);
                 if !away { pause.send(Job::LookAtMouse); }
             }
+            open_apps.seen(quick && !gone && d.get_panel() != "setup");
             if let Some(pc) = &pc {
                 pc.on_quick(quick);
                 pc.seen(on_pc && !gone);
@@ -1270,7 +1276,7 @@ fn settings_stamp(home: &std::path::Path) -> Option<(bool, std::time::SystemTime
 }
 
 fn work(engine: Engine, inbox: changes::Inbox<Job>, ui: Weak<DeskWindow>, paused: Arc<AtomicBool>, whole: bool) {
-    if PRIVATE_BUILD && let Some(names) = windows_lighting::in_the_way() {
+    if let Some(names) = windows_lighting::in_the_way() {
         let held = LightId::ALL.into_iter().filter(|id| names.split(" and ").any(|n| n == id.name())).collect();
         tell(&ui, move |ui, editor| editor.held_by_windows(ui, held));
     }
@@ -1281,7 +1287,7 @@ fn work(engine: Engine, inbox: changes::Inbox<Job>, ui: Weak<DeskWindow>, paused
     let mut quick = false;
     let (mut shown, mut edits, mut mouse_known, mut menu) = (None, 0, false, vec![]);
     loop {
-        if PRIVATE_BUILD && whole && !quick && !paused.load(Ordering::Relaxed) {
+        if whole && !quick && !paused.load(Ordering::Relaxed) {
             let mouse = only_looking(|| engine.mouse());
             // Its memory only changes from here, so it's read once each time it's plugged in.
             let memory = (mouse.is_ok() && !mouse_known).then(|| only_looking(|| engine.mouse_choices()));
@@ -1312,7 +1318,7 @@ fn work(engine: Engine, inbox: changes::Inbox<Job>, ui: Weak<DeskWindow>, paused
         let interval = if quick { Duration::from_millis(500) } else { Duration::from_secs(3) };
         // The mouse still needs live readings on Lights. Otherwise a file
         // change or an explicit job is the only reason to wake up.
-        let mouse = PRIVATE_BUILD && whole && !quick && !paused.load(Ordering::Relaxed);
+        let mouse = whole && !quick && !paused.load(Ordering::Relaxed);
         let changed = || stamp.is_none() || settings_stamp(engine.home()) != stamp;
         let first = match inbox.wait(&mut changes, (mouse || retry).then_some(interval), interval, changed) {
             Ok(job) => job,
@@ -1320,8 +1326,6 @@ fn work(engine: Engine, inbox: changes::Inbox<Job>, ui: Weak<DeskWindow>, paused
             Err(RecvTimeoutError::Disconnected) => return,
         };
         for job in std::iter::once(first).chain(inbox.0.try_iter()) {
-            // Public windows and panels only persist ordinary settings.
-            if !PRIVATE_BUILD && !matches!(job, Job::Edit(..) | Job::Stop) { continue; }
             match job {
                 Job::Stop => return,
                 Job::QuickVisible(on) => quick = on,

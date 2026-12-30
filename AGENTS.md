@@ -4,9 +4,9 @@ Use PowerShell from the repository root on Windows. Keep settings, shortcuts, hi
 
 Rocker is free. This source package uses [GPL-3.0-only](LICENSE). Keep [third-party notices](THIRD-PARTY.md) and the [font license](app/brand/font/OFL.txt) with the source.
 
-The public window opens on **Running now**. The side list starts with **Search**, **Clipboard history**, and **Quick controls**. Below them are **Running now**, **Storage**, **Installed apps**, and **Settings**. Narrow windows show icons with tooltips. Either mouse button on the tray icon opens **Quick controls** for volume and the optional microphone controls.
+The public window first opens on **Running now**. The side list starts with **Search**, **Clipboard history**, and **Quick controls**. The list also includes **Lights and mouse**, **Running now**, **Storage**, **Installed apps**, **Theme**, and **Settings**. **Jobs** appears when the profile contains a local queue report. Narrow windows show icons with tooltips. Either mouse button on the tray icon opens **Quick controls** for volume and the optional microphone controls.
 
-Keep clipboard history opt-in. Leave lights, mouse controls, Jobs, the Theme page, and shell replacement disabled. Keep profiles and local recordings out of the package.
+Keep clipboard history and Rocker's taskbar opt-in. Check device support before sending a command. Jobs reads a local report and never runs a command from settings. Keep profiles, reports, and local recordings out of the package.
 
 ## Build and test
 
@@ -18,7 +18,7 @@ python -I -X utf8 app\tests\agent_contract.py
 python -I -X utf8 app\tests\public_install.py
 ```
 
-The public build writes `rocker.exe` and `rocker-cli.exe` under `app\target\release`. The public installer excludes the dock and starter. Add `-BuildJobs 1` to limit Cargo to one worker.
+The public build writes `rocker.exe`, `rocker-cli.exe`, and `rocker-dock.exe` under `app\target\release`. The public installer leaves Ctrl+Shift+Esc alone. Add `-BuildJobs 1` to limit Cargo to one worker.
 
 The `-Walk` build puts test programs in `app\target\walk`. Both checks need Python 3.9 or later. Use the [command-line check](app/tests/agent_contract.py) and [installer check](app/tests/public_install.py) with stand-ins.
 

@@ -9,7 +9,7 @@
 //! The two sources are PixelPerch's (`src/taskbar/winwatch.rs` and `tasks.rs` at commit 0137615, MIT): the idea, and the
 //! table of message numbers in `shell_news`. The notice is in dock/COPIED.md.
 
-use crate::count::{Facts, counts};
+use super::count::{Facts, counts};
 
 /// One window that has a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]

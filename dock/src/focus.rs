@@ -1,6 +1,7 @@
 //! One outstanding click. Requests to another UI thread are asynchronous.
 //! Verify the resulting window state after the request, never in a wait loop.
 use super::*;
+use crate::real::{dialog, root};
 
 pub(in super::super) const CHECK: usize = 13;
 
@@ -36,17 +37,18 @@ fn owner(window: HWND) -> u32 {
     pid
 }
 
-fn root(window: HWND) -> HWND {
-    if window.is_invalid() { return window; }
-    let r = unsafe { GetAncestor(window, GA_ROOTOWNER) };
-    if r.is_invalid() { window } else { r }
-}
-
-fn dialog(window: HWND) -> HWND {
-    let popup = unsafe { GetLastActivePopup(window) };
-    if !popup.is_invalid() && root(popup) == root(window) && unsafe { IsWindowVisible(popup).as_bool() } {
-        popup
-    } else { window }
+/// Rocker's own window fills a screen that isn't the main one, and Windows has been told it's full screen there.
+pub fn fills_another_screen() -> bool {
+    let Some(window) = rocker(false) else { return false };
+    let mut at = RECT::default();
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // Safety: plain questions about a window, into structs of our own. One that's gone fails.
+    let known = unsafe {
+        !IsIconic(window).as_bool() && GetWindowRect(window, &mut at).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool()
+    };
+    known && screen.dwFlags & 1 == 0 && at.left <= screen.rcWork.left && at.top <= screen.rcWork.top
+        && at.right >= screen.rcWork.right && at.bottom >= screen.rcWork.bottom
 }
 
 fn rocker(fake: bool) -> Option<HWND> {

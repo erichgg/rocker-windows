@@ -44,8 +44,7 @@ component NowChart inherits Rectangle {
         height: 68px;
         accessible-role: text;
         accessible-label: self.text;
-        text: Pc.sentence;
-        colour: Pc.bad ? T.bad : T.ink;
+        text: Pc.chart-heading;
     }
     span := BigSeg { x: parent.width - self.width; y: 22px; options: ["Minute", "Hour", "Day"]; chosen: Pc.range; picked(n) => { Pc.range-picked(n); } }
     Rectangle {
@@ -190,18 +189,26 @@ component NowRow inherits Tap {
     tab-arrow(d) => { Pc.step(d); return true; }
     clicked => { Pc.chosen(root.one.name); }
     AppPicture { x: 22px; program: root.one.program; plain: root.one.plain; colour: root.fore; }
-    name := WBold { x: 92px; width: min(self.preferred-width, much.x - self.x - 44px); font-size: 26px; text: root.one.name; color: root.fore; }
+    name := WBold { x: 92px; width: min(self.preferred-width, max(0px, much.x - self.x - 44px)); font-size: 26px; text: root.one.name; color: root.fore; }
     // Its colour in the picture, when it has one of its own there.
     for band in Pc.bands: Rectangle { visible: band.name == root.one.name; x: name.x + name.width + 18px; width: 16px; height: 16px; border-radius: 5px; background: T.graph[band.colour]; }
     // The one the picture shows is the big one.
     much := WBold {
-        x: parent.width - 104px - self.width;
+        x: secondary.x - 22px - self.width;
         width: self.preferred-width;
         font-size: 26px;
         color: root.one.growing && !root.one.chosen ? T.bad : root.fore;
         text: Pc.metric == 0 ? root.one.memory.text : Pc.metric == 1 ? root.one.processor.text : Pc.metric == 2 ? root.one.graphics.text : root.one.files.text;
     }
-    W { x: parent.width - 98px; width: 76px; horizontal-alignment: right; font-size: 22px; color: root.less; text: Pc.metric == 0 ? root.one.processor.text : root.one.memory.text; }
+    secondary := W {
+        x: parent.width - self.width - 22px;
+        width: max(Pc.metric == 0 ? 76px : 116px, self.preferred-width);
+        horizontal-alignment: right;
+        font-size: 22px;
+        wrap: no-wrap;
+        color: root.less;
+        text: Pc.metric == 0 ? root.one.processor.text : root.one.memory.text;
+    }
 }
 
 component NowList inherits Rectangle {
@@ -302,9 +309,12 @@ component NowChosen inherits Rectangle {
     property <length> second: root.height - 128px;
     property <length> first: root.buttons == 2 ? root.height - 238px : root.second;
     property <length> head-end: Pc.under != "" ? 106px : 94px;
-    property <bool> one-line: big.preferred-width + say.preferred-width + 8px <= root.width;
-    property <length> after: Pc.big == "" && Pc.say == "" ? root.head-end + 10px
-        : root.one-line ? root.head-end + 54px : root.head-end + 36px + min(58px, say.preferred-height) + 14px;
+    property <string> headline: Pc.summary-in-row ? "" : Pc.big;
+    property <string> context: Pc.say;
+    property <bool> one-line: big.preferred-width + measure.preferred-width + 8px <= root.width;
+    property <length> extra: root.headline == "" ? 0px : 34px;
+    property <length> after: root.headline == "" && root.context == "" ? root.head-end + 10px
+        : root.one-line ? root.head-end + 54px : root.head-end + root.extra + min(84px, say.preferred-height) + 14px;
     property <length> end: root.buttons == 0 ? root.height - 32px : root.first - 24px;
     changed choice => {
         if (root.want-inside) { root.want-inside = false; }
@@ -344,10 +354,11 @@ component NowChosen inherits Rectangle {
         clicked => { root.inside = !root.inside; }
     }
 
-    big := WBold { visible: !root.asking && Pc.big != ""; x: 0px; y: root.head-end; width: min(self.preferred-width, root.width); height: 34px; font-size: 23px; text: Pc.big; color: Pc.say-bad ? T.bad : T.ink; }
-    say := W { visible: false; font-size: 23px; text: Pc.say; }
-    if !root.asking && root.one-line && Pc.say != "": WSoft { x: Pc.big == "" ? 0px : big.width + 8px; y: root.head-end; width: parent.width - self.x; height: 34px; font-size: 23px; text: Pc.say; }
-    if !root.asking && !root.one-line && Pc.say != "": WSoft { x: 0px; y: root.head-end + 34px; width: 100%; height: root.after - self.y - 10px; vertical-alignment: top; wrap: word-wrap; font-size: 23px; text: Pc.say; }
+    big := WBold { visible: !root.asking && root.headline != ""; x: 0px; y: root.head-end; width: min(self.preferred-width, root.width); height: 34px; font-size: 23px; text: root.headline; color: Pc.say-bad ? T.bad : T.ink; }
+    measure := W { visible: false; font-size: 23px; text: root.context; }
+    say := W { visible: false; width: root.width; wrap: word-wrap; font-size: 23px; text: root.context; }
+    if !root.asking && root.one-line && root.context != "": WSoft { x: root.headline == "" ? 0px : big.width + 8px; y: root.head-end; width: parent.width - self.x; height: 34px; font-size: 23px; text: root.context; }
+    if !root.asking && !root.one-line && root.context != "": WSoft { x: 0px; y: root.head-end + root.extra; width: 100%; height: root.after - self.y - 10px; vertical-alignment: top; wrap: word-wrap; font-size: 23px; text: root.context; }
 
     if !root.asking && !root.list: Rectangle {
         y: root.after;
@@ -366,8 +377,8 @@ component NowChosen inherits Rectangle {
             accessible-label: Pc.span + ", " + Pc.then + " to " + Pc.now;
         }
         WSoft { x: 18px; y: 12px; width: parent.width - 36px; height: 28px; font-size: 20px; text: Pc.span; }
-        WSoft { x: 18px; y: parent.height - 34px; width: parent.width / 2 - 24px; height: 26px; font-size: 20px; text: Pc.then; }
-        WBold { x: parent.width - self.width - 18px; y: parent.height - 34px; width: min(self.preferred-width, parent.width / 2 - 24px); height: 26px; font-size: 20px; text: Pc.now; color: Pc.growing ? T.bad : T.ink; }
+        WSoft { x: 18px; y: parent.height - 34px; width: parent.width / 2 - 24px; height: 26px; font-size: 20px; text: Pc.chart-start; }
+        WBold { x: parent.width - self.width - 18px; y: parent.height - 34px; width: min(self.preferred-width, parent.width / 2 - 24px); height: 26px; font-size: 20px; text: Pc.chart-end; color: Pc.growing ? T.bad : T.ink; }
     }
     if !root.asking && root.list: Rectangle {
         y: root.after;

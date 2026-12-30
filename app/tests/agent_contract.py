@@ -90,14 +90,9 @@ def check(folder):
             raise ValueError("The default report must identify this build without running diagnostics")
         if "Fixture task" not in run(cli, "pc", "startup") or "T: 412" not in run(cli, "pc"):
             raise ValueError("The This PC console routes must use the stand-ins")
-        public = '$publicPackage = $true # public export switch' in (APP / 'install.ps1').read_text(encoding='utf-8-sig')
-        if public:
-            run(cli, "light", "112244", "--only", "ram", code=2)
-            run(cli, "mouse", "--dpi", "1250", code=2)
-            if (home / "sent.log").exists():
-                raise ValueError("Public command reached a device")
-        elif "ram" not in run(cli, "light", "112244", "--only", "ram"):
+        if "ram" not in run(cli, "light", "112244", "--only", "ram"):
             raise ValueError("Memory lights must be addressable from the console")
+        run(cli, "mouse", "--dpi", "1250")
         (home / "clips").mkdir(exist_ok=True)
         (home / "clips/settings.txt").write_text("on=1\nignore=private-app.exe\n", encoding="utf-8")
         report = run(cli, "status", "--json", "--check", "search")

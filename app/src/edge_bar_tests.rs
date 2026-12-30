@@ -205,15 +205,27 @@ fn moving_back_and_forth_ends_as_it_began() {
     let (tx, rx) = channel();
     let (b, h) = (bar.clone(), home.clone());
     let t = std::thread::spawn(move || work(&Shared(b), &h, &rx, Duration::from_millis(60), Duration::from_millis(60), &|_| ()));
+    // His disk can be slow, and what it was is on the disk before anything changes. So wait for it, and not for a time.
+    let becomes = |state: u32| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while bar.0.lock().unwrap().0 != state && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+        std::thread::sleep(Duration::from_millis(150));
+        bar.0.lock().unwrap().clone()
+    };
     // A window dragged across: no more than one change comes of it.
     for n in 0..9 { tx.send(Ask::Want(n % 2 == 0)).unwrap(); }
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(*bar.0.lock().unwrap(), (ABS_AUTOHIDE, vec![ABS_AUTOHIDE]));
+    assert_eq!(becomes(ABS_AUTOHIDE), (ABS_AUTOHIDE, vec![ABS_AUTOHIDE]));
+    // Gone for a moment and back, as when the window is minimised and brought up again: nothing changes.
+    for want in [false, true] {
+        tx.send(Ask::Want(want)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(becomes(ABS_AUTOHIDE), (ABS_AUTOHIDE, vec![ABS_AUTOHIDE]));
     tx.send(Ask::Want(false)).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(bar.0.lock().unwrap().0, 0);
+    assert_eq!(becomes(0).0, 0);
     tx.send(Ask::Want(true)).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(becomes(ABS_AUTOHIDE).0, ABS_AUTOHIDE);
     let (done, wait) = channel();
     tx.send(Ask::Leave(done)).unwrap();
     wait.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -221,4 +233,63 @@ fn moving_back_and_forth_ends_as_it_began() {
     t.join().unwrap();
     // Nothing is left running, and closing before anything was asked changes nothing.
     assert!(!home.join(MARKER).exists());
+}
+
+#[test]
+fn it_shares_the_bar_with_the_dock() {
+    let (bar, home) = (std::sync::Arc::new(Fake2::default()), home("both"));
+    let (tx, rx) = channel();
+    let (b, h) = (bar.clone(), home.clone());
+    let t = std::thread::spawn(move || work(&Shared(b), &h, &rx, Duration::from_millis(30), Duration::from_millis(30), &|_| ()));
+    let state = || bar.0.lock().unwrap().0;
+    let sets = || bar.0.lock().unwrap().1.len();
+    let pause = || std::thread::sleep(Duration::from_millis(400));
+    let dock = |on: bool| {
+        if on {
+            hand_over(&home);
+            fs::write(home.join(wire::MARKER), "0").unwrap();
+            bar.0.lock().unwrap().0 = ABS_AUTOHIDE;
+        } else {
+            bar.0.lock().unwrap().0 = 0;
+            let _ = fs::remove_file(home.join(OWED));
+            fs::remove_file(home.join(wire::MARKER)).unwrap();
+        }
+    };
+    // The dock has it first. There's nothing to change, and no note of the dock's setting as his.
+    dock(true);
+    tx.send(Ask::Want(true)).unwrap();
+    pause();
+    assert_eq!((sets(), home.join(MARKER).exists()), (0, false));
+    // It gives the bar back, and the wide screen still needs it away.
+    dock(false);
+    pause();
+    assert_eq!((state(), home.join(MARKER).exists()), (ABS_AUTOHIDE, true));
+    // It comes again, and takes the note over.
+    dock(true);
+    pause();
+    assert_eq!((state(), home.join(MARKER).exists()), (ABS_AUTOHIDE, false));
+    dock(false);
+    pause();
+    assert_eq!((state(), home.join(MARKER).exists()), (ABS_AUTOHIDE, true));
+    // It came and went between two looks.
+    dock(true);
+    dock(false);
+    pause();
+    assert_eq!((state(), home.join(MARKER).exists()), (ABS_AUTOHIDE, true));
+    // He turns it off himself, and that stands.
+    bar.0.lock().unwrap().0 = 0;
+    pause();
+    assert_eq!(state(), 0);
+    // The wide layout leaves while the dock has the bar: the dock keeps it.
+    tx.send(Ask::Want(true)).unwrap();
+    pause();
+    dock(true);
+    tx.send(Ask::Want(false)).unwrap();
+    pause();
+    assert_eq!((state(), home.join(MARKER).exists()), (ABS_AUTOHIDE, false));
+    dock(false);
+    pause();
+    assert_eq!(state(), 0, "nobody wants it away any more");
+    drop(tx);
+    t.join().unwrap();
 }

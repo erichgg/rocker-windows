@@ -60,6 +60,7 @@ export global Apps {
 
     in property <InstalledRow> one;
     in property <[AppFact]> facts;
+    in property <[AppFact]> sources;
     in property <bool> can-uninstall;
     in property <bool> can-open;
     in property <bool> can-start;
@@ -258,11 +259,11 @@ component Chosen inherits Rectangle {
         spacing: T.rem * 0.45;
         // The whole name, when the line above is too short for it.
         if title.cut: Soft { text: Apps.one.name; wrap: word-wrap; overflow: clip; }
-        for f in Apps.facts: HorizontalLayout {
+        for f in Apps.sources: HorizontalLayout {
             Soft { width: T.rem * 6.65; text: f.label; vertical-alignment: top; }
             VerticalLayout {
                 spacing: T.rem * 0.45;
-                Txt { text: f.value; vertical-alignment: top; horizontal-stretch: 1; accessible-role: AccessibleRole.text; accessible-label: f.label + ": " + f.value; }
+                Txt { text: f.value; wrap: word-wrap; vertical-alignment: top; horizontal-stretch: 1; accessible-role: AccessibleRole.text; accessible-label: f.label + ": " + f.value; }
                 if f.note != "": Soft { text: f.note; wrap: word-wrap; vertical-alignment: top; overflow: clip; max-width: T.rem * 25; }
             }
         }

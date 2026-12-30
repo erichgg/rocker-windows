@@ -1,5 +1,5 @@
 // Search and Start in the wide layout, for a finger. Uses the same Finder global and callbacks as SearchPage in pickers.slint.
-// Home mode matches rocker-edge-search.png (Pinned grid, Recent list, Memory bars); typing or All apps shows results with
+// Home mode matches rocker-edge-search.png (Pinned grid and Recent list); typing or All apps shows results with
 // the full Preview / App details pane beside them.
 
 import { T, I, Icon, Tip, Wide } from "parts.slint";
@@ -627,10 +627,9 @@ export component WideSearch inherits Rectangle {
         triggered => { root.announced-row = root.sel-key; root.announced = root.pending; }
     }
 
-    // Column widths match rocker-edge-search.png (1280, 620, 512 at 2412px) in Home mode,
-    // and split cleanly into Results + Preview/AppDetail when searching.
+    // Recent files have the full right side on Home. A search uses it for the preview.
     property <length> col-left: Finder.home ? root.width * 1280 / 2412 : Finder.two ? root.width * 1360 / 2412 : root.width;
-    property <length> col-mid: Finder.home ? root.width * 620 / 2412 : 0px;
+    property <length> col-mid: Finder.home ? root.width - root.col-left : 0px;
     property <length> col-right: root.width - root.col-left - root.col-mid;
     property <length> banner-tall: Finder.trouble == "" ? 0px : 56px;
 
@@ -1039,68 +1038,6 @@ export component WideSearch inherits Rectangle {
                 after: I.after;
                 text: Finder.left + " more";
                 clicked => { Finder.move(1, true); }
-            }
-        }
-    }
-
-    // ---- Right column (Home mode): Memory bars (rocker-edge-search.png) ----
-    if Finder.home: Rectangle {
-        x: root.col-left + root.col-mid;
-        y: 0px;
-        width: root.col-right;
-        height: parent.height;
-
-        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: T.line; }
-        WHead { x: 34px; y: 26px; width: mem-total.x - 46px; height: 44px; text: "Memory"; }
-        mem-total := WSoft {
-            x: parent.width - self.width - 34px;
-            y: 26px;
-            width: self.preferred-width;
-            height: 44px;
-            font-size: 23px;
-            text: Finder.memory-total;
-        }
-
-        Flickable {
-            x: 34px;
-            y: 90px;
-            width: parent.width - 68px;
-            height: parent.height - 114px;
-            content-width: self.width;
-            content-height: mem-col.preferred-height;
-
-            mem-col := VerticalLayout {
-                width: parent.width;
-                spacing: 28px;
-                alignment: start;
-
-                for entry[i] in Finder.memory: VerticalLayout {
-                    spacing: 12px;
-                    accessible-role: text;
-                    accessible-label: entry.name + ", " + entry.amount;
-                    HorizontalLayout {
-                        WBold { horizontal-stretch: 1; font-size: 24px; text: entry.name; accessible-role: none; }
-                        WSoft { width: self.preferred-width; font-size: 23px; text: entry.amount; accessible-role: none; }
-                    }
-                    Rectangle {
-                        height: 14px;
-                        border-radius: 7px;
-                        background: T.ctl;
-                        Rectangle {
-                            x: 0px;
-                            width: parent.width * clamp(entry.share, 0, 1);
-                            height: 100%;
-                            border-radius: 7px;
-                            background: T.graph[mod(i, T.graph.length)];
-                        }
-                    }
-                }
-
-                if Finder.memory.length == 0: WSoft {
-                    font-size: 22px;
-                    wrap: word-wrap;
-                    text: "Waiting for memory readings";
-                }
             }
         }
     }

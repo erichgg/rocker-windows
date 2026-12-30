@@ -285,9 +285,9 @@ export component WideSettings inherits Rectangle {
     Timer { interval: 3s; running: !Desk.asleep && Desk.dock-available && !Desk.dock-busy; triggered => { Desk.check-dock(); } }
 
     // Column widths match rocker-edge-set.png (640, 640, 680, 452 at 2412px) and scale cleanly down to 2252px.
-    property <length> col-general: Desk.private-build ? root.width * 640 / 2412 : root.width * 0.40;
-    property <length> col-shortcuts: Desk.private-build ? root.width * 640 / 2412 : root.width * 0.40;
-    property <length> col-match: Desk.private-build ? root.width * 680 / 2412 : 0px;
+    property <length> col-general: root.width * 640 / 2412;
+    property <length> col-shortcuts: root.width * 640 / 2412;
+    property <length> col-match: root.width * 680 / 2412;
     property <length> col-about: root.width - root.col-general - root.col-shortcuts - root.col-match;
 
     // Taskbar status words, identical to TaskbarSwitch in window.slint.
@@ -346,14 +346,13 @@ export component WideSettings inherits Rectangle {
                     on: Desk.sign-in;
                     clicked => { Desk.flip("sign-in"); }
                 }
-                if Desk.private-build: SetSwitchRow {
+                SetSwitchRow {
                     first: !Desk.dock-available && !Desk.has-sign-in;
                     text: "Lights off while the PC is locked";
                     on: Desk.lock-off;
                     clicked => { Desk.flip("lock-off"); }
                 }
                 SetSwitchRow {
-                    first: !Desk.dock-available && !Desk.has-sign-in && !Desk.private-build;
                     text: "Keep running when I close the window";
                     on: Desk.stay;
                     clicked => { Desk.flip("stay"); }
@@ -364,7 +363,7 @@ export component WideSettings inherits Rectangle {
                     on: Desk.mic;
                     clicked => { Desk.flip("mic"); }
                 }
-                if Desk.private-build: SetSwitchRow {
+                SetSwitchRow {
                     text: "Lights red while an app is listening";
                     sub: "Keyboard and mousemat";
                     label: "Keyboard and mousemat red while an app is listening";
@@ -463,7 +462,7 @@ export component WideSettings inherits Rectangle {
     }
 
     // ---- Column 3: Color match (private build only) ----
-    if Desk.private-build: Rectangle {
+    Rectangle {
         x: root.col-general + root.col-shortcuts;
         y: 0px;
         width: root.col-match;
@@ -612,7 +611,7 @@ export component WideSettings inherits Rectangle {
             width: parent.width - 68px;
             height: 36px;
             font-size: 24px;
-            text: "Version 0.3.0";
+            text: "Version 0.4.0";
         }
     }
 }

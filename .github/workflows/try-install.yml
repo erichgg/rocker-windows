@@ -96,6 +96,9 @@ jobs:
               Say (Test-Path -LiteralPath $program) "$($When): the program is in Program Files"
               $version = (& "$env:ProgramFiles\Rocker\rocker-cli.exe" --version) -join ' '
               Say ($version -match '\d+\.\d+\.\d+') "$($When): it says it's $version"
+              if ($version -match '0\.4\.0') {
+                  Say (Test-Path -LiteralPath "$env:ProgramFiles\Rocker\rocker-dock.exe") "the optional taskbar is installed"
+              }
               $listed = Get-ItemProperty $entry -ErrorAction SilentlyContinue
               Say ($listed.DisplayName -eq 'Rocker') "$($When): Installed apps lists $($listed.DisplayName) $($listed.DisplayVersion)"
               Say (Get-ScheduledTask Rocker -ErrorAction SilentlyContinue) "$($When): it starts at sign-in"
@@ -175,15 +178,14 @@ jobs:
               New-Item -ItemType Directory manifest | Out-Null
               foreach ($one in '', '.installer', '.locale.en-US') { Invoke-WebRequest "$from/Rocker.Rocker$one.yaml" -OutFile "manifest/Rocker.Rocker$one.yaml" }
               winget --version
-              winget settings --enable LocalManifestFiles | Out-Host
               winget validate --manifest manifest | Tee-Object -Variable said | Out-Host
               Say ("$said" -match 'validation succeeded') "winget's own check passed"
-              # winget marks what comes from Microsoft's own list as trusted, and what comes from a file as downloaded. So Windows warns
-              # about an unsigned Setup here and not there. This throwaway machine goes without both warnings, to try what's after them.
-              New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Force | New-ItemProperty -Name EnableSmartScreen -Value 0 -PropertyType DWord -Force | Out-Null
-              New-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Force | New-ItemProperty -Name LowRiskFileTypes -Value '.exe' -Force | Out-Null
+              # Use the published catalog for installation. A pending listing stops here with the runner's normal protections.
+              $id = 'Rocker.Rocker'
+              winget show --id $id --exact --version $version --source winget --accept-source-agreements --disable-interactivity
+              Say ($LASTEXITCODE -eq 0) "the requested version is available from winget"
               # With a limit, because winget waits for as long as Setup does.
-              $asked = 'install', '--manifest', "$PWD\manifest", '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--log', "$PWD\setup.log", '--verbose-logs'
+              $asked = 'install', '--id', $id, '--exact', '--source', 'winget', '--version', $version, '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--log', "$PWD\setup.log", '--verbose-logs'
               $ran = Start-Process winget $asked -PassThru -NoNewWindow
               if (-not $ran.WaitForExit(120000)) {
                   Save-Picture '1-stuck'
@@ -195,7 +197,7 @@ jobs:
               Say ($ran.ExitCode -eq 0) "winget install ended with $($ran.ExitCode)"
               $first = Test-Installed 'winget'
               winget list --name Rocker --accept-source-agreements | Out-Host
-              winget uninstall --manifest manifest --accept-source-agreements --disable-interactivity | Out-Host
+              winget uninstall --id $id --exact --source winget --accept-source-agreements --disable-interactivity | Out-Host
               Say ($LASTEXITCODE -eq 0) "winget uninstall ended with $LASTEXITCODE"
               Say (-not (Test-Path -LiteralPath $program)) 'the program is gone'
               Say (-not (Test-Path $entry)) "Installed apps doesn't list it"

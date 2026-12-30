@@ -57,6 +57,8 @@ export struct DiskInside {
 export global Disk {
     in property <bool> reading;
     in property <string> sentence;
+    in property <string> chart-summary;
+    out property <string> chart-heading: self.files || self.unread || self.chart-summary == "" ? self.sentence : self.chart-summary;
     in property <string> full; // "Full at 1,862 GB"
     in property <[DiskColumn]> columns;
     in property <[DiskPart]> parts;
@@ -180,7 +182,7 @@ component Picture inherits Rectangle {
         y: T.rem * 0.6;
         width: parent.width - T.rem * 2.2 - (beside.preferred-width > 0px ? beside.preferred-width + T.rem : 0px);
         height: T.rem * 1.7;
-        text: Disk.reading && root.slow ? "Still reading saved scans." : Disk.reading && root.n == 0 ? "" : Disk.sentence;
+        text: Disk.reading && root.slow ? "Still reading saved scans." : Disk.reading && root.n == 0 ? "" : Disk.chart-heading;
         color: Disk.reading && root.slow ? T.soft : T.ink;
         font-weight: Disk.reading && root.slow ? 400 : 600;
         font-size: Disk.reading && root.slow ? T.rem : T.rem * 1.25;

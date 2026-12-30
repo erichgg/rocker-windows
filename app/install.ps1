@@ -6,8 +6,10 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -Uninstall [-Everything]
 #   powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app\install.ps1 -DryRun -Json [any of the above]
 #
-# The public package installs Rocker.exe, rocker-cli.exe, the font licence, and this uninstaller.
-# It leaves Desk Control and Ctrl+Shift+Esc alone. Only private installs include the starter, dock, and migration below.
+# The public package installs Rocker.exe, rocker-cli.exe, rocker-dock.exe (Rocker's taskbar, off until its switch is pressed), the
+# font licence, and this uninstaller. It leaves Desk Control and Ctrl+Shift+Esc alone. Only private installs include the starter
+# and the migration below.
+# Whatever this does, Windows' own taskbar is back as it was before any program that can bring it back is replaced or removed.
 # The program:  %ProgramFiles%\Rocker          Rocker.exe (the window and the tray), Rocker Starter.exe (what Ctrl+Shift+Esc
 #                                              runs), rocker-cli.exe (the command line), rocker-dock.exe, Font licence.txt,
 #                                              Uninstall.ps1 (a copy of this file), before\ (the version before this one)
@@ -189,14 +191,19 @@ function Test-PublicBinary([string]$File, $Fixture) {
 }
 
 function Test-PublicFolder([string]$Folder, $Fixture) {
-    foreach ($name in 'Rocker Starter.exe', 'rocker-dock.exe') {
-        if ([IO.File]::Exists((Join-Path $Folder $name))) { return $false }
-    }
+    if ([IO.File]::Exists((Join-Path $Folder 'Rocker Starter.exe'))) { return $false }
+    $known = $false
     foreach ($name in 'Rocker.exe', 'rocker-cli.exe') {
         $file = Join-Path $Folder $name
-        if ([IO.File]::Exists($file) -and -not (Test-PublicBinary $file $Fixture)) { return $false }
+        if (-not [IO.File]::Exists($file)) { continue }
+        if (-not (Test-PublicBinary $file $Fixture)) { return $false }
+        $known = $true
     }
-    return $true
+    # Both editions have the same rocker-dock.exe, so what's beside it says which this is. An uninstaller counts too, because
+    # an antivirus program can have taken the others away, and then this still has to be able to repair it.
+    if ($known -or -not [IO.File]::Exists((Join-Path $Folder 'rocker-dock.exe'))) { return $true }
+    $remove = Join-Path $Folder 'Uninstall.ps1'
+    return [IO.File]::Exists($remove) -and [IO.File]::ReadAllText($remove) -match '(?m)^\$publicPackage = \$true # public export switch\r?$'
 }
 
 function Copy-ProgramTree([string]$From, [string]$To) {
@@ -262,7 +269,7 @@ function Invoke-Machine($at, $order) {
     $programs = $at.Programs
     $program = Join-Path $programs 'Rocker.exe'
     $binaries = 'Rocker.exe', 'Rocker Starter.exe', 'rocker-cli.exe', 'rocker-dock.exe'
-    if ($publicPackage) { $binaries = 'Rocker.exe', 'rocker-cli.exe' }
+    if ($publicPackage) { $binaries = 'Rocker.exe', 'rocker-cli.exe', 'rocker-dock.exe' }
     $package = $binaries + @('Font licence.txt', 'Uninstall.ps1')
     $before = Join-Path $programs 'before'
     $markerName = 'ctrl-shift-esc-was-desk-control.txt'
@@ -337,7 +344,7 @@ function Invoke-Machine($at, $order) {
             }
             $stagedProgram = Join-Path $next 'Rocker.exe'
             if ($publicPackage) {
-                foreach ($name in $binaries) {
+                foreach ($name in 'Rocker.exe', 'rocker-cli.exe') {
                     if (-not (Test-PublicBinary (Join-Path $next $name) $at.Test)) { return 8 }
                 }
             }
@@ -803,6 +810,11 @@ function Get-TaskbarRestorePrograms([string]$File, $Package) {
     }
 }
 
+# Where Rocker keeps the auto-hide setting Windows' taskbar had, until it's back: Rocker's taskbar, and the wide layout on a
+# second screen. Each file is gone once Windows says the setting is.
+function Get-TaskbarNotes { foreach ($note in 'taskbar-auto-hide-owed.txt', 'edge-bar-before.txt') { Join-Path $data $note } }
+function Test-Notes([string[]]$Notes) { [bool]($Notes | Where-Object { Test-Path -LiteralPath $_ }) }
+
 # End the copy in the tray.
 function Stop-Tray([string]$File) {
     Assert-NoWindow $File
@@ -822,9 +834,9 @@ function Stop-Tray([string]$File) {
     }
     # All three paths (update, undo and removal) stop here before replacing
     # either executable that can recover a power-cut marker.
-    if ($publicPackage -or $File -ne $program) { return }
+    if ($File -ne $program) { return }
     $marker = Join-Path $data 'taskbar-before-dock.txt'
-    $owed = Join-Path $data 'taskbar-auto-hide-owed.txt'
+    $notes = Get-TaskbarNotes
     $dock = Join-Path (Split-Path $File) 'rocker-dock.exe'
     # The watcher and the bar outlive --quit. Get-Running matches the
     # installed path, so another checkout never holds up this update.
@@ -835,22 +847,19 @@ function Stop-Tray([string]$File) {
             Start-Sleep -Milliseconds 100
         }
     }
-    if (-not $Test -and ((Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath $owed))) {
+    if (-not $Test -and ((Test-Path -LiteralPath $marker) -or (Test-Notes $notes))) {
         $package = Get-Variable -Name files -ValueOnly -ErrorAction SilentlyContinue
         $tried = $false
         foreach ($guard in (Get-TaskbarRestorePrograms $File $package)) {
             if ($tried) { Start-Sleep -Milliseconds 250 }
-            if (-not (Test-Path -LiteralPath $marker) -and -not (Test-Path -LiteralPath $owed)) { break }
-            $null = Invoke-Program $guard ('--restore-taskbar "' + $data + '"') $data
+            if (-not (Test-Path -LiteralPath $marker) -and -not (Test-Notes $notes)) { break }
+            $null = Invoke-Program $guard ('--restore-taskbar "' + $data + '" all') $data
             $tried = $true
         }
     }
-    if ((Test-Path -LiteralPath $marker) -or (Get-Running $dock)) {
+    if ((Test-Path -LiteralPath $marker) -or (Test-Notes $notes) -or (Get-Running $dock)) {
         Start-Stopped
         Done 1 "Windows' taskbar could not be restored or Rocker's taskbar is still running. The current Rocker files were kept." $again
-    }
-    if (Test-Path -LiteralPath $owed) {
-        Say "Windows did not confirm its taskbar auto-hide setting."
     }
 }
 
@@ -883,7 +892,7 @@ function Remove-Task([string]$Task) {
 function Register-RockerTask {
     $user = [Security.SecurityElement]::Escape([Security.Principal.WindowsIdentity]::GetCurrent().Name)
     $command = [Security.SecurityElement]::Escape($program)
-    $description = if ($publicPackage) { 'Starts Rocker in the tray.' } else { 'Starts Rocker in the tray and puts the lights back. The switch is in Rocker, under Settings.' }
+    $description = 'Starts Rocker in the tray and restores saved lights. The switch is in Rocker, under Settings.'
     $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -1388,7 +1397,7 @@ if ($Undo) {
     if (-not $resumeLegacy -and -not (Test-Path -LiteralPath $program)) { Done 0 "$name isn't installed, so there was nothing to undo." }
     if ($publicPackage) {
         if (-not (Test-Path -LiteralPath $earlier)) { Done 1 'There is no earlier public Rocker build to restore. Nothing was changed.' }
-        if (-not (Test-PublicBinary $earlier $Test) -or -not (Test-PublicBinary (Join-Path $programs 'before\rocker-cli.exe') $Test)) {
+        if (-not (Test-PublicFolder (Split-Path $earlier) $Test) -or -not (Test-PublicBinary $earlier $Test) -or -not (Test-PublicBinary (Join-Path $programs 'before\rocker-cli.exe') $Test)) {
             Done 2 'The previous files are not a complete public build. Nothing was changed.'
         }
     }
@@ -1633,13 +1642,13 @@ if ($Settings -and -not (Test-Path -LiteralPath $Settings)) { Done 2 "There are 
 $files = @{ 'Rocker.exe' = $Exe; 'Uninstall.ps1' = $PSCommandPath }
 $companions = @('Rocker Starter.exe', 'rocker-starter.exe'), @('rocker-cli.exe', 'rocker-cli.exe'), @('rocker-dock.exe', 'rocker-dock.exe')
 foreach ($pair in $companions) {
-    if ($publicPackage -and $pair[0] -ne 'rocker-cli.exe') { continue }
+    if ($publicPackage -and $pair[0] -eq 'Rocker Starter.exe') { continue }
     $built = Join-Path (Split-Path $Exe) $pair[1]
     if (Test-Path -LiteralPath $built) { $files[$pair[0]] = $built }
     elseif ((Test-Path -LiteralPath $program) -and (Get-Sha $program) -ne (Get-Sha $Exe)) { Done 2 "There's no $($pair[1]) beside the changed main program. Use the complete build for an update. Nothing was installed." }
     elseif (-not (Test-Path -LiteralPath (Join-Path $programs $pair[0]))) { Done 2 "There's no $($pair[1]) beside $Exe, so nothing was installed. Run app\build.ps1 to build the complete package." }
     $source = if ($files.ContainsKey($pair[0])) { $files[$pair[0]] } else { Join-Path $programs $pair[0] }
-    if ($publicPackage -and -not (Test-PublicBinary $source $Test)) { Done 2 'Use the public rocker-cli.exe. Nothing was installed.' }
+    if ($publicPackage -and $pair[0] -eq 'rocker-cli.exe' -and -not (Test-PublicBinary $source $Test)) { Done 2 'Use the public rocker-cli.exe. Nothing was installed.' }
     $marker = if ($pair[0] -eq 'rocker-dock.exe') { 'DESK_DOCK_FIXTURE' } else { 'DESK_CONTROL_FAKE' }
     if ([bool](Test-Has $source $marker) -ne [bool]$Test) { Done 2 "The test setting for $($pair[1]) differs from the main program. Use all companions from the same build." }
 }

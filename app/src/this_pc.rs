@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 use crate::pc_paint;
 use crate::rows::capital;
 use crate::tools::steady::{self, fill};
-use crate::{AppRow, BandLabel, DeskWindow, Fact, Figure, JobRow, LaterRow, LongRow, Pc, PieceRow, ThenLine, app_icon};
+use crate::{AppRow, BandLabel, DeskWindow, Fact, Figure, JobRow, LaterRow, LongRow, Pc, PieceRow, ThenLine, TileWords, app_icon};
 
 const EVERY: Duration = Duration::from_secs(1);
 /// How soon the list moves again once Ctrl is up.
@@ -42,8 +42,27 @@ const PATIENCE: Duration = Duration::from_secs(3);
 const SAID_FOR: Duration = Duration::from_secs(6);
 /// How often the tool that knows the agents' jobs is asked. It takes a good part of a second of one core each time.
 /// Every 5 seconds came to 0.4% of the PC, and the rest of the page takes 0.07% (26 Dec 2026).
-#[cfg_attr(not(feature = "jobs"), allow(dead_code))]
 const ASK_JOBS: Duration = Duration::from_secs(20);
+
+// Public builds accept data only. No command or private queue installation is needed.
+#[cfg(not(feature = "jobs"))]
+pub fn jobs_file(home: &std::path::Path) -> Option<PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    if home.as_os_str().is_empty() { return None; }
+    let path = home.join("jobs.json");
+    let info = path.symlink_metadata().ok()?;
+    (info.is_file() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(path)
+}
+
+#[cfg(not(feature = "jobs"))]
+fn queue_report(home: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut text = String::new();
+    std::fs::File::open(jobs_file(home)?).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= LIMIT as usize).then_some(text)
+}
 
 // ---- what the two threads say to each other ----
 
@@ -195,7 +214,7 @@ struct Shown {
     /// Where each band's colour is in the theme's graph, so the theme can change under it.
     colours: Vec<usize>,
     /// The memory over the last hour, for Quick in the wide layout. None when nobody's looking at it.
-    memory: Option<Memory>,
+    tiles: Option<Tiles>,
     minutes: f32,
     times: [String; 3],
     /// The end of the picture, as minutes or seconds since 1970, and how long it is.
@@ -224,13 +243,12 @@ struct Shown {
     later: Later,
 }
 
-/// The memory on its own, whatever Running now is showing.
-#[derive(Clone, Default)]
-struct Memory {
-    picture: Picture,
-    colours: Vec<usize>,
-    says: String,
-    busy: String,
+/// The three tiles on Quick, whatever Running now is showing.
+#[derive(Clone, Default, PartialEq)]
+struct Tiles {
+    /// Memory, the processor, and the graphics card: its number, and what's under it. Empty until it's known.
+    says: [(String, String); 3],
+
 }
 
 /// What T3 Code will start by itself, as Rocker reads it. A newer queue sends this list, and then it isn't read here.
@@ -595,7 +613,7 @@ struct Work {
     stopping_job: bool,
     later: Later,
     later_asked: Option<Instant>,
-    /// Quick in the wide layout is showing, and it has the memory on it.
+    /// Quick in the wide layout is showing, and it has three tiles about the PC on it.
     on_quick: bool,
     home: PathBuf,
     tell: Sender<Msg>,
@@ -702,28 +720,29 @@ impl Work {
                 Err(TryRecvError::Empty) => return,
                 said => said.ok(),
             };
-            let received = text.as_deref().and_then(Jobs::read);
             self.jobs_answer = None;
-            let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-            if let Some(jobs) = received.filter(|next| self.jobs.accepts(next, now, ASK_JOBS.as_secs())) {
-                self.jobs = jobs;
-                self.jobs_status = JobsStatus::Ready;
-                self.reader.label(self.jobs.labels());
-            } else {
-                self.jobs_status = if text.as_deref().is_some_and(Jobs::unsupported_version) {
-                    JobsStatus::Incompatible
-                } else {
-                    JobsStatus::Unavailable
-                };
-                self.reader.label(Vec::new());
-            }
+            self.receive_jobs(text.as_deref());
         }
-        // Only a build made with `--features jobs` has the code that starts it. See `jobs_command` in settings.rs.
-        #[cfg(feature = "jobs")]
-        {
-            if self.jobs_asked.is_none_or(|t| t.elapsed() >= ASK_JOBS) {
-                self.request_jobs();
-            }
+        if self.jobs_asked.is_none_or(|t| t.elapsed() >= ASK_JOBS) {
+            self.request_jobs();
+        }
+    }
+
+    fn receive_jobs(&mut self, text: Option<&str>) {
+        // A file can outlive its producer. Only the older command protocol permits an undated reply.
+        let received = text.and_then(Jobs::read).filter(|j| cfg!(feature = "jobs") || j.at.is_some());
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+        if let Some(jobs) = received.filter(|next| self.jobs.accepts(next, now, ASK_JOBS.as_secs())) {
+            self.jobs = jobs;
+            self.jobs_status = JobsStatus::Ready;
+            self.reader.label(self.jobs.labels());
+        } else {
+            self.jobs_status = if text.is_some_and(Jobs::unsupported_version) {
+                JobsStatus::Incompatible
+            } else {
+                JobsStatus::Unavailable
+            };
+            self.reader.label(Vec::new());
         }
     }
 
@@ -763,6 +782,11 @@ impl Work {
         if self.jobs_view == JobsView::Jobs && !self.stopping_job
             && (self.pending_stop_result.is_some() || self.jobs_answer.is_none()) {
             self.jobs_feedback = self.pending_stop_result.take().unwrap_or_default();
+        }
+        #[cfg(not(feature = "jobs"))]
+        if self.jobs_view == JobsView::Jobs {
+            self.jobs_asked = Some(Instant::now());
+            self.receive_jobs(queue_report(&self.home).as_deref());
         }
         #[cfg(feature = "jobs")]
         if self.jobs_answer.is_none() && let [program, words @ ..] = &self.jobs_command[..] {
@@ -841,6 +865,25 @@ impl Work {
             self.moment = None;
         }
         self.ask.range = range;
+    }
+
+    /// Quick's three tiles about the PC.
+    fn tiles(&self, now: &Snapshot) -> Tiles {
+        let t = &now.totals;
+        let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+        let memory = (format!("{:.1} GB", gb(t.memory_used)), format!("of {:.0} GB", gb(t.memory)));
+        let processor = if self.rates_ready {
+            let most = now.apps.iter().filter(|a| Metric::Processor.can_be_the_most(a.kind)).max_by(|a, b| a.using.processor.total_cmp(&b.using.processor));
+            let most = most.filter(|a| a.using.processor >= 1.0).map(|a| format!("{}, {:.0}%", a.name, a.using.processor));
+            (format!("{:.0}%", t.processor), most.unwrap_or_else(|| "Nothing heavy".into()))
+        } else {
+            Default::default()
+        };
+        // Windows says how busy the whole card is, and how much of its memory each app has, but not which app keeps it busy.
+        let card = t.card.as_ref().map(|c| (format!("{}%", c.busy), if c.busy < 10 { "Nothing heavy".into() } else { format!("{:.1} of {:.0} GB", gb(c.used), gb(c.memory)) }));
+        Tiles {
+            says: [memory, processor, card.unwrap_or_else(|| (String::new(), "Can’t be read".into()))],
+        }
     }
 
     fn band_colours(&mut self, picture: &Picture) -> Vec<usize> {
@@ -927,16 +970,8 @@ impl Work {
         }
         let (then_says, then_now) = then.as_ref().map(|t| view::since_then(t, &now)).unwrap_or_default();
         let picture = view::picture(&now, history, end, &self.ask);
-        let memory = self.on_quick.then(|| {
-            // Three apps, the smaller ones, Windows, and what's shared: as many names as fit beside it.
-            let picture = view::picture_of(&now, &self.history, history::now(), &Ask::default(), 3);
-            let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
-            let says = format!("{:.1} of {:.0} GB", gb(now.totals.memory_used), gb(now.totals.memory));
-            let busy = if self.rates_ready { view::tabs(&now)[1].clone() } else { String::new() };
-            (picture, says, busy)
-        });
+        let tiles = self.on_quick.then(|| self.tiles(&now));
         let colours = self.band_colours(&picture);
-        let memory = memory.map(|(picture, says, busy)| Memory { colours: self.band_colours(&picture), picture, says, busy });
         let app = detail.as_ref().map(|d| d.app.clone()).unwrap_or_default();
         let id = detail.as_ref().map(|d| d.id.clone()).unwrap_or_default();
         let asks = self.asks.iter().find(|a| detail.as_ref().is_some_and(|d| d.whole && d.keys.iter().any(|k| a.keys.contains(k)))).map(|a| a.keys.clone()).unwrap_or_default();
@@ -1008,7 +1043,7 @@ impl Work {
             rows,
             picture,
             colours,
-            memory,
+            tiles,
             detail: detail.clone(),
         };
         self.detail = detail;
@@ -1591,8 +1626,6 @@ pub struct ThisPc {
     windows_last: std::cell::Cell<bool>,
     seen: RefCell<bool>,
     quick: RefCell<bool>,
-    /// What the memory on Quick was last drawn from.
-    drawn: RefCell<Option<(Picture, Vec<usize>, rocker_theme::Palette)>>,
     has_jobs: bool,
     /// What was on the right when he began to hold, or when he was asked. That's what gets ended, and nothing that has taken
     /// its place on the page.
@@ -1601,10 +1634,9 @@ pub struct ThisPc {
 
 impl ThisPc {
     /// Starts reading at once, so there's something to show by the time there's a window.
-    pub fn start(home: PathBuf, watch_file: Option<PathBuf>, jobs_command: Vec<String>, seen: bool) -> Rc<ThisPc> {
+    pub fn start(home: PathBuf, watch_file: Option<PathBuf>, jobs_command: Vec<String>, has_jobs: bool, seen: bool) -> Rc<ThisPc> {
         let (tell, inbox) = channel();
         let out = Out { shown: Arc::default(), ready: Arc::default(), ui: Arc::default(), icons: Arc::default() };
-        let has_jobs = cfg!(feature = "jobs") && !jobs_command.is_empty();
         let setup = Setup { home, watch_file, jobs_command, tell: tell.clone() };
         let page = ThisPc {
             tell,
@@ -1617,7 +1649,6 @@ impl ThisPc {
             windows_last: std::cell::Cell::new(false),
             seen: RefCell::new(seen),
             quick: RefCell::new(false),
-            drawn: RefCell::new(None),
             has_jobs,
             meant: RefCell::default(),
         };
@@ -1654,7 +1685,7 @@ impl ThisPc {
         let _ = self.tell.send(Msg::Seen(is));
     }
 
-    /// Quick in the wide layout has the memory on it, so the same reader runs there too.
+    /// Quick in the wide layout has three tiles about the PC, so the same reader runs there too.
     pub fn on_quick(&self, is: bool) {
         if self.quick.replace(is) != is {
             self.ask(move |w| w.on_quick = is);
@@ -1707,31 +1738,15 @@ impl ThisPc {
             return;
         }
         let pc = ui.global::<Pc>();
-        // While nobody looks there's no picture, so the next one is drawn even if nothing changed meanwhile.
-        if s.memory.is_none() { self.drawn.take(); }
-        if let Some(m) = &s.memory {
-            // The biggest first, as they are in the picture from the top.
-            let bands = m.picture.bands.iter().zip(&m.colours).rev().map(|(b, colour)| BandLabel {
-                name: if b.kind == Some(Kind::Shared) { "Shared" } else { b.name.as_str() }.into(),
-                now: b.now.as_str().into(),
-                colour: *colour as i32,
-                ..Default::default()
-            });
-            fill(pc.get_memory_bands(), bands.collect(), |bands| pc.set_memory_bands(bands));
-            pc.set_memory_says(m.says.as_str().into());
-            pc.set_busy_says(m.busy.as_str().into());
-            // The numbers move every second and the history once a minute, so most of the time the picture is still right.
-            let palette = now().colours;
-            let same = self.drawn.borrow().as_ref().is_some_and(|(p, c, look)| p.moments == m.picture.moments && *c == m.colours && *look == palette);
-            if !same {
-                *self.drawn.borrow_mut() = Some((m.picture.clone(), m.colours.clone(), palette));
-                pc.set_memory_version(pc.get_memory_version() + 1);
-            }
+        if let Some(tiles) = &s.tiles {
+            let says = tiles.says.iter().map(|(number, under)| TileWords { number: number.as_str().into(), under: under.as_str().into() });
+            fill(pc.get_tiles(), says.collect(), |m| pc.set_tiles(m));
         }
         if pc.get_page() == "jobs" {
             Self::lay_out_jobs(&pc, &s);
             return;
         }
+        pc.set_sample_readings(fake::on());
         pc.set_sentence(s.sentence.as_str().into());
         pc.set_bad(s.bad);
         pc.set_full(s.full);
@@ -2258,7 +2273,9 @@ impl ThisPc {
         let (note, bad) = match &s.jobs.starts {
             Told::NotSent if s.later.failed => ("Rocker can't read T3 Code's schedule right now.", true),
             Told::NotSent if rows.is_empty() && s.later.known && s.jobs.has_snapshot() => ("Nothing is set to start later.", false),
-            Told::Unreadable => ("T3 Code's schedules can't be read right now.", true),
+            Told::NotSent if !cfg!(feature = "jobs") && rows.is_empty() && !s.later.known && s.jobs.has_snapshot() =>
+                ("The queue didn't report a schedule.", false),
+            Told::Unreadable => ("The queue's schedule can't be read right now.", true),
             Told::Rows { .. } if rows.is_empty() => (if fresh { "Nothing is set to start." } else { "Nothing was set to start at the last update." }, false),
             _ => ("", false),
         };
@@ -2289,6 +2306,7 @@ impl ThisPc {
         let clear = |title: &str| {
             pc.set_title(title.into());
             pc.set_under("".into());
+            pc.set_summary_in_row(false);
             pc.set_big("".into());
             pc.set_say("".into());
             pc.set_words("".into());
@@ -2327,6 +2345,9 @@ impl ThisPc {
                 pc.set_under(d.under.as_deref().unwrap_or("").into());
                 pc.set_program(d.program.as_deref().unwrap_or("").into());
                 pc.set_plain(self.plain(d.kind, d.program.as_deref()).into());
+                // A selected row already carries the live value. Always keep errors and drill-down context.
+                pc.set_summary_in_row(d.under.is_none() && !s.say_bad && s.big == d.big && !d.growing
+                    && (!d.span.is_empty() || d.inside.is_none()));
                 pc.set_big(s.big.as_str().into());
                 pc.set_say(s.say.as_str().into());
                 pc.set_say_bad(s.say_bad);
@@ -2415,11 +2436,6 @@ impl ThisPc {
             let s = t.now.borrow().clone();
             let chosen = s.picture.bands.iter().position(|b| b.app.as_deref() == Some(&s.chosen));
             pc_paint::stack(&s.picture, &s.colours, &now().colours, chosen, s.minutes, px(w), px(h), sc())
-        });
-        let (px, sc) = (pixels.clone(), scale.clone());
-        on!(on_memory_picture, |t, w, h, _version| {
-            let s = t.now.borrow().clone();
-            s.memory.as_ref().map_or_else(Image::default, |m| pc_paint::stack(&m.picture, &m.colours, &now().colours, None, Range::Hour.length() as f32, px(w), px(h), sc()))
         });
         on!(on_label_at, |t, i, room, _version| labels(&pc_paint::middles(&t.now.borrow().picture), room).get(i as usize).copied().unwrap_or(0.0));
         let (px, sc) = (pixels.clone(), scale.clone());
@@ -2931,7 +2947,7 @@ mod tests {
         for bad in [serde_json::json!(null), serde_json::json!("soon"), serde_json::json!([7])] {
             show(serde_json::json!({"reservations":bad,"starts":bad}), JobsStatus::Ready);
             assert_eq!((pc.get_holds_note(), pc.get_holds_bad()), ("Reservations can't be read right now.".into(), true));
-            assert_eq!((pc.get_later_note(), pc.get_later_bad()), ("T3 Code's schedules can't be read right now.".into(), true));
+            assert_eq!((pc.get_later_note(), pc.get_later_bad()), ("The queue's schedule can't be read right now.".into(), true));
             assert_eq!(pc.get_later_rows().row_count(), 0);
         }
         show(serde_json::json!({}), JobsStatus::Ready);
@@ -3042,6 +3058,42 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "Estimated starts by type\nBuild 1, Game 0");
         assert_eq!(lines[1], "Build, Game, reserved: booked");
+    }
+
+    #[cfg(not(feature = "jobs"))]
+    #[test]
+    fn portable_jobs_require_a_current_report_and_keep_the_last_good_rows() {
+        let home = std::env::temp_dir().join(format!("rocker-queue-{}-{}", std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+        std::fs::create_dir(&home).unwrap();
+        let path = home.join("jobs.json");
+        let mut w = Work::new(Setup {
+            home: home.clone(), watch_file: None, tell: channel().0, jobs_command: Vec::new(),
+        });
+        assert!(jobs_file(&home).is_none());
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let current = serde_json::json!({"version":1,"at":now,"jobs":[
+            {"id":"line-1","name":"Render","state":"waiting","waiting_for":"memory","place":1}
+        ]});
+        std::fs::write(&path, current.to_string()).unwrap();
+        assert_eq!(jobs_file(&home).as_ref(), Some(&path));
+        w.jobs_view = JobsView::Jobs;
+        w.request_jobs();
+        assert!(matches!(w.jobs_status, JobsStatus::Ready));
+        assert_eq!(w.jobs.jobs[0].id, "line-1");
+        for data in [r#"{"version":1,"jobs":[]}"#, r#"{"version":1,"at":1,"jobs":[]}"#, "{"] {
+            std::fs::write(&path, data).unwrap();
+            w.request_jobs();
+            assert!(matches!(w.jobs_status, JobsStatus::Unavailable));
+            assert_eq!(w.jobs.jobs.len(), 1);
+        }
+        std::fs::write(&path, r#"{"version":2,"jobs":[]}"#).unwrap();
+        w.request_jobs();
+        assert!(matches!(w.jobs_status, JobsStatus::Incompatible));
+        std::fs::remove_file(path).unwrap();
+        w.request_jobs();
+        assert!(matches!(w.jobs_status, JobsStatus::Unavailable));
+        std::fs::remove_dir(home).unwrap();
     }
 
     #[test]

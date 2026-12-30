@@ -73,9 +73,9 @@ impl Default for Sort {
 
 /// Show what's installed for as long as the answer is kept. Dropping it stops everything.
 pub fn start(ui: &DeskWindow, at: Where, log: Log, show: impl Fn(&str) -> Result<(), String> + 'static) -> apps::Apps {
-    // The page's picture of an app is 1.35 lines tall, on this screen.
+    // The wide selection draws a 54px icon. The same cached source serves both layouts.
     let rem = ui.global::<Apps>().get_rem();
-    let size = (rem * 1.35 * ui.window().scale_factor()).round().max(16.0) as usize;
+    let size = ((rem * 1.35).max(54.0) * ui.window().scale_factor()).ceil() as usize;
     let window = ui.as_weak();
     let engine = apps::Apps::start(at, log.clone(), size, move |news| {
         let _ = show_steady(&window, move |_| {
@@ -338,6 +338,7 @@ impl AppList {
         };
         let noting = s.page.as_ref().is_some_and(|p| p.noting);
         fill(apps.get_facts(), facts(app, &one, noting), |m| apps.set_facts(m));
+        fill(apps.get_sources(), sources(app, &one, noting), |m| apps.set_sources(m));
         apps.set_one(one);
         apps.set_can_uninstall(!self.preview && app.remove.is_some());
         apps.set_can_open(!self.preview && folder(app).is_some());
@@ -494,6 +495,25 @@ fn facts(a: &App, row: &InstalledRow, noting: bool) -> Vec<AppFact> {
         (None, _) => "The app didn't tell Windows its size".into(),
     };
     vec![fact("Last opened", row.when.clone(), source), fact("Size", size, "")]
+}
+
+// The wide table already displays all three values. Its inspector explains where they came from.
+fn sources(a: &App, row: &InstalledRow, noting: bool) -> Vec<AppFact> {
+    if is_other(a) { return facts(a, row, noting); }
+    let opened = match a.opened {
+        Opened::Now => "Running now",
+        Opened::Noted(_) => "Recorded by Windows",
+        Opened::Seen(_) => "Seen by Rocker",
+        Opened::Unknown if noting => "No launch recorded by Windows or Rocker",
+        Opened::Unknown => "No Windows record. Turn on Installed apps to track launches.",
+    };
+    let size = match (a.bytes, a.counted) {
+        (Some(_), false) => "Reported by the app",
+        (Some(_), true) => "Measured from the installation folder",
+        (None, _) => "No size reported to Windows",
+    };
+    [("Launch history", opened), ("Size source", size)].into_iter().map(|(label, value)|
+        AppFact { label: label.into(), value: value.into(), note: "".into() }).collect()
 }
 
 fn image(p: &Picture) -> Image {

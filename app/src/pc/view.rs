@@ -42,7 +42,7 @@ impl Metric {
 
     /// Whether this kind can be named as the one that uses the most. Windows always holds a lot of memory and that's no news, but
     /// when it's what keeps the processor or the drives busy, he should hear it. What's shared is nobody's.
-    fn can_be_the_most(self, kind: Kind) -> bool {
+    pub fn can_be_the_most(self, kind: Kind) -> bool {
         match kind {
             Kind::Shared => false,
             Kind::Windows => matches!(self, Metric::Processor | Metric::Files),

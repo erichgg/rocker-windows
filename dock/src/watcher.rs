@@ -294,7 +294,6 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
     let armed = ask(dock, host::ARMED, 0, window);
     let started = Instant::now();
     let mut pending = Heartbeats::default();
-    let mut multiple = false;
     let mut tray_hung = false;
     let limit = if seconds == 0 {
         Duration::MAX
@@ -408,10 +407,6 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                         break 'run;
                     }
                     pending.reply(&m, tray, dock, &mut policy, now);
-                }
-                if taskbar::multiple(fake) {
-                    multiple = true;
-                    break;
                 }
                 // While Explorer restarts there's no taskbar, or one that can't
                 // answer yet. Keep Rocker's, and look again at the next check.
@@ -647,10 +642,6 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
                     n if n == created || n == CHANGE => {
                         // Icon hosts also broadcast TaskbarCreated. Only a
                         // replacement shell needs a new hook and auto-hide.
-                        if taskbar::multiple(fake) {
-                            multiple = true;
-                            break 'run;
-                        }
                         if shell.missing() { continue; }
                         let ready = if shell.unchanged() && busy.is_none() {
                             if n == CHANGE {
@@ -804,8 +795,6 @@ fn watch(home: &Path, fake: u32, tray: Host, dock: Host, seconds: u64) -> Option
     }
     Some(if chosen && restored && seconds == 0 {
         host::CHOSEN_WINDOWS
-    } else if multiple {
-        host::MULTIPLE
     } else if tray_hung {
         host::TRAY_HUNG
     } else if repeated_show {

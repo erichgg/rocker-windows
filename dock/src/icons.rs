@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use windows::Win32::UI::Shell::SIIGBF_ICONONLY;
 
-use crate::apps;
-use crate::draw::{Canvas, Picture};
+use super::apps;
+use super::draw::{Canvas, Picture};
 
 /// The size first asked of the shell, to see where the icon's drawing is inside its picture. It's a size nearly every
 /// program has an icon at. Asking for a big one gets a small icon back in a frame when the program has no big one.
@@ -57,6 +57,40 @@ pub fn fitted(p: &Picture, px: u32) -> Picture {
     Picture { wide: px, tall: px, pixels: c.px.iter().flat_map(|v| [(v >> 16) as u8, (v >> 8) as u8, *v as u8, (v >> 24) as u8]).collect() }
 }
 
+// Some shell thumbnails surround a small icon with a faint full-size frame. Counting
+// the pixels occupied by the artwork keeps the frame from winning on size alone.
+fn artwork(p: &Picture) -> usize {
+    p.pixels.chunks_exact(4).filter(|c| c[3] >= 128).count()
+}
+
+/// Quick also shows older programs with only a small bitmap. Interpolate their premultiplied
+/// colours at each destination pixel centre. The dock's area filter is for shrinking artwork.
+fn large_tile(p: &Picture, px: u32) -> Option<Picture> {
+    let fit = measure(p)?;
+    let step = fit.side * p.wide as f32 / (px as f32 * fit.fills);
+    if step >= 1.0 { return Some(fitted(p, px)); }
+    let axis = |v: u32, middle: f32, extent: u32| {
+        let at = (v as f32 + 0.5 - px as f32 / 2.0) * step + middle * extent as f32 - 0.5;
+        (at.floor() as i32, at.floor() as i32 + 1, at - at.floor())
+    };
+    let mut pixels = Vec::with_capacity((px * px * 4) as usize);
+    for y in 0..px {
+        let (top, bottom, dy) = axis(y, fit.cy, p.tall);
+        for x in 0..px {
+            let (left, right, dx) = axis(x, fit.cx, p.wide);
+            for channel in 0..4 {
+                let get = |u: i32, v: i32| {
+                    if u as u32 >= p.wide || v as u32 >= p.tall { return 0.0; }
+                    p.pixels[((v as u32 * p.wide + u as u32) * 4 + channel) as usize] as f32
+                };
+                let row = |v| get(left, v) * (1.0 - dx) + get(right, v) * dx;
+                pixels.push((row(top) * (1.0 - dy) + row(bottom) * dy).round() as u8);
+            }
+        }
+    }
+    Some(Picture { wide: px, tall: px, pixels })
+}
+
 /// Icons by what the shell calls the thing and the size wanted, so each is fetched once.
 #[derive(Default)]
 pub struct Icons {
@@ -67,6 +101,18 @@ impl Icons {
     /// `shell_name` is a program's path, or `shell:AppsFolder\` and an app's ID. Needs COM on this thread.
     pub fn get(&mut self, shell_name: &str, px: u32) -> Option<Arc<Picture>> {
         self.kept.entry((shell_name.to_owned(), px)).or_insert_with(|| fetch(shell_name, px).map(Arc::new)).clone()
+    }
+
+    /// Quick needs the best available source even when the shell refuses the exact size.
+    /// A small icon can arrive centred in a 256px transparent square. Fit the actual artwork.
+    pub fn large(&mut self, shell_name: &str, px: u32) -> Option<Arc<Picture>> {
+        self.kept.entry((shell_name.to_owned(), px)).or_insert_with(|| {
+            let source = match ask(shell_name, 256) {
+                Some(p) if artwork(&p) * 10 >= (p.wide * p.tall) as usize => p,
+                other => ask(shell_name, LOOK).filter(|p| artwork(p) > 0).or(other)?,
+            };
+            large_tile(&source, px).map(Arc::new)
+        }).clone()
     }
 
     /// Forget every icon, after the screen's scaling changes.
@@ -132,6 +178,17 @@ mod tests {
         // 0.86 of 40 is 34.4 across.
         assert!((a as f32).sqrt() > 33.0 && (a as f32).sqrt() < 36.0, "{a}");
         assert_eq!(&tight.pixels[(20 * 40 + 20) * 4..][..4], &[200, 100, 50, 255], "its colours are untouched");
+    }
+
+    #[test]
+    fn quick_downsamples_large_art_and_smooths_small_sources_without_dark_edges() {
+        let big = square(256, 20, true);
+        assert_eq!(large_tile(&big, 84), Some(fitted(&big, 84)));
+        let small = large_tile(&square(32, 2, true), 84).unwrap();
+        let pixels = small.pixels.chunks_exact(4);
+        assert!(pixels.clone().any(|c| (32..224).contains(&c[3])));
+        assert!(pixels.clone().all(|c| c[0] <= c[3]));
+        assert_eq!(pixels.last().unwrap(), [0; 4]);
     }
 
     #[test]

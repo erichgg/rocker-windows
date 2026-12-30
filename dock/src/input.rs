@@ -1,6 +1,6 @@
-use std::io::Write;
-
-use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN};
+#[path = "panel.rs"]
+mod panel;
+use panel::windows_panel;
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -198,13 +198,7 @@ impl Dock {
                 Row::new("time", "Date and time settings", Some(Action::SystemSettings("ms-settings:dateandtime"))),
             ], false),
             Open::TrayMenu => {
-                let at = (anchor.x + anchor.w / 2) as u32 as usize | ((anchor.y as u32 as usize) << 32);
-                if !self.handed_over || self.watcher.is_invalid() || unsafe {
-                    PostMessageW(Some(self.watcher), host::PEEK, WPARAM(at), LPARAM(self.heart.0 as isize)).is_err()
-                } {
-                    self.failed_status("hidden icons", "watcher unavailable");
-                    self.peek_failed();
-                }
+                self.quick_icons();
                 return;
             }
             Open::Windows(key) => {
@@ -223,6 +217,20 @@ impl Dock {
             }
         };
         self.show_card(Card { title, rows, previews, anchor, active: true });
+    }
+
+    pub(super) fn quick_icons(&mut self) {
+        // The dock can be tucked away when Quick asks from the other screen.
+        let screen = main_screen();
+        let (x, y) = self.anchor(CellId::Arrow).filter(|_| self.shown.is_up())
+            .map_or((screen.right(), screen.bottom()), |a| (a.x + a.w / 2, a.y));
+        let at = x as u32 as usize | ((y as u32 as usize) << 32);
+        if !self.handed_over || self.watcher.is_invalid() || unsafe {
+            PostMessageW(Some(self.watcher), host::PEEK, WPARAM(at), LPARAM(self.heart.0 as isize)).is_err()
+        } {
+            self.failed_status("hidden icons", "watcher unavailable");
+            self.peek_failed();
+        }
     }
 
     pub(super) fn anchor(&self, cell: CellId) -> Option<Rect> {
@@ -523,10 +531,7 @@ impl Dock {
         if let Some(pin) = group.pin {
             return live.pins.get(pin).cloned();
         }
-        let first = group.windows.first()?;
-        let open = if first.app_id.is_empty() { first.exe.clone() } else { format!("{}{}", pins::APPS, first.app_id) };
-        if open.is_empty() { return None; }
-        Some(group::Pin { name: app.name.clone(), app_id: first.app_id.clone(), exe: first.exe.clone(), open })
+        pins::for_window(&app.name, group.windows.first()?)
     }
 
     fn toggle_pin(&mut self, key: &str) -> bool {
@@ -539,7 +544,7 @@ impl Dock {
         } else {
             next.push(pin);
         }
-        if write_state(data, "dock-pins.json", pins::to_text(&next).as_bytes()).is_err() {
+        if pins::save(data, &live.pins, &next).is_err() {
             return false;
         }
         live.pins = next;
@@ -592,19 +597,6 @@ fn write_setting(folder: &Path, key: &str, value: bool) -> std::io::Result<()> {
     })
 }
 
-fn write_state(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(folder)?;
-    let temp = folder.join(format!("{name}.{}.tmp", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;
-    let result = file.write_all(bytes).and_then(|_| file.sync_all());
-    drop(file);
-    let result = result.and_then(|_| std::fs::rename(&temp, folder.join(name)));
-    if result.is_err() {
-        let _ = std::fs::remove_file(temp);
-    }
-    result
-}
-
 /// Start an app away from the dock's own thread. Windows keeps the caller until the app has started or he has answered
 /// its prompt, and hands the caller other messages meanwhile, which the dock would have been too busy to hear.
 fn launch(target: String, heart: HWND, home: Option<PathBuf>, program: String, index: Option<usize>) -> bool {
@@ -645,22 +637,4 @@ fn shell(target: &str) -> windows::core::Result<()> {
 // The same property app/src/single.rs sets only on its full window.
 pub(super) fn main_window(window: HWND) -> bool {
     unsafe { !GetPropW(window, w!("desk-control-main-window")).is_invalid() }
-}
-
-fn windows_panel(key: u8) -> (usize, u32) {
-    let input = |key, up| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
-    };
-    let key = VIRTUAL_KEY(key.into());
-    let gesture = [input(VK_LWIN, false), input(key, false), input(key, true), input(VK_LWIN, true)];
-    // Safety: this only runs after the matching dock cell was invoked on a real dock.
-    unsafe { SetLastError(WIN32_ERROR(0)); }
-    let sent = unsafe { SendInput(&gesture, size_of::<INPUT>() as i32) } as usize;
-    let error = unsafe { GetLastError().0 };
-    if sent > 0 && sent < gesture.len() {
-        // Windows accepted only part of the sequence. Release both keys so neither stays down.
-        unsafe { SendInput(&gesture[2..], size_of::<INPUT>() as i32); }
-    }
-    (sent, error)
 }

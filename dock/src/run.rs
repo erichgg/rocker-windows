@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext};
@@ -155,6 +155,8 @@ struct Live {
     waiting: Waiting,
     /// His "Always show Rocker’s taskbar" setting.
     always: bool,
+    /// Since when the bottom of the main screen has been kept for a bar. See `KEPT`.
+    kept: Option<Instant>,
     /// The one clear row along the bottom that listens for the pointer while the dock is behind a window.
     edge: Option<Glass>,
     /// Names already looked up, by cell.
@@ -270,6 +272,19 @@ pub(crate) fn main_scale() -> f32 {
         let _ = GetDpiForMonitor(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
     }
     dpi as f32 / 96.0
+}
+
+/// How long the strip has been kept before a window over it counts as a game's. Windows moves the maximized windows up a moment
+/// after it's asked for the strip.
+const KEPT: Duration = Duration::from_secs(2);
+
+/// How high the row at the bottom is that brings the bar up. With another screen right below, the pointer goes through and nothing
+/// stops it on the last row, so there it's 4 high.
+fn row_height(monitor: Rect, scale: f32) -> i32 {
+    let below = RECT { left: monitor.x, top: monitor.bottom(), right: monitor.right(), bottom: monitor.bottom() + 1 };
+    // Safety: asks which screen has a part of the desktop, if any does.
+    let open = unsafe { MonitorFromRect(&below, MONITOR_DEFAULTTONULL) }.is_invalid();
+    if open { 1 } else { (4. * scale).round() as i32 }
 }
 
 /// The main screen, edge to edge, in pixels.
@@ -617,6 +632,10 @@ impl Dock {
             let front = GetForegroundWindow();
             front.is_invalid() || MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
         };
+        let (whole, free) = watch::screens();
+        live.kept = (free.bottom() < whole.bottom()).then(|| live.kept.unwrap_or_else(Instant::now));
+        let kept = live.kept.is_some_and(|since| since.elapsed() >= KEPT);
+        live.says = live.says.about(on.first(), kept, input::focus::fills_another_screen);
         self.view.solid = live.always && cover::solid(&on, bar::strip(self.monitor, self.view.scale));
         let pieces = if live.always { [Rect::default(); 2] } else {
             let laid = scene::lay_out(&self.view, self.screen, &self.shown.words);
@@ -630,10 +649,11 @@ impl Dock {
     fn foreground_full(&self) -> bool {
         let Some(live) = &self.live else { return false; };
         let front = unsafe { GetForegroundWindow() };
-        if front.is_invalid() { return live.says.bar; }
+        if front.is_invalid() { return live.says.about(None, false, input::focus::fills_another_screen).bar; }
         let Some(on) = watch::on_main_screen(front.0 as isize) else { return false; };
         if !cover::covers(on.at, self.monitor, &on.class) { return false; }
-        let game = live.says.bar || watch::windows_says_full_screen();
+        let says = cover::Says { state: watch::windows_says_full_screen(), ..live.says };
+        let game = says.about(Some(&on), live.kept.is_some_and(|since| since.elapsed() >= KEPT), input::focus::fills_another_screen).game();
         cover::cover(&[on], self.monitor, &[], live.always, game) == Cover::Full
     }
 
@@ -750,7 +770,8 @@ impl Dock {
     /// dock is behind a window, and it's still until the pointer reaches it.
     fn edge(&mut self, on: bool) {
         let class = class();
-        let (monitor, row) = (self.monitor, self.screen.bottom() - 1);
+        let high = row_height(self.monitor, self.view.scale);
+        let (monitor, row) = (self.monitor, self.screen.bottom() - high);
         let Some(live) = self.live.as_mut() else { return };
         if let Some(edge) = live.edge.take() {
             if self.tracked == edge.0 {
@@ -766,7 +787,7 @@ impl Dock {
                 return;
             };
             // As near to clear as Windows will still count as there, so the pointer lands on it and not under it.
-            let mut row_of = Canvas::new(monitor.w, 1);
+            let mut row_of = Canvas::new(monitor.w, high);
             row_of.px.fill(0x0100_0000);
             if !edge.present(&row_of, monitor.x, row) {
                 edge.destroy();
@@ -905,7 +926,8 @@ impl Dock {
             return;
         }
         let (x, y) = watch::pointer();
-        let on_row = y == self.screen.bottom() - 1 && x >= self.monitor.x && x < self.monitor.right();
+        let bottom = self.screen.bottom();
+        let on_row = y >= bottom - row_height(self.monitor, self.view.scale) && y < bottom && x >= self.monitor.x && x < self.monitor.right();
         self.event(Event::Done(wait, on_row));
     }
 
@@ -1255,6 +1277,17 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             with(|d| {
                 if window == d.heart && d.options.host.is_some_and(|host| host.window == lparam.0) {
                     match wparam.0 {
+                        host::QUICK_ICONS if d.handed_over => d.quick_icons(),
+                        host::PINS_CHANGED => {
+                            if let (Some(live), Some(home)) = (&mut d.live, &d.options.data)
+                                && let Ok(text) = std::fs::read_to_string(home.join("dock-pins.json"))
+                                && let Some(pins) = pins::from_text(&text)
+                            {
+                                live.pins = pins;
+                                d.rebuild();
+                                if d.shown.is_up() { d.draw(); }
+                            }
+                        }
                         host::START_OPENED => d.start_open(true),
                         host::START_CLOSED => d.start_open(false),
                         host::STOP => unsafe { PostQuitMessage(0) },
@@ -1338,7 +1371,8 @@ pub(crate) fn game_in_front() -> bool {
     let front = unsafe { GetForegroundWindow() };
     if front.is_invalid() { return false; }
     let Some(on) = watch::on_main_screen(front.0 as isize) else { return false };
-    cover::cover(&[on], main_screen(), &[], false, watch::windows_says_full_screen()) == Cover::Full
+    let says = Says { state: watch::windows_says_full_screen(), bar: false }.about(Some(&on), false, input::focus::fills_another_screen);
+    cover::cover(&[on], main_screen(), &[], false, says.game()) == Cover::Full
 }
 
 /// Returns the program's exit code.
@@ -1418,6 +1452,7 @@ pub fn run(options: Options) -> i32 {
             says: Says::default(),
             waiting: Waiting::default(),
             always: always(data.as_deref()),
+            kept: None,
             edge: None,
             names: HashMap::new(),
             began: Instant::now(),

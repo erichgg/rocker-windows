@@ -1,0 +1,868 @@
+// Quick in the wide layout: what's open and what's pinned on the left, the controls in the middle, and the PC on the right. Each
+// thing here is the top of something, and a touch goes one step down into it.
+//
+// It follows the picture approved on 29 December 2026, in plain pixels at 2560 by 720. The left part gives way when it's
+// narrower, and the tiles do when it's lower. The apps are filled by src/open_apps.rs, which reads them the way Rocker's taskbar
+// does. A window's title is only here once its app has been touched, because this screen faces the room.
+
+import { T, I, Icon, Tip, Wide } from "parts.slint";
+import { Desk } from "desk.slint";
+import { Pc } from "pc.slint";
+import { Volume, VolumeRow, VolumeOutput, VolumeIcons } from "../../tools/ui/volume.slint";
+import { Mic, MicLine } from "../../mic/ui/mic.slint";
+import { Waiting, WideWaiting, WaitingTile } from "@waiting";
+import { Screens, ScreenRow } from "screens.slint";
+import { Theme } from "theme.slint";
+import { W, WSoft, WBold, WHead, Tap, BigBtn, Slide, Fader, Sheet, Off } from "touch.slint";
+
+export struct AppTile {
+    // Which app it is, the way the taskbar tells them apart.
+    key: string,
+    name: string,
+    icon: image,
+    has-icon: bool,
+    windows: int,
+    // The window he's working in is one of its.
+    front: bool,
+    // He touched its pin, and it has no window yet.
+    starting: bool,
+    wants: bool,
+    pinned: bool,
+    launchable: bool,
+}
+
+export struct WindowRow {
+    id: string,
+    title: string,
+    front: bool,
+}
+
+export global OpenApps {
+    // False until the first look, so "No apps are open" is never said too early.
+    in property <bool> ready;
+    in property <[AppTile]> apps;
+    in property <[AppTile]> pins;
+    // One app's windows are showing instead of the apps: which, and those.
+    in property <bool> picking;
+    in property <AppTile> picked;
+    in property <[WindowRow]> windows;
+    in property <[string]> recent;
+    in property <bool> can-left;
+    in property <bool> can-right;
+    in property <string> clock;
+    in property <string> date;
+    callback system(string);
+    callback menu(string);
+    callback action(string, string);
+    callback recent-touched(string, int);
+    // What C: has left, "412 GB", and how full it is, from 0 to 1.
+    in property <string> drive-free;
+    in property <float> drive-full;
+    callback app-touched(string);
+    callback pin-touched(string);
+    callback window-touched(string);
+    callback window-close(string);
+    callback back();
+}
+
+component Picked inherits Rectangle {
+    in property <AppTile> app;
+    in property <length> size;
+    width: root.size;
+    height: root.size;
+    if root.app.has-icon: Image { width: root.size; height: root.size; source: root.app.icon; }
+    if !root.app.has-icon: Icon { size: root.size * 0.7; shape: I.app; colour: T.soft; }
+}
+
+// The one in front.
+component Ring inherits Rectangle {
+    border-radius: 20px;
+    border-width: 4px;
+    border-color: T.ink;
+}
+
+component AppMenuButton inherits Tap {
+    in property <AppTile> app;
+    width: 62px;
+    height: 56px;
+    corner: 16px;
+    about: root.app.key;
+    label: "Actions for " + root.app.name;
+    tip: root.label;
+    fill: T.ctl.mix(T.ink, 0.945);
+    lit: T.ctl.mix(T.ink, 0.85);
+    clicked => { OpenApps.menu(root.app.key); }
+    for i in 3: Rectangle { x: parent.width / 2 - 12px + i * 9px; width: 6px; height: 6px; border-radius: 3px; background: T.ink; }
+}
+
+component AppAction inherits Tap {
+    in property <string> what;
+    in property <string> text;
+    in property <string> shape;
+    in property <color> fore: root.what == "close" ? T.bad : T.ink;
+    corner: 20px;
+    label: root.text;
+    about: OpenApps.picked.key + root.what;
+    clicked => { OpenApps.action(OpenApps.picked.key, root.what); }
+    Icon { x: 26px; size: 30px; shape: root.shape; colour: root.fore; }
+    WBold { x: 76px; width: parent.width - self.x - 14px; font-size: 25px; color: root.fore; text: root.text; }
+}
+
+component OpenTile inherits Tap {
+    in property <AppTile> app;
+    // What's lost when it's lower than the picture comes out of its edges.
+    property <length> edge: max(8px, (root.height - 138px) / 2);
+    corner: 20px;
+    about: root.app.key;
+    label: root.app.name + (root.app.windows > 1 ? ", " + root.app.windows + " windows" : "") + (root.app.front ? ", in front" : "") + (root.app.wants ? ", wants you" : "");
+    Picked { x: 22px; y: root.edge; size: 84px; app: root.app; }
+    AppMenuButton { x: parent.width - self.width - 16px; y: 14px; app: root.app; }
+    WBold { x: 22px; y: root.edge + 96px; width: status.x - self.x - 8px; height: 34px; font-size: 26px; text: root.app.name; }
+    status := W {
+        x: parent.width - self.width - 20px;
+        y: root.edge + 96px;
+        height: 34px;
+        width: min(self.preferred-width, parent.width * 0.44);
+        font-size: root.app.wants ? 22px : 20px;
+        font-weight: root.app.wants ? 600 : 400;
+        color: root.app.wants ? T.hot-text : T.soft;
+        text: root.app.wants ? "Wants you" : root.app.windows > 1 ? root.app.windows + " windows" : "";
+    }
+    if root.app.front || root.app.wants: Ring { border-color: root.app.wants ? T.hot-text : T.ink; }
+}
+
+// A pin, with its name beside its icon, or under it where there are many.
+component PinTile inherits Tap {
+    in property <AppTile> app;
+    in property <bool> small;
+    in property <string> name: root.app.name;
+    // Find an app has a drawing of ours in place of an icon.
+    in property <string> shape;
+    corner: 20px;
+    fill: T.ctl.mix(T.panel, 0.5);
+    background: root.down ? root.lit : root.app.starting ? T.ctl : root.fill;
+    label: root.name + (root.app.starting ? ", opening" : "");
+    if root.shape == "": Picked { x: root.small ? (parent.width - 120px) / 2 : 20px; y: root.small ? (parent.height - 108px) / 2 : (parent.height - 72px) / 2; size: root.small ? 64px : 72px; app: root.app; }
+    if root.shape == "": AppMenuButton { x: parent.width - self.width - 8px; y: root.small ? 12px : (parent.height - self.height) / 2; width: root.small ? 50px : 58px; app: root.app; }
+    if root.shape != "": Rectangle {
+        x: root.small ? (parent.width - 72px) / 2 : 26px;
+        y: root.small ? (parent.height - 108px) / 2 : (parent.height - 72px) / 2;
+        width: 72px;
+        height: 72px;
+        border-radius: 16px;
+        background: T.ctl.mix(T.ink, 0.945);
+        Icon { size: 40px; shape: root.shape; }
+    }
+    if !root.small: WBold { x: 110px; width: parent.width - self.x - (root.shape == "" ? 70px : 14px); font-size: 26px; text: root.name; }
+    if root.small: WBold { x: 8px; y: (parent.height - 108px) / 2 + 80px; width: parent.width - 16px; height: 28px; horizontal-alignment: center; font-size: 21px; text: root.name; }
+}
+
+component WindowLine inherits Rectangle {
+    in property <WindowRow> window;
+    in property <AppTile> app;
+    Tap {
+        width: 100%;
+        height: 100%;
+        corner: 20px;
+        about: root.window.id;
+        label: root.window.title + (root.window.front ? ", in front" : "");
+        clicked => { OpenApps.window-touched(root.window.id); }
+        Picked { x: 26px; size: 64px; app: root.app; }
+        WBold { x: 114px; width: parent.width - self.x - 122px; font-size: 28px; text: root.window.title; }
+        if root.window.front: Ring { }
+    }
+    Tap {
+        x: parent.width - self.width - 26px;
+        width: 72px;
+        height: 72px;
+        corner: 16px;
+        fill: T.ctl.mix(T.ink, 0.945);
+        lit: T.ctl.mix(T.ink, 0.85);
+        about: root.window.id;
+        label: "Close " + root.window.title;
+        clicked => { OpenApps.window-close(root.window.id); }
+        Icon { size: 30px; shape: I.close; colour: T.soft; }
+    }
+}
+
+// "1 to 6 of 9", and a button each way, for a list that a finger can also slide.
+component Turns inherits Rectangle {
+    in property <string> what;
+    in property <int> from;
+    in property <int> to;
+    in property <int> all;
+    in property <bool> words: true;
+    in property <bool> more;
+    callback turn(int);
+    width: root.words ? 374px : 154px;
+    height: 60px;
+    if root.words: WSoft { x: 0px; width: parent.width - 172px; horizontal-alignment: right; font-size: 22px; text: (root.from + 1) + " to " + root.to + " of " + root.all; }
+    BigBtn { x: parent.width - 154px; height: 60px; width: 72px; icon: I.before; label: "Earlier " + root.what; enabled: root.from > 0; clicked => { root.turn(-1); } }
+    BigBtn { x: parent.width - 72px; height: 60px; width: 72px; icon: I.after; label: "More " + root.what; enabled: root.more; clicked => { root.turn(1); } }
+}
+
+// What's open and what's pinned.
+component QuickApps inherits Rectangle {
+    // Where the pins begin and how tall they are.
+    in property <length> pins-y;
+    in property <length> pins-tall;
+    property <length> room: root.pins-y - 76px - 92px;
+
+    // The apps, at least three across and two down.
+    property <int> across: max(3, floor((root.width + 16px) / 399px));
+    property <int> down: max(2, floor((root.room + 16px) / 186px));
+    property <length> tile-wide: (root.width - (root.across - 1) * 16px) / root.across;
+    property <length> tile-tall: (root.room - (root.down - 1) * 16px) / root.down;
+    property <int> count: OpenApps.apps.length;
+    property <int> rows: ceil(root.count / root.across);
+    property <bool> too-many: root.rows > root.down;
+
+    // One app's windows.
+    property <int> lines: OpenApps.recent.length > 0 ? max(2, floor((root.room - 116px) / 132px)) : max(3, floor((root.room + 16px) / 132px));
+    property <length> line-tall: min(116px, (root.room - (root.lines - 1) * 16px) / root.lines);
+
+    // Three or fewer are beside each other as in the picture. More are smaller, and slide when even those don't fit.
+    property <int> pins: OpenApps.pins.length;
+    property <length> pin-wide: (root.width - root.pins * 16px) / (root.pins + 1);
+    property <bool> small: root.pin-wide < 270px;
+    property <length> find-wide: root.small ? 170px : root.pins < 2 ? (root.width - 32px) / 3 : root.pin-wide;
+    property <length> pins-room: root.width - root.find-wide - 16px;
+    property <length> pin: root.small ? max(140px, (root.pins-room + 16px) / max(1, root.pins) - 16px) : root.find-wide;
+    property <length> pins-wide: root.pins * (root.pin + 16px) - 16px;
+
+    if !OpenApps.picking: WBold { x: 0px; y: 32px; height: 36px; font-size: 28px; text: "Open now"; }
+    if !OpenApps.picking: BigBtn { x: parent.width - 552px; y: 20px; height: 60px; width: 140px; icon: I.grid; text: "Start"; clicked => { OpenApps.system("start"); } }
+    if !OpenApps.picking: BigBtn { x: parent.width - 400px; y: 20px; height: 60px; width: 204px; icon: "M3 4h8v6H3zM14 4h7v6h-7zM3 14h18v6H3z"; text: "All windows"; clicked => { OpenApps.system("windows"); } }
+    if !OpenApps.picking: BigBtn { x: parent.width - 184px; y: 20px; height: 60px; width: 184px; icon: I.monitor; text: "Desktop"; clicked => { OpenApps.system("desktop"); } }
+    if !OpenApps.picking && root.too-many: Turns {
+        width: min(374px, parent.width - 700px);
+        x: parent.width - self.width - 564px;
+        y: 20px;
+        what: "apps";
+        from: grid.top * root.across;
+        to: min(root.count, (grid.top + root.down) * root.across);
+        all: root.count;
+        more: grid.top + root.down < root.rows;
+        turn(by) => { grid.go(grid.top + by * root.down); }
+    }
+    grid := Flickable {
+        property <length> pitch: root.tile-tall + 16px;
+        property <length> end: max(0px, self.content-height - self.height);
+        // The first row that's more in than out.
+        property <int> top: clamp(round(-self.content-y / self.pitch), 0, max(0, root.rows - root.down));
+        public function go(row: int) { self.content-y = -clamp(row * self.pitch, 0px, self.end); }
+        changed end => { if (-self.content-y > self.end) { self.content-y = -self.end; } }
+        visible: !OpenApps.picking;
+        x: 0px;
+        y: 92px;
+        width: 100%;
+        height: root.room;
+        interactive: root.too-many;
+        content-height: max(self.height, root.rows * self.pitch - 16px);
+        for app[i] in OpenApps.picking ? [] : OpenApps.apps: OpenTile {
+            x: mod(i, root.across) * (root.tile-wide + 16px);
+            y: floor(i / root.across) * grid.pitch;
+            width: root.tile-wide;
+            height: root.tile-tall;
+            app: app;
+            clicked => { OpenApps.app-touched(app.key); }
+        }
+        // This window. The taskbar has it on its own mark, so it's only here while there's a place to spare.
+        if !OpenApps.picking && root.count > 0 && root.count < root.across * root.down: Tap {
+            x: mod(root.count, root.across) * (root.tile-wide + 16px);
+            y: floor(root.count / root.across) * grid.pitch;
+            width: root.tile-wide;
+            height: root.tile-tall;
+            corner: 20px;
+            property <length> edge: max(8px, (self.height - 138px) / 2);
+            label: "Rocker, on this screen. Open its menu";
+            clicked => { Desk.wide-menu = true; }
+            Image { x: 22px; y: parent.edge; width: 84px; height: 84px; source: Theme.mark(-1, -1, self.width, Theme.version); }
+            WSoft { x: 118px; y: parent.edge; width: parent.width - 140px; height: 26px; horizontal-alignment: right; font-size: 20px; text: "On this screen"; }
+            WBold { x: 22px; y: parent.edge + 96px; width: parent.width - 44px; height: 34px; font-size: 26px; text: "Rocker"; }
+        }
+    }
+    if !OpenApps.picking && OpenApps.ready && root.count == 0: Rectangle {
+        y: 92px;
+        height: root.room;
+        border-radius: 20px;
+        background: T.ctl.mix(T.panel, 0.5);
+        WSoft { width: 100%; horizontal-alignment: center; font-size: 26px; text: "No apps are open"; accessible-role: text; accessible-label: self.text; }
+    }
+
+    if OpenApps.picking: list := Rectangle {
+        // Give the buttons on the right their own column. Slint centres an unpositioned list.
+        x: 0px;
+        y: 0px;
+        property <length> pitch: root.line-tall + 16px;
+        property <int> many: OpenApps.windows.length;
+        width: root.width - 420px;
+        height: root.pins-y + root.pins-tall;
+        property <length> windows-tall: root.lines * list.pitch - 16px;
+        property <length> recent-y: 120px + min(list.many, root.lines) * list.pitch - 16px;
+        init => { keys.focus(); }
+        keys := FocusScope {
+            width: 0px;
+            height: 0px;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { OpenApps.back(); return accept; }
+                reject
+            }
+        }
+        Tap {
+            x: 0px;
+            y: 18px;
+            width: min(back-words.preferred-width + 100px, parent.width - (list.many > root.lines ? 394px : 0px));
+            height: 62px;
+            corner: 18px;
+            label: "Back to all apps, from " + back-words.text;
+            clicked => { OpenApps.back(); }
+            Icon { x: 16px; size: 30px; shape: I.before; }
+            back-words := WBold { x: 58px; width: parent.width - self.x - 14px; font-size: 23px; text: OpenApps.picked.name + (OpenApps.picked.windows == 1 ? ", 1 window" : ", " + OpenApps.picked.windows + " windows"); }
+        }
+        if list.many > root.lines: Turns {
+            x: list.width - self.width;
+            y: 20px;
+            what: "windows";
+            from: slide.top;
+            to: min(list.many, slide.top + root.lines);
+            all: list.many;
+            more: slide.top + root.lines < list.many;
+            turn(by) => { slide.go(slide.top + by * root.lines); }
+        }
+        slide := Flickable {
+            property <length> end: max(0px, self.content-height - self.height);
+            property <int> top: clamp(round(-self.content-y / list.pitch), 0, max(0, list.many - root.lines));
+            public function go(row: int) { self.content-y = -clamp(row * list.pitch, 0px, self.end); }
+            changed end => { if (-self.content-y > self.end) { self.content-y = -self.end; } }
+            y: 92px;
+            width: 100%;
+            height: list.windows-tall;
+            interactive: list.many > root.lines;
+            content-height: max(self.height, list.many * list.pitch - 16px);
+            for one[i] in OpenApps.windows: WindowLine {
+                y: i * list.pitch;
+                width: list.width;
+                height: root.line-tall;
+                window: one;
+                app: OpenApps.picked;
+            }
+        }
+        if list.many == 0: Rectangle {
+            y: 92px;
+            height: 116px;
+            Picked { x: 26px; size: 64px; app: OpenApps.picked; }
+            WBold { x: 114px; width: parent.width - self.x; text: "No open windows"; }
+        }
+        if OpenApps.recent.length > 0: Rectangle {
+            y: max(236px, list.recent-y);
+            height: 148px;
+            WBold { x: 0px; y: 0px; height: 36px; text: "Recent"; }
+            for name[i] in OpenApps.recent: Tap {
+                width: (list.width - 28px) / 3;
+                x: i * (self.width + 14px);
+                y: 52px;
+                height: 96px;
+                corner: 18px;
+                label: "Open " + name;
+                about: OpenApps.picked.key + name;
+                tip: name;
+                clicked => { OpenApps.recent-touched(OpenApps.picked.key, i); }
+                WBold { width: parent.width - 24px; horizontal-alignment: center; text: name; }
+            }
+        }
+    }
+
+    if OpenApps.picking: VerticalLayout {
+        x: root.width - 400px;
+        y: 92px;
+        width: 400px;
+        height: min(588px, root.pins-y + root.pins-tall - self.y);
+        spacing: 14px;
+        AppAction { vertical-stretch: 1; what: "new"; text: OpenApps.picked.windows == 0 ? "Open app" : "New window"; shape: I.plus; enabled: OpenApps.picked.launchable; }
+        AppAction { vertical-stretch: 1; what: "admin"; text: "Run as administrator"; shape: "M12 22C7 20 4 17 4 12V5L12 2L20 5V12C20 17 17 20 12 22Z"; enabled: OpenApps.picked.launchable; }
+        AppAction { vertical-stretch: 1; what: OpenApps.picked.pinned ? "unpin" : "pin"; text: OpenApps.picked.pinned ? "Unpin from the taskbar" : "Pin to the taskbar"; shape: "M9 3H15L14 10L17 13H7L10 10ZM12 13V21"; enabled: OpenApps.picked.launchable; }
+        AppAction { vertical-stretch: 1; what: "left"; text: "Move left"; shape: I.left; enabled: OpenApps.can-left; }
+        AppAction { vertical-stretch: 1; what: "right"; text: "Move right"; shape: I.right; enabled: OpenApps.can-right; }
+        AppAction { vertical-stretch: 1; what: "close"; text: OpenApps.picked.windows == 1 ? "Close window" : "Close all windows"; shape: I.close; enabled: OpenApps.picked.windows > 0; }
+    }
+
+    if !OpenApps.picking: WBold { x: 0px; y: root.pins-y - 58px; height: 36px; font-size: 24px; text: "Pinned"; }
+    if !OpenApps.picking && row.end > 0px: Turns {
+        x: parent.width - self.width;
+        y: root.pins-y - 68px;
+        what: "pinned apps";
+        words: false;
+        from: row.content-x < -1px ? 1 : 0;
+        more: -row.content-x < row.end - 1px;
+        turn(by) => { row.go(by); }
+    }
+    row := Flickable {
+        visible: !OpenApps.picking;
+        // Pins that just fit can come out a hair too wide.
+        property <length> past: self.content-width - self.width;
+        property <length> end: self.past > 1px ? self.past : 0px;
+        property <length> pitch: root.pin + 16px;
+        // As many whole ones as show, and never past the end.
+        public function go(by: int) { self.content-x = -clamp(round((-self.content-x + by * floor(self.width / self.pitch) * self.pitch) / self.pitch) * self.pitch, 0px, self.end); }
+        changed end => { if (-self.content-x > self.end) { self.content-x = -self.end; } }
+        x: 0px;
+        y: root.pins-y;
+        width: root.pins-room;
+        height: root.pins-tall;
+        interactive: self.end > 0px;
+        content-width: max(self.width, root.pins-wide);
+        for app[i] in OpenApps.picking ? [] : OpenApps.pins: PinTile {
+            x: i * row.pitch;
+            width: root.pin;
+            height: root.pins-tall;
+            app: app;
+            about: app.key;
+            small: root.small;
+            clicked => { OpenApps.pin-touched(app.key); }
+        }
+    }
+    if !OpenApps.picking: PinTile {
+        // After the pins while there's room for all of them, and otherwise always at the end.
+        x: root.small ? parent.width - self.width : root.pins * (root.pin + 16px);
+        y: root.pins-y;
+        width: root.find-wide;
+        height: root.pins-tall;
+        small: root.small;
+        name: "Find an app";
+        shape: I.search;
+        clicked => { Desk.top-picked(9); }
+    }
+}
+
+// Something that turns on and off with one touch, and has more behind the arrow at its end.
+component ControlTile inherits Rectangle {
+    in property <string> text;
+    in property <string> under;
+    in property <bool> bad;
+    in property <string> label;
+    in property <string> shape;
+    in property <color> back;
+    in property <color> fore;
+    in property <bool> enabled: true;
+    // What the arrow's for. Without it there's no arrow.
+    in property <string> more;
+    in property <bool> toggles;
+    in property <bool> on;
+    callback touched();
+    callback opened();
+    horizontal-stretch: 1;
+    if !root.toggles: Tap { width: 100%; height: 100%; corner: 20px; enabled: root.enabled; opacity: 1; label: root.label; clicked => { root.touched(); } }
+    if root.toggles: Tap { width: 100%; height: 100%; corner: 20px; accessible-role: switch; accessible-checkable: true; accessible-checked: root.on; label: root.label; clicked => { root.touched(); } }
+    Rectangle {
+        x: 18px;
+        width: 58px;
+        height: 58px;
+        border-radius: 15px;
+        background: root.back;
+        Icon { size: 32px; shape: root.shape; colour: root.fore; }
+    }
+    WBold { x: 92px; y: parent.height / 2 - 29px; width: parent.width - self.x - (root.more == "" ? 14px : 62px); height: 30px; text: root.text; }
+    WSoft { x: 92px; y: parent.height / 2 + 2px; width: parent.width - self.x - (root.more == "" ? 14px : 62px); height: 26px; font-size: 20px; text: root.under; color: root.bad ? T.bad : T.soft; }
+    if root.more != "": Tap {
+        x: parent.width - self.width;
+        width: 62px;
+        height: 100%;
+        corner: 20px;
+        fill: transparent;
+        label: root.more;
+        clicked => { root.opened(); }
+        Icon { size: 24px; shape: I.after; colour: T.soft; }
+    }
+}
+
+component QuickControls inherits Rectangle {
+    callback open-sound();
+    callback open-mic();
+    // Where the last row ends, so all three columns end together.
+    in property <length> floor;
+    property <int> all: Screens.rows.length;
+    property <int> first;
+    property <int> from: clamp(root.first, 0, max(0, root.all - 4));
+    property <int> screens: min(4, root.all);
+    property <bool> radios: Desk.has-wifi || Desk.has-bluetooth;
+    property <int> tiles: root.radios ? 2 : 1;
+    property <length> room: root.floor - 92px;
+    property <length> shares: root.room - (root.screens + root.tiles) * 14px;
+    // As the picture has them with two screens. More screens take a little from everything.
+    property <length> bar: (root.screens < 3 ? 94px : root.screens == 3 ? 78px : 66px) * min(1, root.room / 594px);
+    property <length> tile: min(236px, (root.shares - (1 + root.screens) * root.bar) / root.tiles);
+    property <length> tiles-y: 92px + (1 + root.screens) * (root.bar + 14px);
+    init => { Screens.look(); Desk.check-radios(); }
+    Timer { interval: 3s; running: !Desk.asleep; triggered => { Desk.check-radios(); } }
+    WBold { x: 0px; y: 32px; height: 36px; font-size: 28px; text: "Controls"; }
+    BigBtn { x: parent.width - self.width; y: 20px; height: 60px; width: 206px; text: "Hidden icons"; icon: "M5 15l7 -7 7 7"; clicked => { OpenApps.system("icons"); } }
+    if root.all > 4: BigBtn { x: parent.width - self.width - 218px; y: 20px; height: 60px; width: 192px; text: "More screens"; clicked => { root.first = root.from + 4 >= root.all ? 0 : root.from + 4; } }
+    sound := Slide {
+        y: 92px;
+        width: 100%;
+        height: root.bar;
+        corner: 20px;
+        letters: 25px;
+        inset: 22px;
+        after: 70px;
+        what: "sound";
+        icon: Volume.everything.muted ? VolumeIcons.muted : VolumeIcons.loud;
+        telling: Volume.wrong != "";
+        text: Volume.wrong != "" ? Volume.wrong : "Sound";
+        label: "Sound, everything" + (Volume.wrong != "" ? ", " + Volume.wrong : "");
+        enabled: Volume.ready && Volume.has-output;
+        value: Volume.ready ? Volume.everything.volume : 0;
+        says: self.live || Volume.everything.note == "" ? round(self.shown * 100) : Volume.everything.note;
+        opacity: Volume.ready && !Volume.has-output ? 0.5 : 1;
+        held => { Volume.held(""); }
+        moved(v) => { Volume.moved("", v); }
+        let-go => { Volume.let-go(); }
+        // Its picture mutes it, as it does on every volume slider.
+        tapped(x, y) => { if (x < 66px) { Volume.mute(""); } }
+    }
+    Tap {
+        x: parent.width - self.width;
+        y: 92px;
+        width: 66px;
+        height: root.bar;
+        corner: 20px;
+        fill: transparent;
+        lit: T.faint;
+        label: "Each app's volume, and where it plays";
+        clicked => { root.open-sound(); }
+        Icon { x: parent.width - self.width - 22px; size: 24px; shape: I.after; colour: T.soft; }
+    }
+    for i in root.screens: Slide {
+        property <ScreenRow> one: Screens.rows[root.from + i];
+        y: 92px + (i + 1) * (root.bar + 14px);
+        width: 100%;
+        height: root.bar;
+        corner: 20px;
+        letters: 25px;
+        inset: 22px;
+        after: 70px;
+        what: "screen";
+        about: self.one.id;
+        icon: I.monitor;
+        telling: self.one.note != "";
+        text: self.one.note != "" ? self.one.note : self.one.here ? "This screen" : self.one.main ? "Main screen" : self.one.name;
+        label: self.one.name + " brightness" + (self.one.note != "" ? ", " + self.one.note : "");
+        value: self.one.level;
+        held => { Screens.held(self.one.id); }
+        moved(v) => { Screens.moved(self.one.id, v); }
+        let-go => { Screens.let-go(); }
+    }
+    ControlTile {
+        property <bool> known: Mic.button != "";
+        y: root.tiles-y;
+        width: 100%;
+        height: root.tile;
+        shape: Desk.mic && Mic.muted ? Mic.off : Mic.on;
+        text: !Desk.mic ? "Mic controls are off" : !self.known ? "Mic" : Mic.muted ? "Mic is muted" : "Mic is live";
+        under: !Desk.mic ? "Tap to turn them on" : !self.known ? "Checking microphones…" : Mic.muted ? "Tap to unmute" : "Tap to mute";
+        label: !Desk.mic ? "Turn on mic controls" : self.known ? Mic.button : "Checking microphones…";
+        enabled: !Desk.mic || self.known;
+        back: Desk.mic && self.known && !Mic.muted ? T.panel.mix(T.bad, 0.86) : Off.back;
+        fore: Desk.mic && self.known && !Mic.muted ? T.bad : Off.fore;
+        more: Desk.mic ? Mic.head + ". Show mic details" : "";
+        touched => { if (Desk.mic) { Mic.press(); } else { Desk.flip("mic"); } }
+        opened => { root.open-mic(); }
+    }
+    if root.radios: HorizontalLayout {
+        y: root.tiles-y + root.tile + 14px;
+        width: 100%;
+        height: root.tile;
+        spacing: 14px;
+        if Desk.has-wifi: ControlTile {
+            toggles: true;
+            on: Desk.wifi;
+            text: "Wi-Fi";
+            bad: Desk.wifi-error != "";
+            under: self.bad ? Desk.wifi-error : !Desk.wifi ? "Off" : Desk.wifi-joined ? "On" : "Not connected";
+            label: "Wi-Fi" + (self.bad || self.under == "Not connected" ? ", " + self.under : "");
+            shape: I.wifi;
+            back: self.on ? T.hot : Off.back;
+            fore: self.on ? T.on-hot : Off.fore;
+            more: "Choose a network in Windows Settings";
+            touched => { Desk.switch-radio(true, !Desk.wifi); }
+            opened => { Desk.radio-page(true); }
+        }
+        if Desk.has-bluetooth: ControlTile {
+            toggles: true;
+            on: Desk.bluetooth;
+            text: "Bluetooth";
+            bad: Desk.bluetooth-error != "";
+            under: self.bad ? Desk.bluetooth-error : self.on ? "On" : "Off";
+            label: "Bluetooth" + (self.bad ? ", " + self.under : "");
+            shape: I.bluetooth;
+            back: self.on ? T.hot : Off.back;
+            fore: self.on ? T.on-hot : Off.fore;
+            more: "Add a device in Windows Settings";
+            touched => { Desk.switch-radio(false, !Desk.bluetooth); }
+            opened => { Desk.radio-page(false); }
+        }
+    }
+}
+
+// Everything and three apps at a time, each with a tall slider, and where each of them plays.
+component SoundSheet inherits Sheet {
+    property <int> all: Volume.apps.length;
+    property <int> from: clamp(root.first, 0, max(0, root.all - 3));
+    property <int> first;
+    // Whose output is being picked. The model only has its key.
+    property <string> asked;
+    property <length> pitch: (root.width - 68px - 112px) / 3;
+    property <length> top: 184px;
+    property <length> tall: root.height - root.top - 85px;
+    title: "Sound";
+    function turn(by: int) { root.first = clamp(root.from + by * 3, 0, max(0, root.all - 3)); }
+    function place(button: length) {
+        Volume.by-keys = false;
+        Volume.at = { x: button, y: 0px };
+    }
+    if Volume.wrong != "": W { x: 124px; y: 26px; height: 56px; width: parent.width - self.x - 112px; font-size: 20px; text: Volume.wrong; color: T.bad; accessible-role: text; accessible-label: self.text; accessible-live-region: polite; }
+    BigBtn {
+        x: 34px;
+        y: 104px;
+        height: 60px;
+        width: min(self.needs, parent.width - 68px - (root.all > 3 ? 144px : 0px));
+        text: Volume.everything.place == "" ? "Where it plays" : Volume.everything.place;
+        label: "Where to play, " + Volume.everything.place;
+        after: "M6 9l6 6 6 -6";
+        enabled: Volume.ready;
+        clicked => { root.place(self.absolute-position.x); Volume.choose(""); }
+    }
+    if root.all > 3: BigBtn { x: parent.width - 34px - 130px; y: 104px; height: 60px; width: 60px; icon: I.before; label: "Apps before these"; enabled: root.from > 0; clicked => { root.turn(-1); } }
+    if root.all > 3: BigBtn { x: parent.width - 34px - 60px; y: 104px; height: 60px; width: 60px; icon: I.after; label: "More apps"; enabled: root.from + 3 < root.all; clicked => { root.turn(1); } }
+    Fader {
+        x: 34px;
+        y: root.top;
+        height: root.tall;
+        name: "Everything";
+        shape: Volume.everything.muted ? VolumeIcons.muted : VolumeIcons.loud;
+        enabled: Volume.ready && Volume.has-output;
+        value: Volume.ready ? Volume.everything.volume : 0;
+        note: Volume.everything.note;
+        dim: Volume.everything.muted;
+        muted: Volume.everything.muted;
+        held => { Volume.held(""); }
+        moved(v) => { Volume.moved("", v); }
+        let-go => { Volume.let-go(); }
+        mute => { Volume.mute(""); }
+    }
+    W { x: 24px; y: parent.height - 71px; width: 132px; height: 28px; horizontal-alignment: center; font-size: 22px; text: "Everything"; }
+    for i in max(0, min(3, root.all - root.from)): cell := Rectangle {
+        property <VolumeRow> one: Volume.apps[root.from + i];
+        x: 34px + (i + 1) * root.pitch;
+        y: root.top;
+        width: 112px;
+        height: parent.height - self.y;
+        app := Fader {
+            x: 0px;
+            y: 0px;
+            height: root.tall;
+            name: cell.one.name;
+            has-picture: cell.one.has-icon;
+            picture: cell.one.icon;
+            shape: I.app;
+            value: cell.one.volume;
+            note: cell.one.note;
+            dim: cell.one.quiet || cell.one.muted;
+            muted: cell.one.muted;
+            about: cell.one.key;
+            turns: root.all > 3;
+            held => { Volume.held(cell.one.key); }
+            moved(v) => { Volume.moved(cell.one.key, v); }
+            let-go => { Volume.let-go(); }
+            mute => { Volume.mute(cell.one.key); }
+            turned(by) => { root.turn(by); }
+        }
+        // Its own output is behind its name.
+        Tap {
+            x: -7px;
+            y: root.tall + 1px;
+            width: 126px;
+            height: 58px;
+            fill: transparent;
+            enabled: cell.one.can-move;
+            opacity: 1;
+            about: cell.one.key;
+            label: cell.one.name + ", plays on " + cell.one.place + (cell.one.can-move ? ". Choose where" : "");
+            clicked => { root.place(self.absolute-position.x); root.asked = cell.one.name; Volume.choose(cell.one.key); }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                W { width: min(self.preferred-width, 98px); font-size: 22px; text: cell.one.name; color: app.dim ? T.soft : T.ink; }
+                if cell.one.can-move: VerticalLayout { alignment: center; Icon { size: 18px; shape: "M6 9l6 6 6 -6"; colour: T.soft; } }
+            }
+        }
+    }
+    if Volume.ready && root.all == 0: WSoft {
+        x: 34px + root.pitch;
+        y: root.top + 59px;
+        width: 3 * root.pitch - 20px;
+        height: root.tall - 59px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        text: "No apps to adjust right now.";
+    }
+    if Volume.choosing: Sheet {
+        width: 100%;
+        height: 100%;
+        title: Volume.levels ? "Where to play" : "Where " + root.asked + " plays";
+        closed => { Volume.close(); }
+        Flickable {
+            x: 34px;
+            y: 100px;
+            width: parent.width - 68px;
+            height: parent.height - self.y - 20px;
+            content-height: max(self.height, (Volume.levels ? Volume.outputs.length : Volume.choices.length) * 80px);
+            for one[i] in Volume.levels ? Volume.outputs : []: Rectangle {
+                property <bool> used: Volume.chosen == i;
+                y: i * 80px;
+                height: 68px;
+                if one.known: Slide {
+                    x: 0px;
+                    width: parent.width - 162px;
+                    height: 68px;
+                    what: "sound";
+                    about: one.key;
+                    text: one.name;
+                    label: one.name + " volume";
+                    value: one.volume;
+                    held => { Volume.held(one.key); }
+                    moved(v) => { Volume.moved(one.key, v); }
+                    let-go => { Volume.let-go(); }
+                }
+                if !one.known: WSoft { x: 22px; width: parent.width - 200px; text: one.name + ". Windows didn't say how loud it is"; }
+                BigBtn {
+                    x: parent.width - self.width;
+                    width: 148px;
+                    height: 68px;
+                    on: parent.used;
+                    about: one.key;
+                    text: parent.used ? "In use" : "Use this";
+                    label: one.name + (parent.used ? ", in use" : ", use this");
+                    clicked => { Volume.picked(i); }
+                }
+            }
+            for name[i] in Volume.levels ? [] : Volume.choices: Tap {
+                y: i * 80px;
+                height: 68px;
+                on: Volume.chosen == i;
+                about: name;
+                label: name;
+                clicked => { Volume.picked(i); }
+                W { x: 24px; width: parent.width - 90px; text: name; color: Volume.chosen == i ? T.on-ink : T.ink; }
+                if Volume.chosen == i: Icon { x: parent.width - 50px; size: 28px; shape: I.check; colour: T.on-ink; }
+            }
+        }
+    }
+}
+
+component MicSheet inherits Sheet {
+    title: Mic.head;
+    WSoft { x: 34px; y: 92px; width: parent.width - 68px; height: 34px; font-size: 22px; text: Mic.sub; }
+    Flickable {
+        x: 34px;
+        y: 140px;
+        width: parent.width - 68px;
+        height: parent.height - self.y - 116px;
+        content-height: max(self.height, Mic.lines.length * 68px);
+        for line[i] in Mic.lines: Rectangle {
+            y: i * 68px;
+            height: 68px;
+            accessible-role: text;
+            accessible-label: line.name + ", " + line.says;
+            Rectangle { y: 0px; height: 1px; background: T.rule; }
+            if line.has-icon: Image { x: 0px; width: 36px; height: 36px; source: line.icon; }
+            if !line.has-icon: Icon { x: 0px; size: 34px; shape: I.app; }
+            W { x: 54px; width: does.x - self.x - 12px; text: line.name; font-weight: line.dot == 0 ? 600 : 400; accessible-role: none; }
+            does := W {
+                x: parent.width - self.width;
+                width: min(self.preferred-width, parent.width * 0.5);
+                text: line.dot == 0 ? "Using the mic" : line.says == "Open, not listening" ? "Open, not using it" : line.says;
+                color: line.dot == 0 ? T.bad : T.soft;
+                accessible-role: none;
+            }
+        }
+    }
+    BigBtn { x: 34px; y: parent.height - 94px; text: "Mic settings"; after: I.after; clicked => { Mic.settings(self.absolute-position.x + self.width / 2, self.absolute-position.y); } }
+}
+
+component QuickClock inherits Rectangle {
+    Tap {
+        x: 0px; y: 14px; width: parent.width - 86px; height: 70px;
+        fill: transparent;
+        label: OpenApps.clock + ", " + OpenApps.date + ", open calendar";
+        clicked => { OpenApps.system("clock"); }
+        WBold { x: 0px; y: 4px; width: 100%; height: 36px; font-size: 28px; text: OpenApps.clock; }
+        WSoft { x: 0px; y: 40px; width: 100%; height: 26px; font-size: 20px; text: OpenApps.date; }
+    }
+    BigBtn { x: parent.width - 72px; y: 20px; width: 72px; height: 60px; label: "Notifications"; tip: self.label; icon: "M4 17H20L18 14V9A6 6 0 0 0 6 9V14ZM10 21H14"; clicked => { OpenApps.system("notifications"); } }
+}
+
+// Shortcuts show only the current total. Running and Storage own the breakdown and history.
+component PcTile inherits Tap {
+    in property <string> text;
+    in property <string> number;
+    in property <string> under;
+    corner: 14px;
+    fill: transparent;
+    lit: T.ctl;
+    label: root.text + (root.number == "" ? "" : ", " + root.number) + (root.under == "" ? "" : ", " + root.under);
+    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: T.rule; }
+    W { x: 16px; width: figure.x - 28px; text: root.text; }
+    figure := WBold {
+        x: parent.width - self.width - 60px;
+        width: min(self.preferred-width, parent.width * 0.53);
+        text: root.number != "" ? root.number : root.under != "" ? root.under : "Checking…";
+        font-size: 26px;
+        horizontal-alignment: right;
+    }
+    Icon { x: parent.width - 40px; size: 22px; shape: I.after; colour: T.soft; }
+}
+
+component QuickPc inherits Rectangle {
+    in property <length> pins-y;
+    in property <length> pins-tall;
+    // Public builds give this space to the four shortcuts.
+    property <length> end: Desk.private-build ? root.pins-y - 14px : root.pins-y + root.pins-tall;
+    property <length> tall: (root.end - 92px) / 4;
+    PcTile { x: 0px; y: 92px + 0 * root.tall; width: 100%; height: root.tall; text: "Memory"; number: Pc.tiles[0].number; under: Pc.tiles[0].under; clicked => { Pc.metric-picked(0); Desk.top-picked(1); } }
+    PcTile { x: 0px; y: 92px + 1 * root.tall; width: 100%; height: root.tall; text: "Processor"; number: Pc.tiles[1].number; under: Pc.tiles[1].under; clicked => { Pc.metric-picked(1); Desk.top-picked(1); } }
+    PcTile { x: 0px; y: 92px + 2 * root.tall; width: 100%; height: root.tall; text: "Graphics card"; number: Pc.tiles[2].number; under: Pc.tiles[2].under; clicked => { Pc.metric-picked(2); Desk.top-picked(1); } }
+    PcTile { x: 0px; y: 92px + 3 * root.tall; width: 100%; height: root.tall; text: "Drive C"; number: OpenApps.drive-free == "" ? "" : OpenApps.drive-free + " free"; clicked => { Desk.top-picked(2); } }
+    if Desk.private-build: WaitingTile { x: 0px; y: root.pins-y; width: 100%; height: root.pins-tall; }
+}
+
+export component WideQuick inherits Rectangle {
+    // The last row ends 34 from the bottom, and a little lower when it's lower than the picture.
+    property <length> floor: root.height - clamp(34px - (720px - root.height) / 4, 22px, 34px);
+    property <length> pins-tall: root.height < 700px ? 126px : 138px;
+    property <length> pins-y: root.floor - root.pins-tall;
+    property <bool> sound;
+    property <bool> mic;
+    // The layout doesn't change under something that's open.
+    property <bool> opened: root.sound || (root.mic && Desk.mic) || Waiting.choosing;
+    changed opened => { Wide.open = root.opened; }
+    init => {
+        if (Waiting.choosing) { Waiting.close(); }
+        if (Volume.choosing) { Volume.close(); }
+    }
+    QuickApps { x: 34px; width: root.width - 1232px; height: 100%; pins-y: root.pins-y; pins-tall: root.pins-tall; }
+    QuickControls { x: root.width - 1158px; width: 560px; height: 100%; floor: root.floor; open-sound => { root.sound = true; } open-mic => { root.mic = true; } }
+    QuickPc { x: root.width - 558px; width: 524px; height: 100%; pins-y: root.pins-y; pins-tall: root.pins-tall; }
+    QuickClock { x: root.width - 558px; y: 0px; width: 524px; height: 92px; }
+    if root.sound: SoundSheet { x: root.width - 1192px; width: 628px; height: 100%; closed => { if (Volume.choosing) { Volume.close(); } root.sound = false; } }
+    if root.mic && Desk.mic: MicSheet { x: root.width - 1192px; width: 628px; height: 100%; closed => { root.mic = false; } }
+    if Desk.private-build && Waiting.choosing: Sheet {
+        x: root.width - 592px;
+        width: 592px;
+        height: 100%;
+        title: "Waiting for you";
+        closed => { Waiting.close(); }
+        WideWaiting { x: 34px; y: 100px; width: parent.width - 68px; height: root.floor - self.y; }
+    }
+}

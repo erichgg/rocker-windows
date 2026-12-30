@@ -26,7 +26,7 @@
 param([string]$Cargo, [switch]$Public = $true, [switch]$Walk, [switch]$Small, [ValidateRange(1, 32)][int]$BuildJobs = 4)
 $publicPackage = $true # public export switch
 if ($publicPackage) { $Public = $true }
-$programs = 'rocker', 'rocker-cli'
+$programs = 'rocker', 'rocker-cli'  # rocker-dock, Rocker's taskbar, is built after them
 if (-not $Public) { $programs = 'rocker', 'rocker-starter', 'rocker-cli' }
 # Run the picture check, and end this build when it refuses. A Python that isn't there refuses too.
 function Test-Pictures([string[]]$Words) {
@@ -141,7 +141,7 @@ if ($Small) {
 }
 cmd /c "cargo $Cargo -j $BuildJobs 2>&1"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-if ($dockProfile -and -not $Public) {
+if ($dockProfile) {
     $dock = Join-Path (Split-Path $PSScriptRoot) 'dock'
     $argsForDock = @('build', '--manifest-path', (Join-Path $dock 'Cargo.toml')) + $dockWords[$dockProfile] + @('-j', $BuildJobs)
     & cargo @argsForDock
@@ -156,7 +156,7 @@ if ($stamped) { Test-Pictures 'stamp', $stamped }
 if ($made) {
     foreach ($program in $programs) {
         $file = Join-Path $made "$program.exe"
-        if ($Public -and [Diagnostics.FileVersionInfo]::GetVersionInfo($file).Comments -ne 'Rocker public build') {
+        if ($Public -and $program -ne 'rocker-dock' -and [Diagnostics.FileVersionInfo]::GetVersionInfo($file).Comments -ne 'Rocker public build') {
             Write-Output "FAILED: $program.exe is missing the public build marker."
             exit 1
         }
