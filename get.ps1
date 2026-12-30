@@ -1,5 +1,4 @@
-# Installs the newest Rocker, or updates the one you have. The line that runs this is on the newest release's page. Paste it into
-# PowerShell or Windows Terminal.
+# Installs or updates Rocker from the latest public release. See the PowerShell instructions in README.md.
 # It downloads the program from the newest release on GitHub, checks it against the SHA-256 hash GitHub has for it, and runs the
 # installer that's in it. Windows asks once, because the program goes in Program Files. The download is deleted at the end.
 & {
