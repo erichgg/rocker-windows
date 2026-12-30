@@ -178,7 +178,7 @@ component NowChart inherits Rectangle {
 component NowRow inherits Tap {
     in property <AppRow> one;
     property <color> fore: root.one.chosen ? T.on-ink : T.ink;
-    property <color> less: root.one.chosen ? T.on-ink : T.soft;
+    in property <length> cpu-width;
     corner: 18px;
     fill: transparent;
     lit: T.ctl;
@@ -192,28 +192,47 @@ component NowRow inherits Tap {
     name := WBold { x: 92px; width: min(self.preferred-width, max(0px, much.x - self.x - 44px)); font-size: 26px; text: root.one.name; color: root.fore; }
     // Its colour in the picture, when it has one of its own there.
     for band in Pc.bands: Rectangle { visible: band.name == root.one.name; x: name.x + name.width + 18px; width: 16px; height: 16px; border-radius: 5px; background: T.graph[band.colour]; }
-    // The one the picture shows is the big one.
+    // Keep memory and CPU in fixed columns when switching between those charts.
     much := WBold {
         x: secondary.x - 22px - self.width;
         width: self.preferred-width;
         font-size: 26px;
         color: root.one.growing && !root.one.chosen ? T.bad : root.fore;
-        text: Pc.metric == 0 ? root.one.memory.text : Pc.metric == 1 ? root.one.processor.text : Pc.metric == 2 ? root.one.graphics.text : root.one.files.text;
+        text: Pc.metric < 2 ? root.one.memory.text : Pc.metric == 2 ? root.one.graphics.text : root.one.files.text;
     }
-    secondary := W {
+    secondary := WBold {
         x: parent.width - self.width - 22px;
-        width: max(Pc.metric == 0 ? 76px : 116px, self.preferred-width);
+        width: root.cpu-width;
         horizontal-alignment: right;
-        font-size: 22px;
-        wrap: no-wrap;
-        color: root.less;
-        text: Pc.metric == 0 ? root.one.processor.text : root.one.memory.text;
+        font-size: 26px;
+        color: root.fore;
+        text: Pc.metric < 2 ? root.one.processor.text : root.one.memory.text;
     }
 }
 
 component NowList inherits Rectangle {
     property <bool> has-bar: Pc.find != "" || Pc.held;
-    property <length> top: root.has-bar ? 104px : 26px;
+    property <length> cpu-width: Pc.metric < 2 ? 96px : 144px;
+    property <length> top: root.has-bar ? 140px : 60px;
+    if Pc.rows.length > 0: Rectangle {
+        y: root.top - 48px;
+        height: 44px;
+        width: root.width;
+        WSoft { x: 22px; text: "App"; font-size: 21px; }
+        WSoft {
+            x: parent.width - root.cpu-width - 44px - self.width;
+            width: self.preferred-width;
+            text: Pc.metric < 2 ? "Memory" : Pc.metric == 2 ? "Graphics" : "Files";
+            font-size: 21px;
+        }
+        WSoft {
+            x: parent.width - self.width - 22px;
+            width: root.cpu-width;
+            horizontal-alignment: right;
+            text: Pc.metric < 2 ? "CPU" : "Memory";
+            font-size: 21px;
+        }
+    }
     // Six of them, whatever the window's height.
     property <length> each: clamp((root.height - root.top - 10px) / 6, 100px, 111px);
     property <int> from: Pc.from;
@@ -251,6 +270,7 @@ component NowList inherits Rectangle {
             y: i * root.each;
             width: root.width;
             height: root.each;
+            cpu-width: root.cpu-width;
             one: one;
             about: one.name;
             if i > 0 && !one.chosen && !Pc.rows[i - 1].chosen: Rectangle { y: 0px; height: 1px; background: T.rule; }

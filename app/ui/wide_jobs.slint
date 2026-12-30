@@ -273,7 +273,14 @@ component JobSummary inherits Rectangle {
             VerticalLayout {
                 spacing: 36px;
                 MeterRow { name: "Memory"; fill: Pc.jobs-ram-fill; value: Pc.jobs-ram-now; more: Pc.jobs-ram-more; spoken: Pc.jobs-memory; tip: Pc.jobs-memory-free; }
-                MeterRow { name: "Processor"; fill: Pc.jobs-cpu-fill; value: Pc.jobs-cpu-now; more: Pc.jobs-cpu-more; spoken: Pc.jobs-cpu; tip: Pc.jobs-cores; }
+                MeterRow {
+                    name: "CPU";
+                    fill: Pc.jobs-cpu-fill;
+                    value: self.fill >= 0 ? round(self.fill * 100) + "% busy" : Pc.jobs-cpu-now;
+                    more: Pc.jobs-cores + (Pc.jobs-cores != "" && Pc.jobs-cpu-more != "" ? ", " : "") + Pc.jobs-cpu-more;
+                    spoken: self.value;
+                    tip: self.more;
+                }
                 MeterRow { name: "Graphics"; fill: Pc.jobs-gpu-fill; value: Pc.jobs-gpu-now; more: Pc.jobs-gpu-more; spoken: Pc.jobs-gpu; tip: Pc.jobs-graphics; }
             }
             if root.availability != "": HorizontalLayout {
