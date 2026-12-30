@@ -3,6 +3,7 @@
 //! One thread owns a window nobody sees, and it sleeps until Windows says the clipboard changed. Everything that
 //! touches the clipboard happens there.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::{OsString, c_void};
 use std::mem::size_of_val;
 use std::os::windows::ffi::OsStringExt;
@@ -113,7 +114,41 @@ fn there(format: u32) -> bool {
     unsafe { IsClipboardFormatAvailable(format) }.is_ok()
 }
 
-struct Real<'a>(Open, &'a dyn Fn() -> bool);
+struct Real<'a> {
+    open: RefCell<Option<Open>>,
+    window: HWND,
+    released: Cell<Option<u32>>,
+    allowed: &'a dyn Fn() -> bool,
+}
+
+impl<'a> Real<'a> {
+    fn new(window: HWND, open: Open, allowed: &'a dyn Fn() -> bool) -> Self {
+        Self { open: RefCell::new(Some(open)), window, released: Cell::new(None), allowed }
+    }
+
+    fn sequence(&self) -> u32 {
+        // Delayed rendering may advance this number. Sample it while still open.
+        self.released.get().unwrap_or_else(|| unsafe { GetClipboardSequenceNumber() })
+    }
+
+    fn release(&self) {
+        self.released.set(Some(self.sequence()));
+        self.open.borrow_mut().take();
+    }
+
+    // After text conversion, only a picture or optional rich format can still be needed.
+    // Never wait behind another application or combine data from two different copies.
+    fn resume(&self) -> Option<()> {
+        let Some(sequence) = self.released.get() else { return Some(()) };
+        if sequence == 0 || !(self.allowed)() { return None }
+        unsafe { OpenClipboard(Some(self.window)) }.ok()?;
+        let open = Open;
+        if unsafe { GetClipboardSequenceNumber() } != sequence { return None }
+        self.open.replace(Some(open));
+        self.released.set(None);
+        Some(())
+    }
+}
 
 impl Board for Real<'_> {
     fn has(&self, name: &str) -> bool {
@@ -121,7 +156,7 @@ impl Board for Real<'_> {
     }
 
     fn number(&self, name: &str) -> Option<u32> {
-        let b = self.0.bytes(number_of(name))?;
+        let b = self.open.borrow().as_ref()?.bytes(number_of(name))?;
         Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))
     }
 
@@ -142,7 +177,7 @@ impl Board for Real<'_> {
         if !self.has(board::PAGE) {
             return None;
         }
-        let b = self.0.bytes(number_of(board::PAGE))?;
+        let b = self.open.borrow().as_ref()?.bytes(number_of(board::PAGE))?;
         Some(String::from_utf8_lossy(&b).trim_end_matches('\0').into())
     }
 
@@ -166,15 +201,21 @@ impl Board for Real<'_> {
         if !there(CF_UNICODETEXT.0 as u32) {
             return None;
         }
-        let b = self.0.bytes(CF_UNICODETEXT.0 as u32)?;
+        let b = self.open.borrow().as_ref()?.bytes(CF_UNICODETEXT.0 as u32)?;
+        // UTF-16 conversion, secret checks and scanning large strings can take much
+        // longer than the copy itself. Other programs can copy and paste throughout.
+        self.release();
         let wide: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
         Some(String::from_utf16_lossy(&wide))
     }
 
     fn picture(&self) -> Option<Raw> {
+        self.resume()?;
+        let guard = self.open.borrow();
+        let open = guard.as_ref()?;
         let png = number_of("PNG");
         if there(png)
-            && let Some(b) = self.0.bytes(png)
+            && let Some(b) = open.bytes(png)
             && crate::picture::size_of_png(&b).is_some()
         {
             return Some(Raw::Png(b));
@@ -183,11 +224,11 @@ impl Board for Real<'_> {
         let mut f = 0;
         loop {
             f = unsafe { EnumClipboardFormats(f) };
-            if f == 0 || !(self.1)() {
+            if f == 0 || !(self.allowed)() {
                 return None;
             }
             if f == CF_DIB.0 as u32 || f == CF_DIBV5.0 as u32 {
-                return self.0.bytes(f).map(Raw::Dib);
+                return open.bytes(f).map(Raw::Dib);
             }
         }
     }
@@ -195,7 +236,13 @@ impl Board for Real<'_> {
     fn rich(&self) -> [Option<Vec<u8>>; 2] {
         // Pasting still works without it, so past this it isn't worth the room.
         const MOST: usize = 4 << 20;
-        [HTML, RTF].map(|name| if self.has(name) && (self.1)() { self.0.bytes(number_of(name)).filter(|b| b.len() <= MOST) } else { None })
+        let rich = [HTML, RTF].map(|name| {
+            if !self.has(name) || !(self.allowed)() { return None }
+            self.resume()?;
+            self.open.borrow().as_ref()?.bytes(number_of(name)).filter(|b| b.len() <= MOST)
+        });
+        self.release();
+        rich
     }
 }
 
@@ -566,7 +613,7 @@ fn recover(window: HWND, to: &dyn Hears, consent: &Consent, ticket: usize, seque
     if !same() { return Err(GONE.into()) }
     let apps = std::cell::OnceCell::new();
     let allowed = || same() && consent.allows(ticket) && k.firefox() == sequence && apps.get().is_some_and(|a| k.allows(stamp, a));
-    let board = Real(open, &allowed);
+    let board = Real::new(window, open, &allowed);
     let Taken::Keep(copy) = board::read_copy(&board, now(), &to.ignore(), &apps, &allowed, true) else {
         return Err("That copy is gone or marked private.".into());
     };
@@ -598,13 +645,11 @@ fn run(window: HWND, to: &dyn Hears, wanted: &Mutex<Vec<Wanted>>, consent: &Cons
                 };
                 let apps = std::cell::OnceCell::new();
                 let allowed = || consent.allows(ticket) && keeper.is_none_or(|k| apps.get().is_some_and(|a| k.allows(stamp, a)));
-                let board = Real(open, &allowed);
+                let board = Real::new(window, open, &allowed);
                 let Some(copy) = consent.read(ticket, || board::take_checked(&board, now(), &to.ignore(), &apps, &allowed)) else {
                     continue;
                 };
-                // Delayed rendering can advance the sequence while reading. Sample before releasing the clipboard.
-                // SAFETY: a parameterless query on this listener's own station.
-                last = unsafe { GetClipboardSequenceNumber() };
+                last = board.sequence();
                 drop(board);
                 match copy {
                     Taken::Keep(c) => match (keeper, apps.into_inner()) {
@@ -681,14 +726,34 @@ pub fn paste_into(window: isize) -> Result<(), String> {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        // A key he's still holding would make it another shortcut.
-        let held = [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().filter(|k| GetAsyncKeyState(k.0 as i32) < 0).map(|k| key(k, true));
-        let keys: Vec<INPUT> = held.chain([key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]).collect();
+        // Never lift a physical key. Give the shortcut that opened history time to end.
+        let end = Instant::now() + Duration::from_millis(500);
+        let keys = loop {
+            let next = paste_keys(|k| GetAsyncKeyState(k.0 as i32) < 0);
+            if GetForegroundWindow() != window {
+                return Err("The window changed. Press Ctrl+V where you want to paste.".into());
+            }
+            if let Some(keys) = next { break keys }
+            if Instant::now() >= end {
+                return Err("Release the shortcut keys, then press Ctrl+V to paste.".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         if SendInput(&keys, size_of::<INPUT>() as i32) as usize != keys.len() {
             return Err("Rocker couldn’t paste. Your copy is on the clipboard. Press Ctrl+V to paste it.".into());
         }
     }
     Ok(())
+}
+
+fn paste_keys(held: impl Fn(VIRTUAL_KEY) -> bool) -> Option<Vec<INPUT>> {
+    if [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_V].into_iter().any(&held) { return None }
+    let ctrl = held(VK_CONTROL);
+    let mut keys = Vec::with_capacity(4);
+    if !ctrl { keys.push(key(VK_CONTROL, false)) }
+    keys.extend([key(VK_V, false), key(VK_V, true)]);
+    if !ctrl { keys.push(key(VK_CONTROL, true)) }
+    Some(keys)
 }
 
 fn key(k: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -818,6 +883,24 @@ mod firefox_tests {
     use super::*;
     use crate::{Clipboard, Host};
 
+    #[test]
+    fn paste_only_releases_keys_it_pressed() {
+        for ctrl in [false, true] {
+            let held = |key| ctrl && key == VK_CONTROL;
+            for key in [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_V] {
+                assert!(paste_keys(|k| k == key || held(k)).is_none());
+            }
+            let keys = paste_keys(held).unwrap();
+            let events: Vec<_> = keys.iter().map(|e| {
+                // SAFETY: key() constructs only keyboard events. Nothing is sent.
+                let data = unsafe { e.Anonymous.ki };
+                (data.wVk.0, data.dwFlags.contains(KEYEVENTF_KEYUP))
+            }).collect();
+            let expected = [(VK_CONTROL.0, false), (VK_V.0, false), (VK_V.0, true), (VK_CONTROL.0, true)];
+            assert_eq!(events, if ctrl { &expected[1..3] } else { &expected[..] });
+        }
+    }
+
     #[derive(Default)]
     struct Quiet(Mutex<Vec<String>>);
     impl Host for Quiet {
@@ -835,6 +918,21 @@ mod firefox_tests {
             return;
         }
         let station = Station::new().unwrap();
+        // A second copy during text processing must succeed immediately. Its HTML
+        // must never be attached to the earlier text, nor marked as already read.
+        station.copy(&[("text", &as_text("first"))]).unwrap();
+        let window = make().unwrap();
+        let board = Real::new(window, Open::new(window).unwrap(), &|| true);
+        assert_eq!(board.text().as_deref(), Some("first"));
+        let before = board.sequence();
+        assert_ne!(before, 0);
+        assert!(unsafe { GetOpenClipboardWindow() }.is_err());
+        station.copy(&[("text", &as_text("second")), (HTML, b"<p>second</p>")]).unwrap();
+        assert_eq!(board.rich(), [None, None]);
+        assert_eq!(board.sequence(), before);
+        assert_ne!(unsafe { GetClipboardSequenceNumber() }, before);
+        drop(board);
+        unsafe { DestroyWindow(window) }.unwrap();
         let home = std::env::temp_dir().join(format!("rocker-firefox-{}", std::process::id()));
         std::fs::create_dir(&home).unwrap();
         let host = Arc::new(Quiet::default());

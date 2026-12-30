@@ -187,10 +187,16 @@ impl Chord {
     #[inline]
     fn handle(&self, vk: u32, flags: u32, held: impl Fn(u16) -> bool, open: impl FnOnce() -> bool) -> bool {
         if vk != VK_V as u32 || flags & LLKHF_INJECTED != 0 { return false }
+        // A missing Win+V release must never turn the next Ctrl+V into a repeat.
+        // Hand both halves back, including when the shortcut was disabled mid-press.
+        if held(VK_CONTROL) {
+            self.v.set(false);
+            return false
+        }
         if flags & LLKHF_UP != 0 { return self.v.replace(false) }
         if self.v.get() { return true }
         if flags & LLKHF_ALTDOWN != 0 || !(held(VK_LWIN) || held(VK_RWIN))
-            || held(VK_SHIFT) || held(VK_CONTROL) || held(VK_MENU) || held(VK_V) || !open() {
+            || held(VK_SHIFT) || held(VK_MENU) || held(VK_V) || !open() {
             return false;
         }
         self.v.set(true);
@@ -463,6 +469,26 @@ mod tests {
         assert!(!c.route(0, VK_V as u32, 0, win, |_| panic!()));
         assert!(!c.route(0, VK_LWIN as u32, 0, |_| false, |_| panic!()));
         assert!(!c.route(0, VK_LWIN as u32, LLKHF_UP, win, |_| panic!()));
+    }
+
+    #[test]
+    fn ordinary_copy_and_paste_survive_a_missing_win_v_release() {
+        for enabled in [0, START, CLIPS, START | CLIPS] {
+            for win in [VK_LWIN, VK_RWIN] {
+                let c = Chord::default();
+                c.at(VK_V as u32, 0, 100);
+                assert!(c.route(CLIPS, VK_V as u32, 0, |k| k == win, |_| true));
+                for key in [VK_C, VK_V, VK_V] {
+                    for flags in [0, LLKHF_UP] {
+                        c.at(key as u32, flags, 125);
+                        assert!(!c.route(enabled, key as u32, flags, |k| k == VK_CONTROL, |_| panic!()));
+                    }
+                }
+                assert!(!c.route(enabled, VK_V as u32, 0, |_| false, |_| panic!()));
+                assert!(c.route(CLIPS, VK_V as u32, 0, |k| k == win, |_| true));
+                assert!(c.route(CLIPS, VK_V as u32, LLKHF_UP, |_| false, |_| panic!()));
+            }
+        }
     }
 
     #[test]

@@ -54,6 +54,8 @@ The window first opens on **Running now**. The list on the left starts with **Qu
 
 In **Settings > Shortcuts**, you can also turn on **Clipboard history with Win+V**. You'll need Rocker's clipboard history on and its tray app running. This shortcut turns off Windows clipboard history and may clear old copies. Turning it off gives Win+V back to Windows but won't bring back copies Windows cleared.
 
+Ctrl+C and Ctrl+V still work in the app you're using. If you hold another shortcut while choosing an entry from history, release the keys first. If Rocker can't paste automatically, press Ctrl+V in the destination app.
+
 The same page lets you set a shortcut to switch sound outputs and turn on file previews. With previews on, select a file in File Explorer or on the desktop. Press Space to preview it and Space again to close it.
 
 ## Taskbar and controls
