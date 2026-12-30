@@ -7,6 +7,11 @@ permissions:
   contents: read
 jobs:
   windows:
+    name: Windows / ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [installer, folders, calendar, devices, build]
     runs-on: windows-2025
     timeout-minutes: 150
     env:
@@ -18,6 +23,7 @@ jobs:
         shell: pwsh
         run: |
           git init -q .
+          git config core.autocrlf false
           git -c core.autocrlf=false fetch -q --no-tags --depth 1 "https://github.com/$env:GITHUB_REPOSITORY.git" $env:GITHUB_SHA
           if ($LASTEXITCODE) { throw "Could not fetch the candidate" }
           git -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
@@ -25,14 +31,58 @@ jobs:
           rustc --version
           cargo --version
       - name: Try the installer in a disposable profile
+        if: matrix.check == 'installer'
         shell: pwsh
         run: |
-          python -I -X utf8 app/tests/public_install.py
-      - name: Test folder discovery and the calendar without existing data
+          # The installer refuses to run an elevated test against disposable files.
+          # Only this job on a hosted VM needs the separate, limited account.
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+          $test = (Resolve-Path app/tests/public_install.py).Path
+          $dir = Join-Path $env:ProgramData "RockerFixture-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          $out = Join-Path $dir 'output'
+          New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+          icacls $out /grant '*S-1-5-19:(OI)(CI)M'
+          if ($LASTEXITCODE) { throw "Could not prepare test output" }
+          $script = Join-Path $dir 'check.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($identity.User.Value -ne 'S-1-5-19' -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected Local Service without admin rights' }
+          $env:TEMP = $env:TMP = Join-Path $PSScriptRoot 'output'
+          Set-Location $PSScriptRoot
+          $python, $test = Get-Content -LiteralPath "$PSScriptRoot/paths.txt"
+          & $python -I -X utf8 $test *> "$env:TEMP/result.log"
+          exit $LASTEXITCODE
+          '@ | Set-Content -LiteralPath $script -Encoding utf8BOM
+          $python, $test | Set-Content -LiteralPath "$dir/paths.txt" -Encoding utf8BOM
+          $user = New-ScheduledTaskPrincipal -UserId 'LOCALSERVICE' -LogonType ServiceAccount -RunLevel Limited
+          $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -File `"$script`""
+          $name = Split-Path $dir -Leaf
+          Register-ScheduledTask -TaskName $name -Action $action -Principal $user -ErrorAction Stop | Out-Null
+          try {
+            $start = Get-Date
+            Start-ScheduledTask -TaskName $name
+            do {
+              Start-Sleep -Seconds 2
+              $info = Get-ScheduledTaskInfo -TaskName $name
+              if ((Get-Date) -gt $start.AddMinutes(4)) { throw 'Installer test timed out' }
+            } while ($info.LastRunTime -lt $start.AddSeconds(-2) -or (Get-ScheduledTask $name).State -eq 'Running')
+            $log = Get-Content "$out/result.log" -Raw
+            Write-Output $log
+            if ($info.LastTaskResult -or $log -notmatch 'Passed public package checks') { throw "Installer check returned $($info.LastTaskResult)" }
+          } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+      - name: Test folder discovery
+        if: matrix.check == 'folders'
         shell: pwsh
         run: |
           cargo test --locked --manifest-path map/Cargo.toml --lib -p collect
           if ($LASTEXITCODE) { throw "Collection tests failed" }
+      - name: Test an empty calendar, save a plan and reopen Map
+        if: matrix.check == 'calendar'
+        shell: pwsh
+        run: |
           cargo test --locked --manifest-path map/Cargo.toml --bin pc-map roadmap::
           if ($LASTEXITCODE) { throw "Calendar tests failed" }
           cargo build --locked --manifest-path map/Cargo.toml --bin pc-map
@@ -40,23 +90,23 @@ jobs:
           python -I -X utf8 map/first_run.py map/target/debug/pc-map.exe pictures
           if ($LASTEXITCODE) { throw "First-run checks failed" }
       - name: Keep the synthetic first-run screens
-        if: always()
+        if: always() && matrix.check == 'calendar'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: first-run
           path: pictures/*.png
           if-no-files-found: ignore
           retention-days: 1
-      - name: Test input device discovery and compile the Windows programs
-        if: ${{ !cancelled() && hashFiles('app/Cargo.toml') != '' }}
+      - name: Check input device discovery
+        if: matrix.check == 'devices'
         shell: pwsh
         run: |
-          cargo clean --manifest-path map/Cargo.toml --profile dev
-          if ($LASTEXITCODE) { throw "Could not free the test build space" }
           cargo test --locked --manifest-path app/Cargo.toml --lib hid::inventory::
           if ($LASTEXITCODE) { throw "Device tests failed" }
-          cargo clean --manifest-path app/Cargo.toml --profile dev
-          if ($LASTEXITCODE) { throw "Could not free the test build space" }
+      - name: Compile the public Windows programs
+        if: matrix.check == 'build'
+        shell: pwsh
+        run: |
           $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=build", "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo", "--remap-path-prefix=$pwd=src", "--remap-path-prefix=$pwd\app=app") -join [char]31
           powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app/build.ps1 -Public -BuildJobs 1
           if ($LASTEXITCODE) { throw "Windows build failed" }

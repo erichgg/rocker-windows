@@ -222,6 +222,7 @@ export global Pc {
     in property <string> jobs-summary;
     in property <string> jobs-heading;
     out property <string> queue-detail: self.jobs-next != "" ? self.jobs-next : self.jobs-full != "" ? self.jobs-full : self.jobs-summary;
+    out property <string> queue-head: self.jobs-tab == 2 && self.holds-bad && self.holds-head != "" ? self.holds-head : self.jobs-heading;
     out property <string> queue-description: self.queue-detail
         + (self.queue-detail == self.jobs-summary ? "" : "\n" + self.jobs-summary)
         + (self.jobs-why == "" ? "" : "\n" + self.jobs-why);
@@ -1678,7 +1679,7 @@ component JobInfo inherits Rectangle {
                 text: root.job.exact-reason;
                 wrap: word-wrap;
             }
-            if root.more && Pc.queue-detail != root.headline: Soft { text: Pc.queue-detail; wrap: word-wrap; }
+            if root.more && Pc.queue-detail != "" && Pc.queue-detail != Pc.queue-head: Soft { text: Pc.queue-detail; wrap: word-wrap; }
             if root.more && Pc.jobs-why != "" && Pc.jobs-why != root.job.reason: Soft { text: Pc.jobs-why; wrap: word-wrap; }
             if root.more && Pc.holds-note != "": Soft { text: Pc.holds-note; wrap: word-wrap; }
             if root.more && Pc.jobs-memory-free != "": Soft { text: Pc.jobs-memory-free; wrap: word-wrap; }
@@ -1756,7 +1757,7 @@ component JobsPage inherits Rectangle {
     property <int> shown: max(0, min(root.fits, Pc.tab-count - Pc.jobs-first));
     property <bool> later: Pc.jobs-tab == 2;
     property <string> availability: Pc.holds-sent ? Pc.holds-note : Pc.jobs-quiet;
-    property <string> headline: root.later && Pc.holds-bad && Pc.holds-head != "" ? Pc.holds-head : Pc.jobs-heading;
+    property <string> headline: Pc.queue-head;
     function refit() {
         Pc.jobs-fit = root.fits;
         Pc.jobs-first = floor(max(0, Pc.tab-index) / root.fits) * root.fits;
