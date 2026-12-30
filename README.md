@@ -12,7 +12,9 @@ Version 0.4.0 is unsigned. Windows may show **Unknown publisher**. [Check the do
 
 **Companion preview.** These views are in development and aren't included in the 0.4.0 download. The tour uses fictional projects and a mockup of the photo viewer.
 
-![A tour from a map of 38 projects into the Orbit chat, JavaScript and Apollo photos, then a Library report and a week on Roadmap](docs/rocker-tour.gif)
+![A tour from a map of 38 projects into the Orbit chat, JavaScript and Apollo photos, then a Library report and a week on Roadmap](docs/rocker-tour.webp)
+
+[Download the 60 fps tour](docs/rocker-tour.mp4?raw=true) · 23 seconds · 9.2 MB
 
 **Map** starts with 38 projects. Zoom into Orbit, follow the chat about a photo gallery, and read the code that groups pictures by mission.
 
