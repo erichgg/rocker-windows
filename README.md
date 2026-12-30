@@ -1,18 +1,18 @@
 # ![Rocker for Windows](docs/hero.png)
 
-**[Download for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Notes and ZIP](../../releases/latest)
+**[Download Rocker 0.4.0 for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Notes and ZIP](../../releases/latest) · [Install](#install) · [Unsigned release](#code-signing-policy)
 
-[Install](#install) · [Build from source](#build-and-install-from-source) · [Unsigned release](#code-signing-policy)
+## Rocker Map, Library, Roadmap, and Calendar
 
-## Rocker Map, Library, and Roadmap
+These four views are in development. The 0.4.0 download includes the [Windows tools](#windows-tools) below.
 
-![Rocker Map zooms from a project to its files. Library and the weekly calendar follow.](docs/rocker-tour.webp)
+![Rocker Map zooms into a project’s code and photos. Library shows the project notes, and Calendar shows the week ahead.](docs/rocker-tour.webp)
 
-*In development. These views aren't included in 0.4.0.*
+**Map** lets you zoom from a project folder to a single file. **Library** searches the text of your notes. **Roadmap** and **Calendar** show the same tasks as a list or on a schedule.
 
 ## Windows tools
 
-Rocker is free and open source. It tracks CPU, memory, and disk usage, with per-app sound controls in the taskbar.
+Rocker is a free, [open source](#build-and-install-from-source) Windows app. It tracks CPU, memory, and disk usage, with per-app sound controls in the taskbar.
 
 ![An hour of memory usage broken down by app, with sample readings](docs/running.png)
 
