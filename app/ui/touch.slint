@@ -6,6 +6,17 @@
 
 import { T, I, Icon, Tip, Wide, Press, Swipe, Wheel } from "parts.slint";
 
+// Geometry shared by the three Edge search fields. Keep each editor's input handling.
+export global EdgeField {
+    out property <length> top: 26px;
+    out property <length> box: 76px;
+    out property <length> corner: 16px;
+    out property <length> inset: 24px;
+    out property <length> glyph: 32px;
+    out property <length> text-x: self.inset + self.glyph + 16px;
+    out property <length> letters: 27px;
+}
+
 export component W inherits Text {
     color: T.ink;
     font-size: 24px;

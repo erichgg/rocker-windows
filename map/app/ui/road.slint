@@ -1,0 +1,280 @@
+// What the Roadmap's screens share: its colors, its icons, its sizes, and what Rust gives it to show. It's apart from
+// roadmap.slint so the tabs in library.slint can open the Roadmap too. What everything does is decided in src/roadmap.
+//
+// The icons are Lucide's, under the ISC license at the top of library-icons.slint.
+
+export enum Ink { plain, mut, dim, blue, gold, bad, green }
+
+// One line at the side: a view.
+export struct RoadView { code: string, name: string, split: string, icon: string, count: string, ink: Ink, count-ink: Ink, on: bool, x: length, y: length, w: length, h: length }
+// A project or an owner to narrow by.
+export struct RoadGroup { code: string, name: string, count: string, tint: color, letter: string, icon: string, logo: image, on: bool }
+// A line in the list, of any kind. 0 is a heading, 1 an item, 2 a parked project, 3 an item in one, 4 the open item's
+// details, and 5 a line of the day.
+export struct RoadRow {
+    kind: int, code: string, height: length, on: bool, shut: bool,
+    title: string, note: string, moved: string, tip: string, count: string,
+    tint: color, letter: string, icon: string, logo: image,
+    project: string, owner: string, how: string, how-icon: string, how-ink: Ink, when: string, when-ink: Ink,
+    next: string, hint: string, chat: string, private: bool,
+}
+// A day, an hour, or a day's heading, with its place in the calendar.
+export struct RoadCell { code: string, text: string, tip: string, x: length, y: length, w: length, h: length, today: bool, chosen: bool, outside: bool, late: bool }
+// Something on the calendar.
+export struct RoadEvent { bar: int, time: string, code: string, text: string, tip: string, icon: string, ink: Ink, bold: bool, x: length, y: length, w: length, h: length }
+export struct RoadPart { head: string, text: string }
+export struct RoadDetail {
+    title: string, when: string, tint: color, hint: string, private: bool,
+    left: [RoadPart], right: [RoadPart], moves: [RoadPart], passed: string, facts: [RoadPart],
+    how: string, how-icon: string, how-ink: Ink,
+    // Empty when there's nowhere to go. `chat-shown` is off where the line above already has the button.
+    chat: string, chat-shown: bool, report: string,
+}
+export struct RoadChoice { code: string, text: string, head: bool, line: bool, on: bool }
+
+// How big everything is, worked out once in Rust, because the pages are cut there too.
+export struct RoadSizes {
+    base: length, small: length, mid: length, title: length,
+    top: length, side: length, gap: length, main: length,
+    title-top: length, title-high: length, title-below: length, chips: length,
+    head: length, group: length, row: length, pager: length, page: length,
+    pad: length, icon: length, title-w: length, action-w: length, between: length,
+    project-x: length, project-w: length, owner-x: length, owner-w: length, how-x: length, how-w: length, when-x: length, when-w: length,
+    bar: length, week-head: length, grid: length,
+    day-title-x: length, day-title-w: length, day-project-x: length, day-project-w: length, day-owner-x: length, day-owner-w: length,
+    day-state-x: length, day-state-w: length, day-next-x: length, day-next-w: length, chat-w: length,
+    compact: bool, short: bool,
+}
+
+export global Road {
+    in property <RoadSizes> m;
+    // The two looks. `look.rs` sets it with the rest of the map's.
+    in-out property <bool> light;
+    out property <color> bg: root.light ? #ffffff : #000000;
+    // The page and its foot. The side is `bg`, so in the light it stands apart.
+    out property <color> page: root.light ? #f8f8f9 : #000000;
+    // Names, and the headings over them: as dark as a title in the light, and quieter than one in the dark.
+    out property <color> word: root.light ? #18181b : #bebec5;
+    out property <color> heading: root.light ? #18181b : #a0a0a8;
+    out property <color> panel: root.light ? #f8f8f9 : #111111;
+    out property <color> line: root.light ? #dedee0 : #252525;
+    out property <color> ink: root.light ? #18181b : #f3f3f5;
+    out property <color> mut: root.light ? #484850 : #bebec5;
+    out property <color> dim: root.light ? #60606b : #a0a0a8;
+    out property <color> blue: root.light ? #1965c7 : #62afff;
+    out property <color> gold: root.light ? #9b5200 : #ffbd45;
+    out property <color> bad: root.light ? #b52b30 : #ff7776;
+    out property <color> green: root.light ? #007351 : #36cf9b;
+    out property <color> selected: root.light ? #e4eeff : #19293a;
+    out property <color> chosen: root.light ? #e4eeff : #29292b;
+    out property <color> hover: root.light ? #f0f0f2 : #19191b;
+    out property <color> seg: root.light ? #f8f8f9 : #171718;
+    out property <color> seg-on: root.light ? #e4eeff : #323234;
+    out property <color> outline: root.light ? #f8f8f9 : #181819;
+    out property <color> outline-line: root.light ? #cdced4 : #37373b;
+    out property <color> today: root.light ? #f1f7ff : #0d151e;
+    out property <color> outside: root.light ? #fbfbfc : #0a0a0a;
+    pure public function tint(i: Ink) -> color {
+        return i == Ink.plain ? root.ink : i == Ink.mut ? root.mut : i == Ink.dim ? root.dim : i == Ink.blue ? root.blue : i == Ink.gold ? root.gold : i == Ink.bad ? root.bad : root.green;
+    }
+
+    // Everything a press or a key asks for, as words: "view/Missed", "page/1", "pick/finds:map-key".
+    callback run(string);
+    callback menu(string, length, length);
+    callback typed(string);
+    callback narrowed(string);
+    callback open();
+    // Local plans only. A supplied list is always read-only.
+    in property <bool> local-plan;
+    in property <string> plan-day;
+    in property <string> plan-error;
+    in property <length> plan-y;
+    in property <int> plan-reveal;
+    in property <bool> saving-plan;
+    callback add-plan(string, string, string, string);
+    // Search focus: 0 none, 1 main, 2 sidebar.
+    in-out property <int> typing;
+    in-out property <string> query;
+    in-out property <string> narrow;
+    // Each time one of these goes up, its box gets the cursor.
+    in property <int> ask-search;
+    in property <int> ask-narrow;
+    // Row geometry for scrolling the expanded item into view.
+    in property <int> reveal;
+    in property <int> to-top;
+    in property <length> open-y;
+    in property <length> open-h;
+    in property <length> rows-high;
+
+    in property <[RoadView]> views;
+    in property <length> views-high;
+    in property <string> group-by: "Project";
+    in property <[RoadGroup]> groups;
+    in property <string> groups-name;
+    in property <string> groups-count;
+    in property <string> groups-none;
+    in property <bool> groups-shut;
+    in property <string> quick;
+    in property <bool> drawer;
+    in property <bool> can-back;
+    in property <bool> can-ahead;
+    in property <string> read-at;
+    in property <string> read-more;
+    in property <bool> read-bad;
+    // There's no list, and nothing wrong.
+    in property <bool> read-none;
+
+    in property <string> name;
+    in property <string> count;
+    in property <bool> can-calendar: true;
+    in property <bool> calendar;
+    // 0 the month, 1 the week, 2 the day.
+    in property <int> scope;
+    in property <int> range;
+    in property <string> sorted;
+    in property <[RoadChoice]> chips;
+    in property <string> foot;
+    in property <bool> foot-bad;
+    in property <string> pages;
+    in property <bool> can-page-back;
+    in property <bool> can-page-ahead;
+    // Which heading the list is in the order of: 0 the date, then the others from the left. Down is the other way round.
+    in property <int> order;
+    in property <bool> order-down;
+    in property <string> none;
+    in property <string> none-code;
+    in property <string> none-text;
+
+    in property <[RoadRow]> rows;
+    in property <RoadDetail> detail;
+    in property <bool> parked;
+
+    in property <string> when;
+    in property <[RoadCell]> days;
+    in property <[RoadCell]> hours;
+    in property <[RoadEvent]> events;
+    in property <length> table;
+    // Today's column, and how far down the time is. The width is nothing when today isn't in this week.
+    in property <length> today-x;
+    in property <length> today-w;
+    in property <length> now-y;
+
+    in property <[RoadChoice]> choices;
+    in property <length> choices-x;
+    in property <length> choices-y;
+    in property <length> choices-w;
+    // The choice the arrow keys are on.
+    in property <int> choice-at: -1;
+    in property <string> dialog;
+    in property <[RoadPart]> dialog-lines;
+    // A place to go from there, and what it does.
+    in property <string> dialog-go;
+    in property <string> dialog-code;
+
+    in-out property <string> tip;
+    in-out property <length> tip-x;
+    in-out property <length> tip-y;
+
+    pure public function path(name: string) -> string {
+        if name == "map" { return "M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z M15 5.764v15 M9 3.236v15"; }
+        if name == "library-big" { return "M4 3h6q1 0 1 1v16q0 1 -1 1h-6q-1 0 -1 -1v-16q0 -1 1 -1Z M7 3v18 M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z"; }
+        if name == "calendar-days" { return "M8 2v4 M16 2v4 M5 4h14q2 0 2 2v14q0 2 -2 2h-14q-2 0 -2 -2v-14q0 -2 2 -2Z M3 10h18 M7.5 14h1 M11.5 14h1 M15.5 14h1 M7.5 18h1 M11.5 18h1 M15.5 18h1"; }
+        if name == "panel-left" { return "M5 3h14q2 0 2 2v14q0 2 -2 2h-14q-2 0 -2 -2v-14q0 -2 2 -2Z M9 3v18"; }
+        if name == "chevron-left" { return "M15 18l-6-6 6-6"; }
+        if name == "chevron-right" { return "M9 18l 6-6-6-6"; }
+        if name == "chevron-down" { return "M6 9l 6 6 6-6"; }
+        if name == "search" { return "M3 11a8 8 0 1 1 16 0a8 8 0 1 1 -16 0 M21 21l-4.3 -4.3"; }
+        if name == "keyboard" { return "M5.5 8h1.2 M9.5 8h1.2 M13.5 8h1.2 M17.5 8h1.2 M7.5 12h1.2 M11.5 12h1.2 M15.5 12h1.2 M7 16h10 M4 4h16q2 0 2 2v12q0 2 -2 2h-16q-2 0 -2 -2v-12q0 -2 2 -2Z"; }
+        if name == "sun" { return "M8 12a4 4 0 1 1 8 0a4 4 0 1 1 -8 0 M12 2v2 M12 20v2 M4.93 4.93l 1.41 1.41 M17.66 17.66l 1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41"; }
+        if name == "moon" { return "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"; }
+        if name == "layers" { return "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12 M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"; }
+        if name == "mouse-pointer-click" { return "M14 4.1L12 6 M5.1 8l-2.9-.8 M6 12l-1.9 2 M7.2 2.2L8 5.1 M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"; }
+        if name == "clock-3" { return "M2 12a10 10 0 1 1 20 0a10 10 0 1 1 -20 0 M12 6 L12 12 L16.5 12"; }
+        if name == "circle-dot" { return "M2 12a10 10 0 1 1 20 0a10 10 0 1 1 -20 0 M11 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0"; }
+        if name == "circle-alert" { return "M2 12a10 10 0 1 1 20 0a10 10 0 1 1 -20 0 M12 8v4 M12 15.6v0.9"; }
+        if name == "ban" { return "M2 12a10 10 0 1 1 20 0a10 10 0 1 1 -20 0 M4.9 4.9 L19.1 19.1"; }
+        if name == "timer" { return "M10 2h4 M12 14l3-3 M4 14a8 8 0 1 1 16 0a8 8 0 1 1 -16 0"; }
+        if name == "file-question" { return "M11.5 17a0.5 0.5 0 1 1 1 0a0.5 0.5 0 1 1 -1 0 M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3"; }
+        if name == "archive" { return "M3 3h18q1 0 1 1v3q0 1 -1 1h-18q-1 0 -1 -1v-3q0 -1 1 -1Z M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8 M10 12h4"; }
+        if name == "list" { return "M3 12h1.2 M3 18h1.2 M3 6h1.2 M8 12h13 M8 18h13 M8 6h13"; }
+        if name == "sliders-horizontal" { return "M21 4L14 4 M10 4L3 4 M21 12L12 12 M8 12L3 12 M21 20L16 20 M12 20L3 20 M14 2L14 6 M8 10L8 14 M16 18L16 22"; }
+        if name == "arrow-down-wide-narrow" { return "M3 16l 4 4 4-4 M7 20V4 M11 4h10 M11 8h7 M11 12h4"; }
+        if name == "list-filter" { return "M3 6h18 M7 12h10 M10 18h4"; }
+        if name == "arrow-up" { return "M5 12l 7-7 7 7 M12 19V5"; }
+        if name == "arrow-down" { return "M12 5v14 M19 12l-7 7-7-7"; }
+        if name == "history" { return "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2"; }
+        if name == "message-square" { return "M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"; }
+        if name == "x" { return "M18 6 L6 18 M6 6 L18 18"; }
+        if name == "check" { return "M20 6 L9 17 L4 12"; }
+        if name == "lock-keyhole" { return "M11 16a1 1 0 1 1 2 0a1 1 0 1 1 -2 0 M5 10h14q2 0 2 2v8q0 2 -2 2h-14q-2 0 -2 -2v-8q0 -2 2 -2Z M7 10V7a5 5 0 0 1 10 0v3"; }
+        return "";
+    }
+}
+
+export component RoadIcon inherits Path {
+    in property <string> name;
+    in property <brush> ink: Road.mut;
+    in property <length> size: 17px;
+    width: root.size; height: root.size;
+    viewbox-width: 24; viewbox-height: 24;
+    stroke: root.ink;
+    stroke-width: root.size / 24 * 1.75;
+    stroke-line-cap: round;
+    commands: Road.path(root.name);
+}
+
+export component Say inherits Text { color: Road.ink; font-size: Road.m.base; vertical-alignment: center; overflow: elide; }
+
+// Anything that can be pressed, with the mouse or from the keyboard, and what it says when the mouse waits on it.
+export component Press inherits TouchArea {
+    in property <string> tip;
+    in property <length> round: 7px;
+    in property <bool> stop: true;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    changed has-hover => {
+        if self.has-hover { Road.tip = self.tip; Road.tip-x = self.absolute-position.x; Road.tip-y = self.absolute-position.y + self.height; }
+        else if Road.tip == self.tip { Road.tip = ""; }
+    }
+    keys := FocusScope {
+        enabled: root.enabled && root.stop && Road.dialog == "" && Road.choices.length == 0;
+        focus-on-click: false;
+        focus-on-tab-navigation: true;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+        if keys.has-focus: Rectangle { border-width: 2px; border-radius: root.round; border-color: Road.blue; }
+    }
+}
+
+export component RoadTool inherits Rectangle {
+    in property <string> name;
+    in property <string> hint;
+    in property <bool> lit;
+    in property <bool> available: true;
+    in property <length> size: 18px;
+    callback hit();
+    width: 32px; height: 32px;
+    border-radius: 7px;
+    background: a.has-hover && root.available ? Road.hover : transparent;
+    RoadIcon { name: root.name; size: root.size; ink: root.lit ? Road.blue : Road.mut; opacity: root.available ? 1 : 0.32; }
+    a := Press { enabled: root.available; tip: root.hint; accessible-label: root.hint; clicked => { root.hit(); } }
+}
+
+// A project's own picture, or its first letter in its color.
+export component RoadMark inherits Rectangle {
+    in property <image> logo;
+    in property <string> letter;
+    in property <string> icon;
+    in property <color> tint;
+    in property <length> size: 23px;
+    width: root.size; height: root.size;
+    border-radius: self.size * 0.26;
+    background: root.tint.with-alpha(13%);
+    if root.icon != "": RoadIcon { name: root.icon; size: root.size * 0.68; ink: Road.light ? root.tint.darker(0.8) : root.tint; }
+    if root.icon == "" && root.logo.width > 0: Image { source: root.logo; width: root.size * 0.72; height: self.width; image-fit: contain; image-rendering: smooth; }
+    if root.icon == "" && root.logo.width == 0: Say { text: root.letter; color: Road.light ? root.tint.darker(0.8) : root.tint; font-size: root.size * 0.56; font-weight: 600; horizontal-alignment: center; }
+}

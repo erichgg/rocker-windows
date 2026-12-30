@@ -1,0 +1,121 @@
+// What the map and the Library share: the colours, a card, a line of words, and a small button.
+
+// Shared by the three sidebars, including drawers. Lists own only their rows.
+export global Rail {
+    out property <length> gap: 8px;
+    out property <length> inset: 12px;
+    out property <length> tab-h: 34px;
+    out property <length> tab-y: 7px;
+    out property <length> heading-h: 32px;
+    out property <length> mode-h: 36px;
+    out property <length> field-h: 34px;
+    out property <length> nav-y: self.tab-y + self.tab-h + self.gap;
+    out property <length> map-tabs: self.gap + self.mode-h + self.gap;
+    out property <length> map-activity: self.map-tabs + self.tab-h + self.gap;
+    out property <length> map-next: self.map-activity + self.heading-h + self.gap;
+}
+
+export global Look {
+    in property <color> bg;
+    in property <color> paper;
+    in property <color> line;
+    in property <color> input-line;
+    in property <color> hover;
+    in property <color> chosen;
+    in property <color> text;
+    in property <color> soft;
+    in property <color> faint;
+    in property <color> wait;
+    in property <color> bad;
+    in property <color> good;
+    in property <color> work;
+    in property <color> primary;
+}
+
+export component Card inherits Rectangle {
+    background: Look.paper;
+    border-width: 1px;
+    border-color: Look.line;
+}
+export component Words inherits Text { color: Look.text; font-size: 14px; vertical-alignment: center; overflow: elide; }
+
+// A small button that says what it does, and which key does the same.
+export component Chip inherits Card {
+    in property <string> text;
+    in property <string> key;
+    in property <bool> search;
+    in property <brush> ink: Look.soft;
+    in property <brush> dot: transparent;
+    callback clicked();
+    height: 32px;
+    border-radius: 9px;
+    background: over.has-hover ? Look.paper.brighter(4%) : Look.paper;
+    width: line.preferred-width + 24px;
+    accessible-role: button;
+    accessible-label: root.text;
+    line := HorizontalLayout {
+        x: 12px;
+        width: self.preferred-width;
+        spacing: 8px;
+        if root.search: Rectangle {
+            width: 15px;
+            Path { y: 8px; width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
+                stroke: root.ink; stroke-width: 1.4px;
+                commands: "M12 6.5 A5.5 5.5 0 1 1 1 6.5 A5.5 5.5 0 1 1 12 6.5 M10.5 10.5 L15 15"; }
+        }
+        if root.dot != transparent: Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; y: 12px; border-radius: 4px; background: root.dot; } }
+        Words { text: root.text; color: root.ink; font-size: 13px; }
+        if root.key != "": Words { text: root.key; color: Look.faint; font-size: 12px; }
+    }
+    over := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// Who's waiting on him, who's working, and whether what's here is live.
+export component Now inherits VerticalLayout {
+    in property <int> working;
+    // Before the first read there's nothing to say about who's working or waiting.
+    in property <bool> known: true;
+    callback next-working();
+    in property <int> waiting;
+    in property <string> waiting-text;
+    in property <string> standing;
+    in property <bool> standing-good;
+    // Where what's below starts. Until the first read it keeps the room two rows of chips take, so nothing below moves
+    // when the words change or the chips come in.
+    out property <length> end: root.known ? root.preferred-height : max(root.preferred-height, 71px);
+    callback next();
+    callback retry();
+    spacing: 7px;
+    alignment: start;
+    if root.known: HorizontalLayout {
+        alignment: start;
+        Chip {
+            text: root.waiting-text;
+            key: "N";
+            dot: root.waiting > 0 ? Look.wait : transparent;
+            ink: root.waiting > 0 ? Look.text : Look.soft;
+            clicked => { root.next(); }
+        }
+    }
+    if root.known: HorizontalLayout {
+        alignment: start;
+        spacing: 7px;
+        Chip {
+            text: root.working == 0 ? "None working" : root.working + " working";
+            key: "W";
+            dot: root.working > 0 ? Look.work : transparent;
+            clicked => { root.next-working(); }
+        }
+        if root.standing-good: Chip { text: root.standing; dot: Look.good; clicked => { root.retry(); } }
+    }
+    // As many lines as it needs, inside the side.
+    if !root.standing-good: Card {
+        height: said.preferred-height + 16px;
+        border-radius: 9px;
+        accessible-role: button;
+        accessible-label: root.standing;
+        Rectangle { x: 12px; y: 12px; width: 8px; height: 8px; border-radius: 4px; background: Look.wait; }
+        said := Text { x: 28px; y: 8px; width: parent.width - 40px; text: root.known ? root.standing + " F5 tries again." : root.standing; wrap: word-wrap; color: Look.soft; font-size: 13px; }
+        TouchArea { clicked => { root.retry(); } mouse-cursor: pointer; }
+    }
+}

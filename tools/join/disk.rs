@@ -500,7 +500,7 @@ impl Disks {
         let Some(ui) = self.ui.upgrade() else { return };
         let disk = ui.global::<Disk>();
         let all = holds(&page);
-        let before = if page.space.is_some() { "Full at" } else { "The most was" };
+        let before = if page.space.is_some() { "Capacity" } else { "Peak" };
         disk.set_full(format!("{before} {} GB", thousands(all)).into());
         let columns = page.columns.iter().enumerate().map(|(i, c)| {
             // The first part is on top, so they're stacked from the last.
@@ -712,11 +712,19 @@ impl Disks {
             disk.set_sentence(if most { page.folders_sentence(sample, biggest) }
                 else if sample { page.sample_sentence(*from, !shrank, all) }
                 else { page.sentence(*from, !shrank, all) }.into());
-            // Wide Storage has the ranked changes beside the graph. Preserve incomplete scan warnings.
-            let measured = known && all.iter().any(|r| !r.unsure && (r.change > 0.0) != shrank);
-            disk.set_chart_summary(if !most && measured {
-                if sample { page.sample_sentence(None, true, &[]) } else { page.sentence(None, true, &[]) }.into()
-            } else { disk.get_sentence() });
+            let mut metrics = page.chart_metrics(sample);
+            if most && !biggest.is_empty() {
+                let total = biggest.iter().map(|r| if let After::Size(gb) = r.now { gb } else { 0. }).sum();
+                metrics += &format!("   ·   Top {}  {}", biggest.len(), disk::in_gbs(total));
+            } else if !most && different {
+                metrics += "   ·   Different scan methods";
+            } else if !most && known {
+                let mut relevant = all.iter().filter(|r| (r.change > 0.0) != shrank).peekable();
+                if relevant.peek().is_some() && relevant.all(|r| r.unsure) {
+                    metrics += "   ·   Incomplete comparison";
+                }
+            }
+            disk.set_chart_summary(metrics.into());
             disk.set_from(from.map_or(-1, |f| f as i32));
             *found = page.find(&typed, *from, all);
             let rows: Vec<&Row> = if finding && most { found.iter().filter(|r| !r.loose && matches!(r.now, After::Size(_))).collect() }
@@ -798,6 +806,12 @@ impl Disks {
                 *said = Default::default();
             }
             disk.set_sentence(page.files_sentence(self.sample.get()).into());
+            let mut metrics = page.chart_metrics(self.sample.get());
+            if let Some(files) = page.big.as_ref().filter(|v| !v.is_empty()) {
+                let total = files.iter().map(|file| file.bytes).sum();
+                metrics += &format!("   ·   Top {}  {}", files.len(), disk::in_gb(total));
+            }
+            disk.set_chart_summary(metrics.into());
             // Nothing here is since a day.
             disk.set_from(-1);
             disk.set_since(if page.big.is_some() { "biggest first" } else { "" }.into());
@@ -839,7 +853,13 @@ impl Disks {
             }
             let sentence = if self.sample.get() { page.sample_sentence(None, true, &[]) } else { page.sentence(None, true, &[]) };
             // The true figure, whatever it's made of. The legend says what's known about it.
-            disk.set_sentence(match page.latest().and_then(|s| s.coverage.as_ref()?.missing()) {
+            let missing = page.latest().and_then(|s| s.coverage.as_ref()?.missing());
+            let mut metrics = page.chart_metrics(self.sample.get());
+            if let Some(n) = missing.filter(|n| *n > 0) {
+                metrics += &format!("   ·   Uncounted  {}", disk::as_windows_says(n));
+            }
+            disk.set_chart_summary(metrics.into());
+            disk.set_sentence(match missing {
                 Some(missing) if missing > 0 => format!("{sentence} {} isn't counted.", disk::as_windows_says(missing)),
                 _ => sentence,
             }.into());

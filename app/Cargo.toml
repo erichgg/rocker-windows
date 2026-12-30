@@ -1,6 +1,6 @@
 [package]
 name = "desk-control"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Windows desktop tools for PC activity, search, volume, clipboard, microphone, apps, and disk usage."
@@ -73,6 +73,7 @@ features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -155,6 +156,8 @@ incremental = true
 # last step too, so measure size and speed on a release build and not on this one. build.ps1 -Walk makes it, in target\walk, so it never lands where install.ps1 looks.
 [profile.walk]
 inherits = "quick"
+# The generated UI otherwise leaves a second multi-GB cache in every release checkout.
+incremental = false
 
 [lints.clippy]
 # Every unsafe block says above it, after "SAFETY:", why it can't go wrong. cargo clippy names each one that doesn't.

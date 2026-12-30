@@ -667,6 +667,22 @@ impl Page {
         self.describe(free, from, grew, rows)
     }
 
+    pub fn chart_metrics(&self, sample: bool) -> String {
+        let space = self.space.map_or_else(|| "Unavailable".into(), |(_, bytes)| as_windows_says(bytes));
+        let mut values = vec![format!("{}Free  {space}", if sample { "Sample  ·  " } else { "" })];
+        if let Some(scan) = self.latest() {
+            match scan.unread {
+                Some(0) => (),
+                Some(n) => {
+                    values.push(format!("Unread folders  {n}"));
+                    if self.unread().is_empty() { values.push("Rescan for names".into()); }
+                }
+                None => values.push("Unread folders  Unknown".into()),
+            }
+        }
+        values.join("   ·   ")
+    }
+
     pub fn sample_sentence(&self, from: Option<usize>, grew: bool, rows: &[Row]) -> String {
         let free = self.space.map_or_else(|| "No free space recorded in the sample.".into(),
             |(_, free)| format!("{} free in the sample scan.", as_windows_says(free)));
@@ -924,6 +940,7 @@ mod tests {
         assert!(page.sentence(Some(0), false, &[]).contains("2 folders unread. Scan now to see which. These scans count space differently"));
         assert_eq!(page.sentence(Some(1), true, &[]), "591 GB free. 2 folders unread. Scan now to see which. Nothing grew by half a GB since 19 Dec.");
         assert_eq!(page.sentence(None, true, &[]), "591 GB free. 2 folders unread. Scan now to see which.");
+        assert_eq!(page.chart_metrics(false), "Free  591 GB   ·   Unread folders  2   ·   Rescan for names");
     }
 
     #[test]

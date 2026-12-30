@@ -6,7 +6,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -Uninstall [-Everything]
 #   powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app\install.ps1 -DryRun -Json [any of the above]
 #
-# The public package installs Rocker.exe, rocker-cli.exe, rocker-dock.exe (Rocker's taskbar, off until its switch is pressed), the
+# The public package installs Rocker.exe, Rocker Map.exe, rocker-cli.exe, rocker-dock.exe (the optional taskbar), the
 # font licence, and this uninstaller. It leaves Desk Control and Ctrl+Shift+Esc alone. Only private installs include the starter
 # and the migration below.
 # Whatever this does, Windows' own taskbar is back as it was before any program that can bring it back is replaced or removed.
@@ -193,9 +193,10 @@ function Test-PublicBinary([string]$File, $Fixture) {
 function Test-PublicFolder([string]$Folder, $Fixture) {
     if ([IO.File]::Exists((Join-Path $Folder 'Rocker Starter.exe'))) { return $false }
     $known = $false
-    foreach ($name in 'Rocker.exe', 'rocker-cli.exe') {
+    foreach ($name in 'Rocker.exe', 'rocker-cli.exe', 'Rocker Map.exe') {
         $file = Join-Path $Folder $name
         if (-not [IO.File]::Exists($file)) { continue }
+        if ($known -and $name -eq 'Rocker Map.exe' -and [IO.FileInfo]::new($file).Length -eq 0) { continue }
         if (-not (Test-PublicBinary $file $Fixture)) { return $false }
         $known = $true
     }
@@ -204,6 +205,32 @@ function Test-PublicFolder([string]$Folder, $Fixture) {
     if ($known -or -not [IO.File]::Exists((Join-Path $Folder 'rocker-dock.exe'))) { return $true }
     $remove = Join-Path $Folder 'Uninstall.ps1'
     return [IO.File]::Exists($remove) -and [IO.File]::ReadAllText($remove) -match '(?m)^\$publicPackage = \$true # public export switch\r?$'
+}
+
+# Both editions shipped before the dock. A damaged install must never replace
+# a working rollback set, especially the starter that Ctrl+Shift+Esc opens.
+function Test-RollbackSet([string]$Folder) {
+    $required = 'Rocker.exe', 'rocker-cli.exe'
+    if (-not $publicPackage) { $required += 'Rocker Starter.exe' }
+    foreach ($name in $required) {
+        $file = [IO.FileInfo]::new((Join-Path $Folder $name))
+        if (-not $file.Exists -or $file.Length -eq 0) { return $false }
+    }
+    if ($publicPackage) {
+        # A repair of a missing companion must keep the last complete rollback set.
+        # Earlier public versions shipped without Map. The fixture uses text in place of version resources.
+        $main = Join-Path $Folder 'Rocker.exe'
+        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($main).ProductVersion
+        if ($at.Test -and [IO.FileInfo]::new($main).Length -lt 1024) {
+            $version = [regex]::Match([IO.File]::ReadAllText($main), '\d+\.\d+\.\d+').Value
+        }
+        $map = [IO.FileInfo]::new((Join-Path $Folder 'Rocker Map.exe'))
+        if ($map.Exists) {
+            if (-not $map.Length -or -not (Test-PublicBinary $map.FullName $at.Test)) { return $false }
+        } elseif (-not $version -or [version]$version -ge [version]'0.5.0') { return $false }
+    }
+    $dock = [IO.FileInfo]::new((Join-Path $Folder 'rocker-dock.exe'))
+    return -not $dock.Exists -or $dock.Length -gt 0
 }
 
 function Copy-ProgramTree([string]$From, [string]$To) {
@@ -219,6 +246,7 @@ function Copy-ProgramTree([string]$From, [string]$To) {
 
 # Everything the installer has ever put in Rocker's folder in Program Files, and in "before" in there.
 $programFiles = 'Rocker.exe', 'Rocker Starter.exe', 'rocker-cli.exe', 'rocker-dock.exe', 'Font licence.txt', 'Uninstall.ps1', 'ctrl-shift-esc-was-desk-control.txt'
+if ($publicPackage) { $programFiles += 'Rocker Map.exe' }
 
 # What's in there that it didn't put there, by its place in the folder.
 function Get-Others([string]$Folder) {
@@ -269,7 +297,7 @@ function Invoke-Machine($at, $order) {
     $programs = $at.Programs
     $program = Join-Path $programs 'Rocker.exe'
     $binaries = 'Rocker.exe', 'Rocker Starter.exe', 'rocker-cli.exe', 'rocker-dock.exe'
-    if ($publicPackage) { $binaries = 'Rocker.exe', 'rocker-cli.exe', 'rocker-dock.exe' }
+    if ($publicPackage) { $binaries = 'Rocker.exe', 'rocker-cli.exe', 'rocker-dock.exe', 'Rocker Map.exe' }
     $package = $binaries + @('Font licence.txt', 'Uninstall.ps1')
     $before = Join-Path $programs 'before'
     $markerName = 'ctrl-shift-esc-was-desk-control.txt'
@@ -306,7 +334,7 @@ function Invoke-Machine($at, $order) {
                     $file = Join-Path $programs $_
                     $order["from.$_"] -and (-not [IO.File]::Exists($file) -or (Get-Sha $file) -ne $order["sha.$_"])
                 })
-                if ($snapshot.Count -and [IO.File]::Exists($program)) {
+                if ($snapshot.Count -and (Test-RollbackSet $programs)) {
                     $backup = Join-Path $next 'before'
                     [void][IO.Directory]::CreateDirectory($backup)
                     foreach ($name in $package) {
@@ -342,9 +370,11 @@ function Invoke-Machine($at, $order) {
                     if ([IO.File]::Exists($saved)) { [IO.File]::Copy($saved, (Join-Path $next $name), $true) }
                 }
             }
+            if ($verb -eq 'back' -and -not (Test-RollbackSet $next)) { return 6 }
             $stagedProgram = Join-Path $next 'Rocker.exe'
             if ($publicPackage) {
-                foreach ($name in 'Rocker.exe', 'rocker-cli.exe') {
+                foreach ($name in 'Rocker.exe', 'rocker-cli.exe', 'Rocker Map.exe') {
+                    if ($verb -eq 'back' -and $name -eq 'Rocker Map.exe' -and -not [IO.File]::Exists((Join-Path $next $name))) { continue }
                     if (-not (Test-PublicBinary (Join-Path $next $name) $at.Test)) { return 8 }
                 }
             }
@@ -416,6 +446,15 @@ function Invoke-Machine($at, $order) {
     return 0
 }
 
+# Both the installer and its child keep the name in use until the last one exits.
+function Get-InstallLockName($Places) {
+    if (-not $Places.Test) { return 'Global\Rocker.Install' }
+    $path = [IO.Path]::GetFullPath($Places.Programs).ToUpperInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return 'Local\Rocker.Test.' + [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($path))) }
+    finally { $sha.Dispose() }
+}
+
 if ($Machine) {
     $code = 9
     try {
@@ -428,7 +467,14 @@ if ($Machine) {
         if ([bool]$order['test'] -eq [bool](Test-Administrator)) { exit 5 }
         # He answered Windows after this script had given up waiting, and gone on as if he'd said No.
         if ($order['until'] -and [DateTime]::UtcNow.Ticks -gt [long]$order['until']) { exit 10 }
-        $code = Invoke-Machine (Get-Places $order['test']) $order
+        $places = Get-Places $order['test']
+        if ($order['caller']) {
+            $childLock = [Threading.Mutex]::OpenExisting((Get-InstallLockName $places))
+            # A new installer may have taken the name while an old prompt was up.
+            $caller = [Diagnostics.Process]::GetProcessById([int]$order['caller'])
+            if ($caller.StartTime.ToUniversalTime().Ticks -ne [long]$order['started']) { exit 10 }
+        }
+        $code = Invoke-Machine $places $order
     } catch {
         if ($order['test']) { [Console]::Out.WriteLine("the administrator's part stopped: $_") }
     }
@@ -465,6 +511,7 @@ $name = 'Rocker'
 $was = 'Desk Control'
 $programs = $at.Programs
 $program = Join-Path $programs "$name.exe"
+$mapProgram = Join-Path $programs 'Rocker Map.exe'
 $data = $at.Data
 $kept = Join-Path $data 'settings.json'
 # What -Undo puts back, of his. The program's own way back is beside the program.
@@ -489,6 +536,12 @@ $tools = @(
 if ($publicPackage) {
     $tools[0][2] = 'Windows desktop tools'
     $tools += ,@('Rocker Installed Apps', '--open apps', 'Installed programs', 0)
+    $mapTools = @(
+        @('Rocker Map', '', 'Open Map', 0),
+        @('Rocker Library', '--library', 'Open Library', 0),
+        @('Rocker Roadmap', '--roadmap', 'Open Roadmap', 0),
+        @('Rocker Calendar', '--calendar', 'Open Calendar', 0)
+    )
 }
 # What three of them were called until 28 December 2026. The window's own list has the new names.
 $oldNames = [ordered]@{ 'Rocker Running Now' = 'Rocker Task Manager'; 'Rocker Storage' = 'Rocker Disk'; 'Rocker Installed Apps' = 'Rocker Apps' }
@@ -572,6 +625,7 @@ function Done([int]$Code, [string]$Text, [string]$Next, [string]$Needs) {
                 folder = Hide-Name $programs; data = Hide-Name $data; registered = [bool](Test-Registration $at)
                 console = $consoleAt; dock = $dockAt; sha256 = Get-Sha $program
             }
+            if ($publicPackage -and [IO.File]::Exists($mapProgram)) { $installed['map'] = Hide-Name $mapProgram }
         }
         $result = [ordered]@{
             schema = 1; action = $action; exit = $ends; result = $(if ($dry) { 'dry-run' } else { $word[$Code] })
@@ -582,6 +636,7 @@ function Done([int]$Code, [string]$Text, [string]$Next, [string]$Needs) {
         }
         [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress -Depth 4))
     }
+    if ($script:installLock) { $script:installLock.Dispose() }
     exit $ends
 }
 
@@ -658,8 +713,10 @@ namespace RockerInstall {
 
         static bool IsMainWindow(Window item) {
             uint pid;
-            return GetWindowThreadProcessId(item.Handle, out pid) != 0 && pid == item.Owner &&
-                GetProp(item.Handle, "desk-control-main-window") == new IntPtr(1);
+            if (GetWindowThreadProcessId(item.Handle, out pid) == 0 || pid != item.Owner) return false;
+            // Original windows use 1. single.rs marks windows that always answer with 2.
+            var marker = GetProp(item.Handle, "desk-control-main-window");
+            return marker == new IntPtr(1) || marker == new IntPtr(2);
         }
         public static int Page(Window item) {
             var query = RegisterWindowMessage("desk-control-main-update-page");
@@ -1056,6 +1113,10 @@ function Assert-CanBeAdministrator([string]$What) {
 function Invoke-Step([string]$Verb, $Files) {
     if ($Test -and (Test-Path -LiteralPath (Join-Path $Test 'refuse-machine.txt'))) { return -1 }
     $lines = @("verb=$Verb", "test=$Test")
+    # The held fixture replays its command after its parent has exited.
+    if (-not ($Test -and $Hold)) {
+        $lines += "caller=$PID", "started=$([Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().Ticks)"
+    }
     if (-not $Test) { $lines += "until=$([DateTime]::UtcNow.AddSeconds($PromptSeconds).Ticks)" }
     foreach ($one in $Files.Keys) { $lines += "from.$one=$($Files[$one])"; $lines += "sha.$one=$(Get-Sha $Files[$one])" }
     $order = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($lines -join "`n"))
@@ -1087,6 +1148,65 @@ exit 9
     $asking = $ask.BeginInvoke()
     if (-not $asking.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($PromptSeconds + 60))) { return -2 }
     [int]@($ask.EndInvoke($asking))[0]
+}
+
+# One companion alone can change. Record exactly which programs these settings came from.
+function Get-ProgramSet([string]$Folder) {
+    $hashes = foreach ($name in ($programFiles | Where-Object { $_ -like '*.exe' } | Sort-Object)) {
+        $path = Join-Path $Folder $name
+        if ([IO.File]::Exists($path)) { "$name=$(Get-Sha $path)" }
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($hashes -join '|')))).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
+function Resume-SettingsSnapshot {
+    if (-not [IO.Directory]::Exists($before)) { return }
+    foreach ($file in Get-ChildItem -LiteralPath $before -Filter '.rocker-*.pending.*' -File -Force) {
+        if ($file.Name -cnotmatch '^\.rocker-([A-F0-9]{64})\.pending\.(json|absent)$') { continue }
+        $source = $Matches[1]
+        # Check the active set first. Immediately after Undo it can equal the backup.
+        if ((Get-ProgramSet $programs) -eq $source) { [IO.File]::Delete($file.FullName); continue }
+        if ((Get-ProgramSet (Join-Path $programs 'before')) -ne $source) {
+            throw 'An interrupted upgrade left settings that match neither program version. The settings were kept.'
+        }
+        [IO.File]::Delete((Join-Path $before 'settings-only.json'))
+        if ($file.Extension -eq '.absent') {
+            [IO.File]::Delete($previousSettings)
+            [IO.File]::Delete($file.FullName)
+        } elseif ([IO.File]::Exists($previousSettings)) {
+            [IO.File]::Replace($file.FullName, $previousSettings, [NullString]::Value)
+        } else { [IO.File]::Move($file.FullName, $previousSettings) }
+    }
+}
+
+# Leave the working Undo point alone until Windows has switched the programs.
+function Invoke-InstallStep($Files, [bool]$SaveSettings) {
+    if (-not $SaveSettings) { return Invoke-Step 'install' $Files }
+    $hadFolder = [IO.Directory]::Exists($before)
+    $pending = Join-Path $before ".rocker-$(Get-ProgramSet $programs).pending"
+    if (Test-Path -LiteralPath $kept) { $pending += '.json' } else { $pending += '.absent' }
+    if ([IO.File]::Exists($previousSettings)) {
+        $probe = [IO.File]::Open($previousSettings, 'Open', 'ReadWrite', 'None')
+        $probe.Dispose()
+    }
+    $started = $false
+    $code = $null
+    try {
+        [void][IO.Directory]::CreateDirectory($before)
+        if ($pending.EndsWith('.absent')) { [IO.File]::WriteAllText($pending, '') }
+        else { [IO.File]::Copy($kept, $pending, $false) }
+        $started = $true
+        $code = Invoke-Step 'install' $Files
+        return $code
+    } finally {
+        if (-not $started -or ($null -ne $code -and $code -notin 0, -2)) {
+            # A failed child may have exited after the directory swap.
+            if ($started) { Resume-SettingsSnapshot } else { [IO.File]::Delete($pending) }
+            if (-not $hadFolder -and [IO.Directory]::Exists($before)) { Close-Folder $before }
+        }
+    }
 }
 
 # Why the administrator's part didn't happen, and the code this script ends with for it.
@@ -1331,14 +1451,14 @@ function Get-LinkTarget([string]$File) {
 }
 
 # Ours start our program. Any other shortcut is his, whatever it's called, and so is one that can't be read.
-function Test-OurLink([string]$File) { (Get-LinkTarget $File) -eq [IO.Path]::GetFullPath($program) }
+function Test-OurLink([string]$File, [string]$Target = $program) { (Get-LinkTarget $File) -eq [IO.Path]::GetFullPath($Target) }
 
 # Desk Control's own, which starts the copy that was installed here.
 function Test-WasLink([string]$File) { (Get-LinkTarget $File) -eq [IO.Path]::GetFullPath($wasProgram) }
 
-function Remove-OurLinks([string[]]$Files) {
+function Remove-OurLinks([string[]]$Files, [string]$Target = $program) {
     foreach ($file in $Files) {
-        if (Test-OurLink $file) { Remove-Item -LiteralPath $file -Confirm:$false; Add-Changed 'shortcuts' }
+        if (Test-OurLink $file $Target) { Remove-Item -LiteralPath $file -Confirm:$false; Add-Changed 'shortcuts' }
         elseif (Test-Path -LiteralPath $file) { Say "Left $file as it is, because it doesn't open $name." }
     }
 }
@@ -1352,10 +1472,38 @@ function Remove-OldLinks {
     }
 }
 
+function Remove-MapLinks {
+    Remove-OurLinks @($mapTools | ForEach-Object { Join-Path $startFolder "$($_[0]).lnk" }) $mapProgram
+}
+
 function Remove-Links {
+    if ($publicPackage) { Remove-MapLinks }
     $all = @($tools | ForEach-Object { $_[0] }) + @($oldNames.Values)
     Remove-OurLinks (@($desktopLink) + @($all | ForEach-Object { Join-Path $startFolder "$_.lnk" }))
     if ((Test-Path -LiteralPath $startFolder) -and -not @(Get-ChildItem -LiteralPath $startFolder -Force).Count) { Remove-Item -LiteralPath $startFolder -Confirm:$false }
+}
+
+function Write-ToolLinks($Entries, [string]$Target) {
+    New-Item -ItemType Directory -Force -Path $startFolder | Out-Null
+    $shell = New-Object -ComObject WScript.Shell
+    $leftAlone = 0
+    foreach ($tool in $Entries) {
+        foreach ($file in @(Join-Path $startFolder "$($tool[0]).lnk") + @(if ($tool[0] -eq $name) { $desktopLink })) {
+            $fresh = -not (Test-Path -LiteralPath $file)
+            if (-not $fresh -and -not (Test-OurLink $file $Target)) { Say "Left $file as it is, because it doesn't open $name."; $leftAlone++; continue }
+            $link = $shell.CreateShortcut($file)
+            $icon = "$Target,$($tool[3])"
+            $savedIcon = $link.IconLocation -replace ',\s+(?=-?\d+$)', ','
+            if ($fresh -or $link.TargetPath -ne $Target -or $link.Arguments -ne $tool[1] -or $savedIcon -ne $icon) { Add-Changed 'shortcuts' }
+            $link.TargetPath = $Target
+            $link.Arguments = $tool[1]
+            $link.WorkingDirectory = $programs
+            $link.IconLocation = $icon
+            $link.Description = $tool[2]
+            $link.Save()
+        }
+    }
+    $leftAlone
 }
 
 # The last thing an install or an undo does, unless -NoStart says not to.
@@ -1371,10 +1519,21 @@ if ($Wait -lt 1 -or $PromptSeconds -lt 1 -or $BuildMinutes -lt 1) { Done 2 '-Wai
 $stopped = @()
 $rollbackArchive = Join-Path $data 'rollback-data'
 $legacyUndo = Join-Path $before 'legacy-undo.pending'
+$previousSettings = Join-Path $before 'settings.json'
+if (-not $DryRun) {
+    $created = $false
+    $script:installLock = [Threading.Mutex]::new($false, (Get-InstallLockName $at), [ref]$created)
+    if (-not $created) { Done 1 'Another Rocker installation is in progress. Wait for it to finish and try again.' $again }
+}
 if ($publicPackage) {
     if ($DeskControl) { Done 2 'This package cannot restore Desk Control. Nothing was changed.' }
     if (-not (Test-PublicFolder $programs $Test)) { Done 2 'A different edition of Rocker is installed. Use its own installer to manage it. Nothing was changed.' }
+    if (-not $UndoSettings -and (Get-Running $mapProgram)) {
+        Done 3 'Close Rocker Map, then run this again.' $again 'close-window'
+    }
 }
+
+if (-not $DryRun -and ($UndoSettings -or $Undo -or $Uninstall)) { Resume-SettingsSnapshot }
 
 if ($UndoSettings) {
     $from = Join-Path $before 'settings-only.json'
@@ -1397,8 +1556,16 @@ if ($Undo) {
     if (-not $resumeLegacy -and -not (Test-Path -LiteralPath $program)) { Done 0 "$name isn't installed, so there was nothing to undo." }
     if ($publicPackage) {
         if (-not (Test-Path -LiteralPath $earlier)) { Done 1 'There is no earlier public Rocker build to restore. Nothing was changed.' }
-        if (-not (Test-PublicFolder (Split-Path $earlier) $Test) -or -not (Test-PublicBinary $earlier $Test) -or -not (Test-PublicBinary (Join-Path $programs 'before\rocker-cli.exe') $Test)) {
+        if (-not (Test-RollbackSet (Split-Path $earlier)) -or -not (Test-PublicFolder (Split-Path $earlier) $Test) -or -not (Test-PublicBinary $earlier $Test) -or -not (Test-PublicBinary (Join-Path $programs 'before\rocker-cli.exe') $Test)) {
             Done 2 'The previous files are not a complete public build. Nothing was changed.'
+        }
+    }
+    if (-not $publicPackage -and -not $DeskControl -and -not $resumeLegacy) {
+        # Missing Rocker.exe beside saved companions is a broken backup, not a request to switch to Desk Control.
+        $savedFolder = Split-Path $earlier
+        $savedFiles = $programFiles | Where-Object { Test-Path -LiteralPath (Join-Path $savedFolder $_) -PathType Leaf }
+        if ($savedFiles -and -not (Test-RollbackSet $savedFolder)) {
+            Done 2 'The previous Rocker build is incomplete. Keep the current version or install a complete build. Nothing was changed.'
         }
     }
     if (-not $publicPackage -and ($DeskControl -or -not (Test-Path -LiteralPath $earlier))) {
@@ -1502,6 +1669,10 @@ if ($Undo) {
     $code = Invoke-Step 'back' @{}
     if ($code -ne 0) { Stop-AfterStep $code 'Nothing else was changed.' }
     Add-Changed 'program'
+    if ($publicPackage) {
+        if ([IO.File]::Exists($mapProgram)) { [void](Write-ToolLinks $mapTools $mapProgram) }
+        else { Remove-MapLinks }
+    }
     Restore-Settings (Join-Path $before 'settings.json') $kept
     Remove-Item -LiteralPath (Join-Path $before 'settings-only.json') -Force -ErrorAction SilentlyContinue
     Archive-OrphanClips $data $program
@@ -1641,14 +1812,16 @@ if ($Settings -and -not (Test-Path -LiteralPath $Settings)) { Done 2 "There are 
 # What goes into Program Files: the name it has there, and the file it's copied from.
 $files = @{ 'Rocker.exe' = $Exe; 'Uninstall.ps1' = $PSCommandPath }
 $companions = @('Rocker Starter.exe', 'rocker-starter.exe'), @('rocker-cli.exe', 'rocker-cli.exe'), @('rocker-dock.exe', 'rocker-dock.exe')
+if ($publicPackage) { $companions += ,@('Rocker Map.exe', 'Rocker Map.exe') }
 foreach ($pair in $companions) {
     if ($publicPackage -and $pair[0] -eq 'Rocker Starter.exe') { continue }
     $built = Join-Path (Split-Path $Exe) $pair[1]
     if (Test-Path -LiteralPath $built) { $files[$pair[0]] = $built }
+    elseif ($pair[0] -eq 'Rocker Map.exe') { Done 2 'Rocker Map.exe is missing. Use the complete public package. Nothing was installed.' }
     elseif ((Test-Path -LiteralPath $program) -and (Get-Sha $program) -ne (Get-Sha $Exe)) { Done 2 "There's no $($pair[1]) beside the changed main program. Use the complete build for an update. Nothing was installed." }
     elseif (-not (Test-Path -LiteralPath (Join-Path $programs $pair[0]))) { Done 2 "There's no $($pair[1]) beside $Exe, so nothing was installed. Run app\build.ps1 to build the complete package." }
     $source = if ($files.ContainsKey($pair[0])) { $files[$pair[0]] } else { Join-Path $programs $pair[0] }
-    if ($publicPackage -and $pair[0] -eq 'rocker-cli.exe' -and -not (Test-PublicBinary $source $Test)) { Done 2 'Use the public rocker-cli.exe. Nothing was installed.' }
+    if ($publicPackage -and $pair[0] -in 'rocker-cli.exe', 'Rocker Map.exe' -and -not (Test-PublicBinary $source $Test)) { Done 2 "Use the public $($pair[0]). Nothing was installed." }
     $marker = if ($pair[0] -eq 'rocker-dock.exe') { 'DESK_DOCK_FIXTURE' } else { 'DESK_CONTROL_FAKE' }
     if ([bool](Test-Has $source $marker) -ne [bool]$Test) { Done 2 "The test setting for $($pair[1]) differs from the main program. Use all companions from the same build." }
 }
@@ -1675,7 +1848,7 @@ if ($fresh.Count -and -not $publicPackage -and -not $Test) {
     & $noteCheck -Ship @($files.Keys | Where-Object { $_ -like '*.exe' } | ForEach-Object { $files[$_] }) | ForEach-Object { Say "$_" }
     if ($LASTEXITCODE -ne 0) { Done 2 'These programs have no release note that fits them. The lines above say why. Nothing was installed.' }
 }
-if ($DryRun -and $fresh.Count -and (Test-Path -LiteralPath $program)) {
+if ($DryRun -and $fresh.Count -and (Test-RollbackSet $programs)) {
     Say "The way back: these are in $programs now. The install keeps a copy of them, and -Undo puts that copy back."
     foreach ($one in $files.Keys | Where-Object { $_ -like '*.exe' } | Sort-Object) {
         $there = Join-Path $programs $one
@@ -1713,11 +1886,13 @@ if ($DryRun) { Done 0 'Nothing was changed.' }
 # The fixture can stop just before a privileged copy without preparing a migration.
 if ($Test -and $Hold -and $needsMachine) { $null = Invoke-Step 'install' $files }
 
+Resume-SettingsSnapshot
 if ($interactiveUpdate) { Assert-NoWindow $program -ConfirmedUpdate }
 # Desk Control's tray has his files open, so it ends first. It's started again if he says No.
 Stop-Tray $program
 if (-not $publicPackage) { Stop-Tray $wasProgram }
-$newer = (Test-Path -LiteralPath $program) -and [bool]($files.Keys | Where-Object {
+# Keep the settings paired with the same programs when repairing an incomplete install.
+$newer = (Test-RollbackSet $programs) -and [bool]($files.Keys | Where-Object {
     $file = Join-Path $programs $_
     $_ -like '*.exe' -and (-not (Test-Path -LiteralPath $file) -or (Get-Sha $file) -ne (Get-Sha $files[$_]))
 })
@@ -1770,7 +1945,7 @@ if ($hasOldTask -or $carry.Count) {
 
 if ($needsMachine) {
     if (-not $Test -and -not (Test-Administrator)) { Say "Windows will ask you once. It's to put $name in Program Files." }
-    try { $code = Invoke-Step 'install' $files }
+    try { $code = Invoke-InstallStep $files $newer }
     catch {
         if ($stage) { Restore-LegacyStage $stage }
         Start-Stopped
@@ -1783,6 +1958,7 @@ if ($needsMachine) {
     }
     if ((Get-Sha $program) -ne (Get-Sha $Exe)) { Start-Stopped; Done 1 "$program isn't the program that was to be installed, though the administrator's part said it was done. Run this again." $again }
     Add-Changed 'program'
+    if ($newer) { Resume-SettingsSnapshot }
     if ($takesOverShortcut) { Add-Changed 'ctrl-shift-esc' }
     Say "Installed $program"
 } else { Say "$program is already this version." }
@@ -1795,9 +1971,7 @@ if ($stage -and $stage.moved.Count) { Add-Changed 'data-moved'; Say "Moved data 
 if ($stage -and $stage.oldRemoved) { Add-Changed 'sign-in-task'; Say "$was no longer starts at sign-in. $name does." }
 
 New-Item -ItemType Directory -Force -Path $data | Out-Null
-if ($newer) { New-Item -ItemType Directory -Force -Path $before | Out-Null }
-$previousSettings = Join-Path $before 'settings.json'
-if (($newer -or ($carry.Count -and -not (Test-Path -LiteralPath $previousSettings))) -and (Test-Path -LiteralPath $kept)) {
+if (-not $newer -and $carry.Count -and -not (Test-Path -LiteralPath $previousSettings) -and (Test-Path -LiteralPath $kept)) {
     Copy-Item -LiteralPath $kept -Destination $previousSettings -Force
 }
 $stopped = @()
@@ -1817,7 +1991,6 @@ if (-not (Test-Path -LiteralPath $kept)) {
 # is only replaced once his settings have really changed, so an install that leaves them alone leaves the way back alone too.
 $undoPoint = Join-Path $before 'settings-only.json'
 $settingsWere = $null
-if ($newer) { Remove-Item -LiteralPath $undoPoint -Force -ErrorAction SilentlyContinue }
 if (-not $newer -and ($Settings -or $Clipboard -or $EnableMic)) {
     New-Item -ItemType Directory -Force -Path $before | Out-Null
     $settingsWere = "$undoPoint.new"
@@ -1868,25 +2041,8 @@ foreach ($where in 'Desktop', 'Start') {
         Move-Item -LiteralPath $wasLinks[$where] -Destination $saved
     }
 }
-New-Item -ItemType Directory -Force -Path $startFolder | Out-Null
-$shell = New-Object -ComObject WScript.Shell
-$leftAlone = 0
-foreach ($tool in $tools) {
-    foreach ($file in @(Join-Path $startFolder "$($tool[0]).lnk") + @(if ($tool[0] -eq $name) { $desktopLink })) {
-        $fresh = -not (Test-Path -LiteralPath $file)
-        if (-not $fresh -and -not (Test-OurLink $file)) { Say "Left $file as it is, because it doesn't open $name."; $leftAlone++; continue }
-        $link = $shell.CreateShortcut($file)
-        $icon = "$program,$($tool[3])"
-        $savedIcon = $link.IconLocation -replace ',\s+(?=-?\d+$)', ','
-        if ($fresh -or $link.TargetPath -ne $program -or $link.Arguments -ne $tool[1] -or $savedIcon -ne $icon) { Add-Changed 'shortcuts' }
-        $link.TargetPath = $program
-        $link.Arguments = $tool[1]
-        $link.WorkingDirectory = $programs
-        $link.IconLocation = $icon
-        $link.Description = $tool[2]
-        $link.Save()
-    }
-}
+$leftAlone = Write-ToolLinks $tools $program
+if ($publicPackage) { $leftAlone += Write-ToolLinks $mapTools $mapProgram }
 Remove-OldLinks
 if (-not $leftAlone) { Say "Shortcuts: $desktopLink, and one for each tool in $startFolder" }
 

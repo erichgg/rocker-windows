@@ -1,18 +1,22 @@
 # ![Rocker for Windows](docs/hero.png)
 
-**[Download Rocker 0.4.0 for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Notes and ZIP](../../releases/latest) · [Install](#install) · [Unsigned release](#code-signing-policy)
+**[Download for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Version and ZIP](../../releases/latest) · [Install](#install) · [Build from source](#build-and-install-from-source)
 
-## Rocker Map, Library, Roadmap, and Calendar
+**Map, Library, Roadmap, and Calendar require 0.5.0 or later.** The 0.4.0 download includes the Windows tools below.
 
-These four views are in development. The 0.4.0 download includes the [Windows tools](#windows-tools) below.
+![Rocker Map zooms through project folders to code and photos, followed by Library and a week in Calendar.](docs/rocker-tour.webp)
 
-![Rocker Map zooms into a project’s code and photos. Library shows the project notes, and Calendar shows the week ahead.](docs/rocker-tour.webp)
+## Rocker Map
 
-**Map** lets you zoom from a project folder to a single file. **Library** searches the text of your notes. **Roadmap** and **Calendar** show the same tasks as a list or on a schedule.
+Open **Rocker Map** from Start and choose **Add folder**. Drag across the [project map](map/README.md) and scroll to zoom in on a file.
+
+**[Library](map/app/src/library/README.md)** searches the same folders. Press **Ctrl+K** to find a phrase in Markdown, plain text, or saved web pages.
+
+**[Roadmap and Calendar](map/app/src/roadmap/README.md)** share one list. Press **Ctrl+N** to add a task. Calendar starts empty. A plan with a time appears in its hour. A plan without a time appears under **Tasks**.
 
 ## Windows tools
 
-Rocker is a free, [open source](#build-and-install-from-source) Windows app. It tracks CPU, memory, and disk usage, with per-app sound controls in the taskbar.
+Rocker is free and open source. It tracks CPU, memory, and disk usage, with per-app sound controls in the taskbar.
 
 ![An hour of memory usage broken down by app, with sample readings](docs/running.png)
 
@@ -95,13 +99,15 @@ A watcher restores the Windows taskbar if Rocker stops unexpectedly. If Windows 
 
 Open **Theme** to change colours and text size.
 
-**Lights and mouse** supports specific USB devices. The keyboard and mousemat use IDs `1532:0293` and `1532:0C02`, the motherboard controller uses `0B05:19AF`, and the G502 X mouse uses `046D:C099`. Memory lights need a compatible helper already installed. The installer adds no driver.
+**Lights and mouse** lists the input and lighting devices Windows reports, including other brands. Use **Windows settings** to adjust a device there. Rocker shows its own controls when it recognises the device protocol. A device name alone never enables hardware commands.
+
+The supported keyboard and mousemat use USB IDs `1532:0293` and `1532:0C02`, the motherboard controller uses `0B05:19AF`, and the G502 X mouse uses `046D:C099`. Memory lights need a compatible helper already installed. The installer adds no driver.
 
 </details>
 
 ## Install
 
-Rocker requires 64-bit Windows. You can also [install from the ZIP](#install-from-the-zip).
+Rocker requires 64-bit Windows. Map uses DirectX 12 or Vulkan. You can also [install from the ZIP](#install-from-the-zip).
 
 1. Download [**Rocker-Setup.exe**](../../releases/latest/download/Rocker-Setup.exe) and [verify the download](#code-signing-policy).
 2. Open the installer and choose **Install**. Windows asks whether PowerShell can make changes. If the prompt is hidden, look for a flashing shield on the taskbar.
@@ -111,7 +117,7 @@ Some Windows security settings block unsigned apps.
 
 **PowerShell.** Download and review [get.ps1](get.ps1), then run `.\get.ps1` in its folder. The script downloads the latest x64 ZIP, checks its SHA-256 hash against GitHub's record, and runs the installer.
 
-**To update**, close Rocker's window and run the latest installer. Your settings and history stay, and the icon by the clock can keep running.
+**To update**, close the Rocker and Rocker Map windows, then run the latest installer. Your settings and history stay, and the icon by the clock can keep running.
 
 **To uninstall Rocker**, open **Settings > Apps > Installed apps** and choose Rocker. Uninstalling deletes clipboard history and Storage scans. It keeps your settings and log.
 
@@ -119,7 +125,7 @@ Some Windows security settings block unsigned apps.
 
 ## Code signing policy
 
-The 0.4.0 installer and programs are unsigned. In PowerShell, run `Get-FileHash .\Rocker-Setup.exe` and compare the result with the installer entry in `SHA256SUMS` on the [release page](../../releases/tag/v0.4.0). Stop if they differ.
+The Windows downloads are unsigned. In PowerShell, run `Get-FileHash .\Rocker-Setup.exe` and compare the result with the installer entry in `SHA256SUMS` on the [release page](../../releases/latest). Stop if they differ.
 
 A matching hash checks the file contents. It doesn't verify the publisher.
 
@@ -132,7 +138,7 @@ The project has applied to the [SignPath Foundation](https://signpath.org/). The
 <details>
 <summary>Check the ZIP and install with PowerShell</summary>
 
-Download `rocker-windows-0.4.0-x64.zip` and `SHA256SUMS` from the [0.4.0 release](../../releases/tag/v0.4.0). In PowerShell, run `Get-FileHash .\rocker-windows-0.4.0-x64.zip` in the download folder. Check the result against the x64 ZIP entry in `SHA256SUMS`. Stop if the hashes differ.
+Download the Windows x64 ZIP and `SHA256SUMS` from the [same release](../../releases/latest). In PowerShell, run `Get-FileHash .\rocker-windows-*-x64.zip` in the download folder. Check the result against the x64 ZIP entry in `SHA256SUMS`. Stop if the hashes differ.
 
 Choose **Extract All** in File Explorer. Open PowerShell in the extracted folder containing `README.txt` and `app`, then run the installer.
 
@@ -140,7 +146,7 @@ Choose **Extract All** in File Explorer. Open PowerShell in the extracted folder
 powershell -NoProfile -File .\app\install.ps1 -NoBuild
 ```
 
-Keep the extracted files together. The installer uses the app, the command-line tool, and the optional taskbar. Windows may ask for administrator approval.
+Keep the extracted files together. The installer uses Rocker, Rocker Map, the command-line tool, and the optional taskbar. Windows may ask for administrator approval.
 
 </details>
 
@@ -224,6 +230,7 @@ From the repository root, use the console executable built in `app\target\releas
 ```powershell
 .\app\target\release\rocker-cli.exe --help
 .\app\target\release\rocker-cli.exe --version --json
+.\app\target\release\rocker-cli.exe devices
 .\app\target\release\rocker-cli.exe status --json
 .\app\target\release\rocker-cli.exe scan --help
 .\app\target\release\rocker-cli.exe priority --help

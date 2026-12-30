@@ -35,11 +35,14 @@ pub struct Razer {
     zones: &'static [u8],
 }
 
+pub(crate) fn supports(h: &HidInfo, id: LightId) -> bool {
+    h.vid == VENDOR && h.pid == model(id).pid && h.feature_len == 91
+}
+
 impl Razer {
     pub fn open(id: LightId, hids: &[HidInfo]) -> Result<Razer> {
-        let m = model(id);
         let mut tried = None;
-        for info in hids.iter().filter(|h| h.vid == VENDOR && h.pid == m.pid && h.feature_len == 91) {
+        for info in hids.iter().filter(|h| supports(h, id)) {
             let answered = hid::open_feature(info).and_then(|port| {
                 let r = Razer::with_port(id, port);
                 r.firmware().map(|_| r)
@@ -57,7 +60,7 @@ impl Razer {
 
     /// Whether it's plugged in, without asking it anything.
     pub fn is_here(id: LightId, hids: &[HidInfo]) -> bool {
-        hids.iter().any(|h| h.vid == VENDOR && h.pid == model(id).pid)
+        hids.iter().any(|h| supports(h, id))
     }
 
     pub fn with_port(id: LightId, port: Box<dyn FeaturePort>) -> Razer {

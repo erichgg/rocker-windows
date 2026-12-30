@@ -10,10 +10,6 @@ use windows_sys::Win32::System::Registry::*;
 
 const LIGHTING: &str = "Software\\Microsoft\\Lighting";
 const SWITCH: &str = "AmbientLightingEnabled";
-/// How Windows writes his devices in its list, and what to call them.
-const OURS: [(&str, &str); 3] =
-    [("VID_1532&PID_0293", "keyboard"), ("VID_1532&PID_0C02", "mousemat"), ("VID_0B05&PID_19AF", "board")];
-
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
@@ -57,7 +53,17 @@ pub fn in_the_way() -> Option<String> {
     }
     // Windows keeps a line for every port a device was ever on, each with a switch of its own.
     let on: Vec<String> = device_keys().into_iter().filter(|k| read(&format!("{LIGHTING}\\Devices\\{k}")) != Some(0)).collect();
-    let held: Vec<&str> = OURS.iter().filter(|(id, _)| on.iter().any(|k| k.to_uppercase().contains(id))).map(|(_, n)| *n).collect();
+    // Removed devices remain in the registry. A stale key must not block the
+    // current PC or suggest turning off Windows lighting on an unrelated desk.
+    if on.is_empty() { return None }
+    let attached = desk_control::hid::enumerate();
+    let held: Vec<&str> = desk_control::look::LightId::ALL.into_iter().filter(|&light| {
+        attached.iter().any(|device| {
+            if !device.controls_light(light) { return false }
+            let id = format!("VID_{:04X}&PID_{:04X}", device.vid, device.pid);
+            on.iter().any(|key| key.to_ascii_uppercase().contains(&id))
+        })
+    }).map(|light| light.name()).collect();
     (!held.is_empty()).then(|| held.join(" and "))
 }
 

@@ -149,6 +149,17 @@ if ($dockProfile) {
     Copy-Item -LiteralPath (Join-Path $dock "target\$dockProfile\rocker-dock.exe") -Destination (Join-Path $PSScriptRoot "target\$dockProfile") -Force -ErrorAction Stop
     $programs += 'rocker-dock'
 }
+if ($Public -and $made -and $dockProfile -eq 'release') {
+    $map = Join-Path (Split-Path $PSScriptRoot) 'map'
+    $beforeMap = $env:RUSTFLAGS
+    try {
+        $env:RUSTFLAGS = "$beforeMap --remap-path-prefix=$map=map"
+        & cargo build --locked --release --manifest-path (Join-Path $map 'Cargo.toml') --target-dir (Join-Path $map 'target') --bin pc-map -j $BuildJobs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Copy-Item -LiteralPath (Join-Path $map 'target\release\pc-map.exe') -Destination (Join-Path $made 'Rocker Map.exe') -Force -ErrorAction Stop
+        $programs += 'Rocker Map'
+    } finally { $env:RUSTFLAGS = $beforeMap }
+}
 # Only the compiler gives way to everything else. What's left takes a second, and behind another build it took a minute.
 $me.PriorityClass = $first
 if ($stamped) { Test-Pictures 'stamp', $stamped }

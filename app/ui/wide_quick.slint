@@ -494,7 +494,7 @@ component QuickControls inherits Rectangle {
     property <length> tile: min(236px, (root.shares - (1 + root.screens) * root.bar) / root.tiles);
     property <length> tiles-y: 92px + (1 + root.screens) * (root.bar + 14px);
     init => { Screens.look(); Desk.check-radios(); }
-    Timer { interval: 3s; running: !Desk.asleep; triggered => { Desk.check-radios(); } }
+    Timer { interval: 3s; running: !Desk.asleep && Desk.panel != "setup"; triggered => { Desk.check-radios(); } }
     WBold { x: 0px; y: 32px; height: 36px; font-size: 28px; text: "Controls"; }
     BigBtn { x: parent.width - self.width; y: 20px; height: 60px; width: 206px; text: "Hidden icons"; icon: "M5 15l7 -7 7 7"; clicked => { OpenApps.system("icons"); } }
     if root.all > 4: BigBtn { x: parent.width - self.width - 218px; y: 20px; height: 60px; width: 192px; text: "More screens"; clicked => { root.first = root.from + 4 >= root.all ? 0 : root.from + 4; } }

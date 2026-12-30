@@ -72,13 +72,13 @@ component JobCard inherits Tap {
     }
     changed wanted => { root.take-focus(); }
     init => { root.take-focus(); }
-    height: root.has-bar ? 148px : 116px;
-    corner: 18px;
+    height: 82px;
+    corner: 12px;
     fill: T.ctl;
     lit: T.ctl-hover;
     // The card keeps its dark fill and shows a thick light border when chosen, as in the picture.
     background: root.down ? root.lit : root.fill;
-    border-width: root.on ? 4px : 0px;
+    border-width: root.on ? 3px : 0px;
     border-color: T.ink;
     upright: true;
     about: root.job.id;
@@ -109,17 +109,17 @@ component JobCard inherits Tap {
         Pc.pick-row(root.row-index);
     }
     WBold {
-        x: 22px;
-        y: 20px;
-        width: root.job.priority == "" ? parent.width - 44px : prio.x - self.x - 10px;
+        x: 16px;
+        y: 5px;
+        width: root.job.priority == "" ? parent.width - 32px : prio.x - self.x - 10px;
         height: 34px;
-        font-size: 25px;
+        font-size: 23px;
         text: root.job.label;
     }
     prio := W {
         visible: root.job.priority != "";
-        x: parent.width - 22px - self.width;
-        y: 22px;
+        x: parent.width - 16px - self.width;
+        y: 7px;
         width: min(self.preferred-width, 160px);
         height: 30px;
         font-size: 19px;
@@ -127,16 +127,16 @@ component JobCard inherits Tap {
         color: root.job.priority == "Asked to go first" ? T.hot-text : T.soft;
     }
     WSoft {
-        x: 22px;
-        y: 62px;
+        x: 16px;
+        y: 38px;
         width: max(0px, right-val.x - self.x - 12px);
         height: 30px;
         font-size: 21px;
         text: root.sub-left;
     }
     right-val := W {
-        x: parent.width - 22px - self.width;
-        y: 62px;
+        x: parent.width - 16px - self.width;
+        y: 38px;
         width: min(self.preferred-width, 140px);
         height: 30px;
         horizontal-alignment: right;
@@ -145,9 +145,10 @@ component JobCard inherits Tap {
         color: !root.waiting && (root.job.late || root.job.paused) ? T.hot-text : T.soft;
     }
     if root.has-bar: WideBar {
-        x: 22px;
-        y: 108px;
-        width: parent.width - 44px;
+        x: 16px;
+        y: 68px;
+        height: 6px;
+        width: parent.width - 32px;
         fill: root.job.share;
         track: T.panel;
     }
@@ -167,12 +168,12 @@ component LaterCard inherits Tap {
     }
     changed wanted => { root.take-focus(); }
     init => { root.take-focus(); }
-    height: 116px;
-    corner: 18px;
+    height: 82px;
+    corner: 12px;
     fill: T.ctl;
     lit: T.ctl-hover;
     background: root.down ? root.lit : root.fill;
-    border-width: root.on ? 4px : 0px;
+    border-width: root.on ? 3px : 0px;
     border-color: T.ink;
     upright: true;
     about: root.start.id;
@@ -194,32 +195,32 @@ component LaterCard inherits Tap {
         Pc.pick-row(root.row-index);
     }
     if root.start.time != "": Rectangle {
-        x: 22px;
-        y: 30px;
+        x: 16px;
+        y: 15px;
         width: 14px;
         height: 14px;
         border-radius: root.start.hold ? 3px : 7px;
         background: root.start.hold ? T.ink : T.graph[2];
     }
     WBold {
-        x: root.start.time != "" ? 48px : 22px;
-        y: 20px;
-        width: parent.width - self.x - 22px;
+        x: root.start.time != "" ? 40px : 16px;
+        y: 5px;
+        width: parent.width - self.x - 16px;
         height: 34px;
-        font-size: 25px;
+        font-size: 23px;
         text: root.start.title;
     }
     WSoft {
-        x: 22px;
-        y: 62px;
+        x: 16px;
+        y: 38px;
         width: max(0px, when-val.x - self.x - 12px);
         height: 30px;
         font-size: 21px;
         text: root.sub-left;
     }
     when-val := WSoft {
-        x: parent.width - 22px - self.width;
-        y: 62px;
+        x: parent.width - 16px - self.width;
+        y: 38px;
         width: min(self.preferred-width, 160px);
         height: 30px;
         horizontal-alignment: right;
@@ -228,19 +229,68 @@ component LaterCard inherits Tap {
     }
 }
 
-component LaneHeader inherits Rectangle {
+// A lane always rests on a whole number of rows. Scrolling stays continuous
+// until the wheel or touch gesture settles. Page buttons move the same view.
+component JobLane inherits Rectangle {
     in property <string> title;
     in property <int> count;
-    height: 56px;
-    h := WHead { x: 0px; width: self.preferred-width; height: 100%; text: root.title; }
-    WSoft { x: h.width + 14px; width: parent.width - self.x; height: 100%; text: root.count; }
+    in property <int> lane;
+    property <length> pitch: 90px;
+    property <int> fits: max(1, floor((root.height - 48px) / root.pitch));
+    property <int> last: max(0, root.count - root.fits);
+    property <int> first: clamp(round(-items.content-y / root.pitch), 0, root.last);
+    property <int> selected: Pc.jobs-tab == root.lane ? Pc.tab-index : -1;
+    property <bool> moving;
+    function go(index: int) {
+        items.content-y = -clamp(index, 0, root.last) * root.pitch;
+    }
+    function reveal() {
+        if root.selected >= 0 && root.selected < root.first { root.go(root.selected); }
+        if root.selected >= root.first + root.fits { root.go(root.selected + 1 - root.fits); }
+    }
+    changed selected => { root.reveal(); }
+    changed fits => { root.go(root.first); root.reveal(); }
+    changed count => { root.go(root.first); root.reveal(); }
+    init => { root.reveal(); }
+    h := WHead { x: 0px; width: min(self.preferred-width, parent.width - (root.last > 0 ? 156px : 56px)); height: 46px; text: root.title; }
+    WSoft { x: h.width + 12px; width: parent.width - self.x - (root.last > 0 ? 110px : 0px); height: 46px; text: root.count; }
+    if root.last > 0: HorizontalLayout {
+        x: parent.width - 104px; width: 104px; height: 46px; spacing: 8px;
+        for step in [-1, 1]: Tap {
+            width: 48px; height: 46px; corner: 10px;
+            enabled: step < 0 ? root.first > 0 : root.first < root.last;
+            label: (step < 0 ? "Previous " : "Next ") + root.title + " page";
+            tip: self.label;
+            clicked => { root.go(root.first + step * root.fits); }
+            Icon { size: 24px; shape: step < 0 ? I.left : I.right; colour: T.ink; }
+        }
+    }
+    items := Flickable {
+        y: 56px; width: 100%;
+        height: root.fits * root.pitch - 8px;
+        content-width: self.width;
+        content-height: max(self.height, rows.preferred-height);
+        changed content-y => {
+            if abs(self.content-y + root.first * root.pitch) > 0.1px {
+                root.moving = true;
+                settle.restart();
+            }
+        }
+        rows := VerticalLayout {
+            width: parent.width; alignment: start; spacing: 8px;
+            @children
+        }
+    }
+    settle := Timer {
+        interval: 180ms; running: root.moving;
+        triggered => { root.moving = false; root.go(root.first); }
+    }
 }
 
 component JobSummary inherits Rectangle {
     property <bool> later: Pc.jobs-tab == 2;
     property <string> availability: Pc.holds-sent ? Pc.holds-note : Pc.jobs-quiet;
-    property <string> headline: root.later && Pc.holds-head != "" ? Pc.holds-head :
-        Pc.jobs-next != "" ? Pc.jobs-next : Pc.jobs-full != "" ? Pc.jobs-full : Pc.jobs-summary;
+    property <string> headline: root.later && Pc.holds-bad && Pc.holds-head != "" ? Pc.holds-head : Pc.jobs-heading;
     Flickable {
         x: 34px;
         y: 26px;
@@ -251,14 +301,13 @@ component JobSummary inherits Rectangle {
         body := VerticalLayout {
             width: parent.width;
             alignment: start;
-            spacing: 22px;
+            spacing: 14px;
             Rectangle {
                 height: head-text.preferred-height;
                 hover := TouchArea { }
                 Tipped {
                     pointed: hover.has-hover;
-                    tip: root.headline + (root.headline == Pc.jobs-summary ? "" : "\n" + Pc.jobs-summary)
-                        + (Pc.jobs-why == "" ? "" : "\n" + Pc.jobs-why);
+                    tip: Pc.queue-description;
                 }
                 head-text := WBold {
                     width: 100%;
@@ -267,11 +316,11 @@ component JobSummary inherits Rectangle {
                     overflow: clip;
                     text: root.headline;
                     accessible-role: text;
-                    accessible-label: self.text;
+                    accessible-label: root.headline + ", " + Pc.queue-description;
                 }
             }
             VerticalLayout {
-                spacing: 36px;
+                spacing: 16px;
                 MeterRow { name: "Memory"; fill: Pc.jobs-ram-fill; value: Pc.jobs-ram-now; more: Pc.jobs-ram-more; spoken: Pc.jobs-memory; tip: Pc.jobs-memory-free; }
                 MeterRow {
                     name: "CPU";
@@ -323,12 +372,12 @@ component JobSummary inherits Rectangle {
     }
 }
 
-component DetailFact inherits VerticalLayout {
+component DetailFact inherits HorizontalLayout {
     in property <string> field;
     in property <string> value;
     spacing: 4px;
-    WSoft { font-size: 20px; text: root.field; }
-    W { font-size: 23px; wrap: word-wrap; overflow: clip; text: root.value; }
+    WSoft { width: 110px; font-size: 20px; text: root.field; wrap: word-wrap; }
+    W { horizontal-stretch: 1; min-width: 0px; font-size: 22px; wrap: word-wrap; overflow: clip; text: root.value; }
 }
 
 component JobDetail inherits Rectangle {
@@ -350,7 +399,7 @@ component JobDetail inherits Rectangle {
         details := VerticalLayout {
             width: pane.width;
             alignment: LayoutAlignment.start;
-            spacing: 18px;
+            spacing: 10px;
             if root.later && root.start.title != "": HorizontalLayout {
                 spacing: 12px;
                 alignment: LayoutAlignment.start;
@@ -392,7 +441,7 @@ component JobDetail inherits Rectangle {
                 track: T.ctl;
             }
             if !root.later && root.job.why != "": W { font-size: 22px; wrap: word-wrap; overflow: clip; text: root.job.why; }
-            if !root.later && root.job.reason != "": W { font-size: 22px; wrap: word-wrap; overflow: clip; text: root.job.reason; }
+            if !root.later && root.job.reason != "" && root.job.reason != root.job.why && root.job.reason != root.job.position: W { font-size: 22px; wrap: word-wrap; overflow: clip; text: root.job.reason; }
 
             for fact in Pc.job-facts(root.job, root.start, root.later): DetailFact {
                 field: fact.name;
@@ -431,8 +480,8 @@ component JobDetail inherits Rectangle {
                 overflow: clip;
                 text: root.job.exact-reason;
             }
-            if root.more && Pc.jobs-full != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.jobs-summary; }
-            if root.more && Pc.jobs-why != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.jobs-why; }
+            if root.more && Pc.queue-detail != root.headline: WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.queue-detail; }
+            if root.more && Pc.jobs-why != "" && Pc.jobs-why != root.job.reason: WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.jobs-why; }
             if root.more && Pc.holds-note != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.holds-note; }
             if root.more && Pc.jobs-memory-free != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.jobs-memory-free; }
             for line in (root.more ? Pc.jobs-guidance : []): WSoft {
@@ -492,35 +541,15 @@ export component WideJobs inherits Rectangle {
 
     JobSummary { x: 0px; y: 0px; width: root.left-w; height: 100%; }
 
-    // Lane 1: Running
     Rectangle {
-        x: root.left-w;
-        y: 26px;
-        width: root.lane-w;
-        height: parent.height - 52px;
-        LaneHeader { y: 0px; width: 100%; title: "Running"; count: Pc.jobs-running + Pc.jobs-paused; }
-        Flickable {
-            y: 70px;
-            width: 100%;
-            height: parent.height - self.y - (Pc.jobs-helpers != "" ? 76px : 0px);
-            content-width: self.width;
-            content-height: max(self.height, run-list.preferred-height);
-            run-list := VerticalLayout {
-                width: parent.width;
-                alignment: start;
-                spacing: 14px;
-                for i in Pc.active-count: JobCard {
-                    job: Pc.jobs-rows[i];
-                    lane: 0;
-                    row-index: i;
-                }
-                if Pc.active-count == 0 && Pc.jobs-known && !Pc.jobs-bad: WSoft {
-                    font-size: 22px;
-                    wrap: word-wrap;
-                    overflow: clip;
-                    text: Pc.jobs-empty ? "No jobs are running or waiting." : "No jobs are running.";
-                }
+        x: root.left-w; y: 18px; width: root.lane-w; height: parent.height - 36px;
+        JobLane {
+            width: 100%; height: parent.height - (Pc.jobs-helpers != "" ? 72px : 0px);
+            title: "Running"; lane: 0; count: Pc.active-count;
+            for i in Pc.active-count: JobCard {
+                job: Pc.jobs-rows[i]; lane: 0; row-index: i;
             }
+            if Pc.active-count == 0 && Pc.jobs-known && !Pc.jobs-bad: WSoft { font-size: 22px; text: "Nothing running"; }
         }
         if Pc.jobs-helpers != "" && !Pc.jobs-helpers-open: WSoft {
             x: 0px;
@@ -540,69 +569,22 @@ export component WideJobs inherits Rectangle {
         }
     }
 
-    // Lane 2: Waiting
-    Rectangle {
-        x: root.left-w + root.lane-w + 18px;
-        y: 26px;
-        width: root.lane-w;
-        height: parent.height - 52px;
-        LaneHeader { y: 0px; width: 100%; title: "Waiting"; count: Pc.jobs-waiting; }
-        Flickable {
-            y: 70px;
-            width: 100%;
-            height: parent.height - self.y;
-            content-width: self.width;
-            content-height: max(self.height, wait-list.preferred-height);
-            wait-list := VerticalLayout {
-                width: parent.width;
-                alignment: start;
-                spacing: 14px;
-                for i in Pc.jobs-waiting: JobCard {
-                    job: Pc.jobs-rows[Pc.active-count + i];
-                    lane: 1;
-                    row-index: i;
-                }
-                if Pc.jobs-waiting == 0 && Pc.jobs-known && !Pc.jobs-bad: WSoft {
-                    font-size: 22px;
-                    wrap: word-wrap;
-                    overflow: clip;
-                    text: "No jobs are waiting.";
-                }
-            }
+    JobLane {
+        x: root.left-w + root.lane-w + 18px; y: 18px; width: root.lane-w; height: parent.height - 36px;
+        title: "Waiting"; lane: 1; count: Pc.jobs-waiting;
+        for i in Pc.jobs-waiting: JobCard {
+            job: Pc.jobs-rows[Pc.active-count + i]; lane: 1; row-index: i;
+        }
+        if Pc.jobs-waiting == 0 && Pc.jobs-known && !Pc.jobs-bad: WSoft { font-size: 22px; text: "Queue empty"; }
+    }
+    JobLane {
+        x: root.left-w + (root.lane-w + 18px) * 2; y: 18px; width: root.lane-w; height: parent.height - 36px;
+        title: "Later"; lane: 2; count: Pc.later-rows.length;
+        for one[i] in Pc.later-rows: LaterCard { start: one; row-index: i; }
+        if Pc.later-rows.length == 0 && Pc.later-note != "": WSoft {
+            font-size: 22px; wrap: word-wrap; overflow: clip;
+            text: Pc.later-note; color: Pc.later-bad ? T.bad : T.soft;
         }
     }
-
-    // Lane 3: Later
-    Rectangle {
-        x: root.left-w + (root.lane-w + 18px) * 2;
-        y: 26px;
-        width: root.lane-w;
-        height: parent.height - 52px;
-        LaneHeader { y: 0px; width: 100%; title: "Later"; count: Pc.later-rows.length; }
-        Flickable {
-            y: 70px;
-            width: 100%;
-            height: parent.height - self.y;
-            content-width: self.width;
-            content-height: max(self.height, later-list.preferred-height);
-            later-list := VerticalLayout {
-                width: parent.width;
-                alignment: start;
-                spacing: 14px;
-                for one[i] in Pc.later-rows: LaterCard {
-                    start: one;
-                    row-index: i;
-                }
-                if Pc.later-rows.length == 0 && Pc.later-note != "": WSoft {
-                    font-size: 22px;
-                    wrap: word-wrap;
-                    overflow: clip;
-                    text: Pc.later-note;
-                    color: Pc.later-bad ? T.bad : T.soft;
-                }
-            }
-        }
-    }
-
     JobDetail { x: root.width - root.right-w; y: 0px; width: root.right-w; height: 100%; }
 }

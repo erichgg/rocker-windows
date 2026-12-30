@@ -388,26 +388,37 @@ fn check(tool: &str) -> i32 {
 /// What --check ends with when a tool works, and he hasn't set it up. That isn't a fault.
 pub const NOT_SET_UP: i32 = 78;
 
-/// Say which shortcut opens the search. After its switch is pressed, the tray needs a moment to take one.
-fn show_search_words(ui: &DeskWindow, after: Duration) {
-    // try_it.rs has no tray to ask, and sets the words itself.
-    if cfg!(feature = "try") {
-        return;
-    }
-    static ASKED: AtomicUsize = AtomicUsize::new(0);
-    let ui = ui.as_weak();
-    slint::Timer::single_shot(after, move || {
-        let mine = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
-        // A busy tray takes its time to answer, so the window doesn't wait for it. With no answer, no shortcut is named.
-        thread::spawn(move || {
-            let words = tray::search_words().unwrap_or_default();
-            let _ = steady::show(&ui, move |ui| {
-                // A slow answer never replaces a newer one.
-                if ASKED.load(Ordering::Relaxed) == mine {
-                    ui.global::<Desk>().set_search_words(words.into());
+/// Only the tray knows which search shortcut Windows granted. Keep at most one follow-up
+/// queued while it answers. The settings watcher supplies the sound shortcut separately.
+fn connect_shortcuts(ui: &DeskWindow, read: impl Fn() -> Option<&'static str> + Send + 'static) {
+    let (send, requests) = std::sync::mpsc::sync_channel(1);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let latest = asked.clone();
+    let window = ui.as_weak();
+    thread::spawn(move || {
+        while requests.recv().is_ok() {
+            let mine = latest.load(Ordering::Relaxed);
+            let words = read().unwrap_or_default();
+            let current = latest.clone();
+            let _ = steady::show(&window, move |ui| {
+                let desk = ui.global::<Desk>();
+                if current.load(Ordering::Relaxed) == mine && desk.get_search_words() != words {
+                    desk.set_search_words(words.into());
                 }
             });
-        });
+        }
+    });
+    ui.global::<Desk>().on_setup_opened(move || {
+        asked.fetch_add(1, Ordering::Relaxed);
+        let _ = send.try_send(());
+    });
+}
+
+/// Give the tray a moment to register after startup or a switch change.
+fn show_search_words(ui: &DeskWindow, after: Duration) {
+    let ui = ui.as_weak();
+    slint::Timer::single_shot(after, move || {
+        if let Some(ui) = ui.upgrade() { ui.global::<Desk>().invoke_setup_opened(); }
     });
 }
 
@@ -585,6 +596,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     desk.set_private_build(PRIVATE_BUILD);
     desk.set_order_names(model(Order::ALL.iter().map(|o| o.name().into()).collect()));
     connect(&ui, &editor);
+    if panel.is_none() && !cfg!(feature = "try") { connect_shortcuts(&ui, tray::search_words); }
     desk.set_dock_available(tray::dock_available());
     #[cfg(feature = "try")]
     if desk_control::fake::on() {
@@ -652,15 +664,19 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
         let (window, pc, tools, theme) = (ui.as_weak(), page.clone(), pages.clone(), editor.clone());
         desk.set_has_pc_map(files::pc_map().is_some());
         desk.set_has_library(files::library());
+        desk.set_has_roadmap(files::roadmap());
+        desk.set_has_calendar(files::calendar());
         let map_window = ui.as_weak();
-        desk.on_open_pc_map(move |library| {
+        desk.on_open_pc_map(move |view| {
             let Some(ui) = map_window.upgrade() else { return };
-            match files::open_pc_map(library) {
+            match files::open_pc_map(view.as_str()) {
                 Ok(here) => {
                     ui.global::<Desk>().set_has_pc_map(here);
                     ui.global::<Desk>().set_has_library(files::library());
+                    ui.global::<Desk>().set_has_roadmap(files::roadmap());
+                    ui.global::<Desk>().set_has_calendar(files::calendar());
                 }
-                Err(e) => message(&ui, &format!("Couldn't open the {}. {e}", if library { "library" } else { "map" }), true),
+                Err(e) => message(&ui, &format!("Couldn't open the {}. {e}", view), true),
             }
         });
         desk.on_window_do(|what| {
@@ -687,6 +703,9 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
             let n = if jobs { 1 } else { n };
             let desk = ui.global::<Desk>();
             let was = desk.get_top();
+            if !PRIVATE_BUILD && n == 0 && !desk.get_recording() && !desk.get_mouse_test() {
+                desk.set_controls_open(false);
+            }
             if desk.get_panel() != "" { desk.set_panel("".into()); }
             if !jobs && !(n == 1 && ui.global::<Pc>().get_page() == "jobs")
                 && route(Layer::Page(was), Some(Layer::Page(n))) == Move::Focus {
@@ -709,17 +728,13 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
             }
             picker(&ui, n);
             set_page(&desk, n);
-            if n == 1 && !jobs && ui.global::<Pc>().get_page() == "jobs" {
-                ui.global::<Pc>().invoke_page_picked("apps".into());
-            }
             // Route before waking the worker so returning to Performance
             // doesn't restart a Jobs read that was cancelled on departure.
             if n == 1 && !jobs {
                 ui.global::<Pc>().invoke_page_picked("apps".into());
             }
             let quick = n == QUICK && ui.global::<Wide>().get_on();
-            pc.on_quick(quick);
-            pc.seen((n == 1 || quick) && !ui.window().is_minimized());
+            pc.show_view((n == 1 || quick) && !ui.window().is_minimized() && !ui.get_under_settings(), quick);
             if jobs {
                 pc.show_jobs();
             }
@@ -765,6 +780,8 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
                 let desk = ui.global::<Desk>();
                 desk.set_has_pc_map(files::pc_map().is_some());
                 desk.set_has_library(files::library());
+                desk.set_has_roadmap(files::roadmap());
+                desk.set_has_calendar(files::calendar());
                 // Programs were opened and closed while this window was behind them.
                 if desk.get_top() == FIND && !desk.get_panel_only() { ui.global::<Finder>().invoke_refresh(); }
                 if desk.get_top() == HISTORY && !desk.get_panel_only() { ui.global::<History>().invoke_refresh(); }
@@ -793,6 +810,39 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
         }
     });
     let window = ui.as_weak();
+    desk.on_device_settings(|kind| {
+        files::open_settings(match kind.as_str() {
+            "Mouse" | "Touchpad" => "ms-settings:mousetouchpad",
+            "Keyboard" | "Keypad" => "ms-settings:easeofaccess-keyboard",
+            _ => "ms-settings:connecteddevices",
+        });
+    });
+    desk.set_controls_open(PRIVATE_BUILD);
+    let inventory = ui.as_weak();
+    desk.on_discover(move || {
+        let Some(ui) = inventory.upgrade() else { return };
+        let d = ui.global::<Desk>();
+        if d.get_scanning() { return }
+        d.set_scanning(true);
+        let target = ui.as_weak();
+        thread::spawn(move || {
+            let mut found = desk_control::hid::connected();
+            if desk_control::session::is_offered(LightId::Ram) {
+                found.push(desk_control::hid::Peripheral { name: "Memory lights".into(), kind: "Helper installed", control: 5 });
+            }
+            let _ = target.upgrade_in_event_loop(move |ui| {
+                let desk = ui.global::<Desk>();
+                let known = found.iter().any(|p| p.control > 0);
+                let items = found.into_iter().map(|p| Peripheral {
+                    name: p.name.into(), kind: p.kind.into(), control: p.control,
+                }).collect::<Vec<_>>();
+                rows::refresh(&desk.get_connected(), &items).unwrap_or_else(|| desk.set_connected(model(items)));
+                if !known && !desk.get_painting() && desk.get_selected() == 0 { desk.set_controls_open(false); }
+                desk.set_scanned(true);
+                desk.set_scanning(false);
+            });
+        });
+    });
     desk.on_windows_startup(move || {
         if let (Err(e), Some(ui)) = (desk_control::pc::act::open(WINDOWS_STARTUP, "", None, false), window.upgrade()) {
             message(&ui, &capital(&e.to_string()), true);
@@ -873,6 +923,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     let watch = slint::Timer::default();
     let mut cover = frame::Cover::default();
     let mut on_lights = false;
+    let discovery = slint::Timer::default();
     let (window, pause, pc, tools) = (ui.as_weak(), editor.clone(), page.clone(), pages.clone());
     desk.on_observe_window(move || {
         mark();
@@ -896,10 +947,24 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
             // Quick in the wide layout has the open apps and three readings on it.
             let quick = panel.is_none() && top == QUICK && ui.global::<Wide>().get_on();
             let on_pc = top == 1 || quick;
-            let away = gone || !matches!(top, 0 | QUICK);
-            ui.global::<Desk>().invoke_read_quick(!gone && (top == QUICK || panel.is_some()));
+            // Wide Settings fills the desk. Desktop Settings leaves the page in view.
+            let hidden = gone || ui.get_under_settings();
+            let away = hidden || !matches!(top, 0 | QUICK) || top == 0 && !d.get_controls_open();
+            if !hidden && top == 0 && panel.is_none() && (!d.get_controls_open() || !d.get_scanned()) {
+                if !discovery.running() {
+                    d.invoke_discover();
+                    let weak = ui.as_weak();
+                    discovery.start(slint::TimerMode::Repeated, Duration::from_secs(5), move || {
+                        if let Some(ui) = weak.upgrade() {
+                            let desk = ui.global::<Desk>();
+                            if !desk.get_controls_open() && desk.get_top() == 0 && !desk.get_asleep() { desk.invoke_discover(); }
+                        }
+                    });
+                }
+            } else { discovery.stop() }
+            d.invoke_read_quick(!hidden && (top == QUICK || panel.is_some()));
             // Covering or minimizing the window isn't leaving the page, so uncovering it doesn't read the memory again.
-            if !gone && on_lights != (panel.is_none() && top == 0) {
+            if !gone && on_lights != (panel.is_none() && top == 0 && d.get_controls_open()) {
                 on_lights = !on_lights;
                 pause.live.lights_page(on_lights);
             }
@@ -909,15 +974,14 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
             }
             open_apps.seen(quick && !gone && d.get_panel() != "setup");
             if let Some(pc) = &pc {
-                pc.on_quick(quick);
-                pc.seen(on_pc && !gone);
+                pc.show_view(on_pc && !hidden, quick);
             }
             tools.iter().for_each(|t| t.seen(top, front));
             if !gone { pause.follow_windows(&ui); }
             if resumed {
-                if top == QUICK || panel.is_some() { d.invoke_check_radios(); }
+                if !hidden && (top == QUICK || panel.is_some()) { d.invoke_check_radios(); }
                 if top == QUICK || d.get_panel() == "setup" { d.invoke_check_dock(); }
-                if d.get_panel() == "setup" && d.get_setup_tab() == 2 { d.invoke_setup_opened(); }
+                if ui.get_under_settings() || d.get_panel() == "setup" && d.get_setup_tab() == 2 { d.invoke_setup_opened(); }
             }
             // No location hook: Windows also sends one for each cursor
             // move. Check for silent moves only while we're behind. A
@@ -930,7 +994,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
                 Some(Duration::from_millis(250))
             } else if !front {
                 Some(Duration::from_secs(1))
-            } else if top == QUICK {
+            } else if top == QUICK && !hidden {
                 Some(Duration::from_millis(250))
             } else {
                 None
@@ -1582,13 +1646,6 @@ fn connect(ui: &DeskWindow, editor: &Rc<Editor>) {
             if which == "search" {
                 show_search_words(w, Duration::from_millis(600));
             }
-        }
-    });
-    on!(on_setup_opened, |w, e, _d| {
-        show_search_words(w, Duration::ZERO);
-        // A file that can't be read for a moment changes nothing.
-        if !cfg!(feature = "try") && let Ok(s) = settings::load(&settings::find_home()) {
-            e.output_keys(w, s.output_keys);
         }
     });
     desk.on_show_icon(files::open_taskbar_settings);

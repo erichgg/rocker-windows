@@ -1,0 +1,69 @@
+name: Check the Windows build
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/*']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Get the exact public commit
+        shell: pwsh
+        run: |
+          git init -q .
+          git -c core.autocrlf=false fetch -q --no-tags --depth 1 "https://github.com/$env:GITHUB_REPOSITORY.git" $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw "Could not fetch the candidate" }
+          git -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "Wrong source" }
+          rustc --version
+          cargo --version
+      - name: Try the installer in a disposable profile
+        shell: pwsh
+        run: |
+          python -I -X utf8 app/tests/public_install.py
+      - name: Test folder discovery and the calendar without existing data
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path map/Cargo.toml --lib -p collect
+          if ($LASTEXITCODE) { throw "Collection tests failed" }
+          cargo test --locked --manifest-path map/Cargo.toml --bin pc-map roadmap::
+          if ($LASTEXITCODE) { throw "Calendar tests failed" }
+          cargo build --locked --manifest-path map/Cargo.toml --bin pc-map
+          if ($LASTEXITCODE) { throw "Could not build the Map test program" }
+          python -I -X utf8 map/first_run.py map/target/debug/pc-map.exe pictures
+          if ($LASTEXITCODE) { throw "First-run checks failed" }
+      - name: Keep the synthetic first-run screens
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: first-run
+          path: pictures/*.png
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Test input device discovery and compile the Windows programs
+        if: ${{ !cancelled() && hashFiles('app/Cargo.toml') != '' }}
+        shell: pwsh
+        run: |
+          cargo clean --manifest-path map/Cargo.toml --profile dev
+          if ($LASTEXITCODE) { throw "Could not free the test build space" }
+          cargo test --locked --manifest-path app/Cargo.toml --lib hid::inventory::
+          if ($LASTEXITCODE) { throw "Device tests failed" }
+          cargo clean --manifest-path app/Cargo.toml --profile dev
+          if ($LASTEXITCODE) { throw "Could not free the test build space" }
+          $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=build", "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo", "--remap-path-prefix=$pwd=src", "--remap-path-prefix=$pwd\app=app") -join [char]31
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app/build.ps1 -Public -BuildJobs 1
+          if ($LASTEXITCODE) { throw "Windows build failed" }
+          if ((git status --porcelain --untracked-files=no)) { throw "The build changed tracked files" }
+          $files = 'rocker.exe','rocker-cli.exe','rocker-dock.exe','Rocker Map.exe'
+          foreach ($file in $files) {
+            $path = Get-Item -LiteralPath "app/target/release/$file"
+            Write-Output "$((Get-FileHash $path.FullName).Hash)  $file"
+          }
+          if ((Get-FileHash 'app/target/release/Rocker Map.exe').Hash -ne (Get-FileHash 'map/target/release/pc-map.exe').Hash) { throw 'Wrong Map executable' }

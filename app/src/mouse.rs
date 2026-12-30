@@ -29,11 +29,16 @@ pub struct Mouse {
     features: RefCell<HashMap<u16, u8>>,
 }
 
+pub(crate) fn supports(h: &HidInfo) -> bool {
+    h.vid == 0x046D && h.pid == 0xC099 && h.page == 0xFF00 && h.usage == 0x0002
+        && h.input_len >= 20 && h.output_len >= 20
+}
+
 impl Mouse {
     pub fn open(hids: &[HidInfo]) -> Result<Mouse> {
         let info = hids
             .iter()
-            .find(|h| h.vid == 0x046D && h.pid == 0xC099 && h.page == 0xFF00 && h.usage == 0x0002)
+            .find(|h| supports(h))
             .ok_or_else(|| Error::NotFound("G502 X not found; is it plugged in?".into()))?;
         Ok(Mouse::with_port(hid::open_stream(info)?))
     }

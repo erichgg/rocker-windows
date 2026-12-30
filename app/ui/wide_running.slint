@@ -11,7 +11,7 @@ component AppPicture inherits Rectangle {
     in property <color> colour: T.ink;
     width: 52px;
     height: self.width;
-    if root.plain == "": Image { width: 100%; height: 100%; source: Pc.app-icon(root.program, root.width, Pc.version); }
+    if root.plain == "": Image { width: 100%; height: 100%; source: Pc.app-icon(root.program, root.width); }
     if root.plain != "": Icon { size: root.width * 0.7; colour: root.colour; shape: root.plain == "lock" ? I.lock : I.app; }
 }
 

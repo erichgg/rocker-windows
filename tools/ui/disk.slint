@@ -58,7 +58,7 @@ export global Disk {
     in property <bool> reading;
     in property <string> sentence;
     in property <string> chart-summary;
-    out property <string> chart-heading: self.files || self.unread || self.chart-summary == "" ? self.sentence : self.chart-summary;
+    out property <string> chart-heading: self.chart-summary == "" ? self.sentence : self.chart-summary;
     in property <string> full; // "Full at 1,862 GB"
     in property <[DiskColumn]> columns;
     in property <[DiskPart]> parts;
@@ -187,8 +187,10 @@ component Picture inherits Rectangle {
         font-weight: Disk.reading && root.slow ? 400 : 600;
         font-size: Disk.reading && root.slow ? T.rem : T.rem * 1.25;
         accessible-role: AccessibleRole.text;
-        accessible-label: self.text;
+        accessible-label: Disk.reading ? self.text : Disk.sentence;
         accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;
+        hover := TouchArea { }
+        Tipped { pointed: hover.has-hover; tip: Disk.sentence; }
     }
     beside := HorizontalLayout {
         x: parent.width - self.width - T.rem * 1.2;
@@ -242,7 +244,7 @@ component Picture inherits Rectangle {
                 background: T.graph[b.tint];
                 opacity: Disk.part < 0 || Disk.part == k ? 1 : 0.55;
             }
-            if i == Disk.from: Rectangle {
+            if column.last: Rectangle {
                 x: -3px;
                 y: root.tall - self.height + 1px;
                 width: parent.width + 6px;
@@ -271,8 +273,8 @@ component Picture inherits Rectangle {
                 y: root.tall;
                 height: T.rem * 1.5;
                 text: column.last ? "Now" : c.day;
-                color: i == Disk.from ? T.ink : T.soft;
-                font-weight: i == Disk.from ? 600 : 400;
+                color: column.last || i == Disk.from ? T.ink : T.soft;
+                font-weight: column.last || i == Disk.from ? 600 : 400;
             }
             // Only where there's room between the two dates.
             if i > 0 && root.gap > T.rem * 4.5: Soft {

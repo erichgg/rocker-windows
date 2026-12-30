@@ -220,6 +220,11 @@ export global Pc {
     in property <string> jobs-note;
     in property <bool> jobs-bad;
     in property <string> jobs-summary;
+    in property <string> jobs-heading;
+    out property <string> queue-detail: self.jobs-next != "" ? self.jobs-next : self.jobs-full != "" ? self.jobs-full : self.jobs-summary;
+    out property <string> queue-description: self.queue-detail
+        + (self.queue-detail == self.jobs-summary ? "" : "\n" + self.jobs-summary)
+        + (self.jobs-why == "" ? "" : "\n" + self.jobs-why);
     // Whether the PC is full, and why the first job in line needs to wait. Empty when the queue hasn't said.
     in property <string> jobs-full;
     in property <string> jobs-why;
@@ -269,7 +274,7 @@ export global Pc {
     in property <int> metric;
     callback metric-picked(int);
 
-    pure callback app-icon(string, length, int) -> image;
+    pure callback app-icon(string, physical-length) -> image;
     // The picture, at this size, and a number that changes with it.
     pure callback picture(length, length, int) -> image;
     in property <int> version;
@@ -423,7 +428,7 @@ component Picture inherits Rectangle {
     height: self.width;
     border-radius: T.rem * 0.3;
     background: root.plain == "" ? transparent : T.ctl-hover;
-    if root.plain == "": Image { width: 100%; height: 100%; source: Pc.app-icon(root.program, root.width, Pc.version); }
+    if root.plain == "": Image { width: 100%; height: 100%; source: Pc.app-icon(root.program, root.width); }
     if root.plain != "": Icon { size: T.rem; colour: T.soft; shape: root.plain == "lock" ? I.lock : I.app; }
 }
 
@@ -1636,7 +1641,7 @@ component JobInfo inherits Rectangle {
                 if root.job.progress >= 0: Soft { text: root.job.late ? root.job.until : "done by " + root.job.until; }
             }
             if root.job.name != "" && root.job.progress >= 0: TimeUsed { job: root.job; height: T.rem * 8 / 14; }
-            if root.job.reason != "": Txt { text: root.job.reason; wrap: word-wrap; }
+            if root.job.reason != "" && root.job.reason != root.job.why && root.job.reason != root.job.position: Txt { text: root.job.reason; wrap: word-wrap; }
             for fact in Pc.job-facts(root.job, root.start, root.later): JobFact {
                 field: fact.name;
                 value: fact.value;
@@ -1673,8 +1678,8 @@ component JobInfo inherits Rectangle {
                 text: root.job.exact-reason;
                 wrap: word-wrap;
             }
-            if root.more && Pc.jobs-full != "": Soft { text: Pc.jobs-summary; wrap: word-wrap; }
-            if root.more && Pc.jobs-why != "": Soft { text: Pc.jobs-why; wrap: word-wrap; }
+            if root.more && Pc.queue-detail != root.headline: Soft { text: Pc.queue-detail; wrap: word-wrap; }
+            if root.more && Pc.jobs-why != "" && Pc.jobs-why != root.job.reason: Soft { text: Pc.jobs-why; wrap: word-wrap; }
             if root.more && Pc.holds-note != "": Soft { text: Pc.holds-note; wrap: word-wrap; }
             if root.more && Pc.jobs-memory-free != "": Soft { text: Pc.jobs-memory-free; wrap: word-wrap; }
             for line in (root.more ? Pc.jobs-guidance : []): Soft {
@@ -1751,8 +1756,7 @@ component JobsPage inherits Rectangle {
     property <int> shown: max(0, min(root.fits, Pc.tab-count - Pc.jobs-first));
     property <bool> later: Pc.jobs-tab == 2;
     property <string> availability: Pc.holds-sent ? Pc.holds-note : Pc.jobs-quiet;
-    property <string> headline: root.later && Pc.holds-head != "" ? Pc.holds-head :
-        Pc.jobs-next != "" ? Pc.jobs-next : Pc.jobs-full != "" ? Pc.jobs-full : Pc.jobs-summary;
+    property <string> headline: root.later && Pc.holds-bad && Pc.holds-head != "" ? Pc.holds-head : Pc.jobs-heading;
     function refit() {
         Pc.jobs-fit = root.fits;
         Pc.jobs-first = floor(max(0, Pc.tab-index) / root.fits) * root.fits;
@@ -1766,7 +1770,7 @@ component JobsPage inherits Rectangle {
     Rectangle {
         y: 0; width: 100%; height: root.u * 76; background: T.mat;
         accessible-role: text;
-        accessible-label: root.headline != Pc.jobs-summary ? Pc.jobs-summary : "";
+        accessible-label: root.headline != Pc.queue-description ? Pc.queue-description : "";
     }
     HorizontalLayout {
         x: root.pad; y: root.u * 8;
@@ -1778,8 +1782,7 @@ component JobsPage inherits Rectangle {
             horizontal-stretch: 1;
             accessible-role: text;
             accessible-label: self.text;
-            HoverTip { width: 100%; height: 100%; tip: root.headline + (root.headline == Pc.jobs-summary ? "" : "\n" + Pc.jobs-summary)
-                + (Pc.jobs-why == "" ? "" : "\n" + Pc.jobs-why); }
+            HoverTip { width: 100%; height: 100%; tip: Pc.queue-description; }
         }
         if Pc.jobs-feedback != "": Soft { text: Pc.jobs-feedback; }
         if Pc.jobs-departed && Pc.jobs-feedback == "": Soft { text: "The selected job left the list."; }

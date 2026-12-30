@@ -11,7 +11,7 @@
 //! faces the room.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -102,7 +102,7 @@ type Say = Arc<dyn Fn(String) + Send + Sync>;
 /// The windows and everything that's done to one, so a test never touches a real program.
 trait World: Desk {
     /// The one he's working in. Rocker's own don't count: a touch on Quick brings Rocker to the front.
-    fn front(&self, list: &List) -> Option<isize>;
+    fn front(&self, list: &List, order: &[isize]) -> Option<isize>;
     /// His pins, when they've changed since they were last asked for.
     fn pins(&mut self) -> Option<Vec<Pin>>;
     fn name(&self, app_id: &str, exe: &str) -> String;
@@ -206,7 +206,7 @@ impl Desk for His {
 }
 
 impl World for His {
-    fn front(&self, list: &List) -> Option<isize> {
+    fn front(&self, list: &List, order: &[isize]) -> Option<isize> {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
         let one_of_his = |id: isize| {
             // SAFETY: a plain question about a window. One that has gone is only not minimized.
@@ -215,7 +215,7 @@ impl World for His {
         };
         // SAFETY: asks which window is in front, and changes nothing.
         let now = real::root(unsafe { GetForegroundWindow() }).0 as isize;
-        [now].into_iter().chain(list.front()).find(|id| one_of_his(*id)).or_else(|| self.all().into_iter().find(|id| one_of_his(*id)))
+        [now].into_iter().chain(list.front()).chain(order.iter().copied()).find(|id| one_of_his(*id))
     }
 
     fn pins(&mut self) -> Option<Vec<Pin>> {
@@ -344,8 +344,8 @@ impl Desk for MadeUp {
 
 #[cfg(not(feature = "released"))]
 impl World for MadeUp {
-    fn front(&self, list: &List) -> Option<isize> {
-        self.front.get().filter(|id| list.has(*id)).or_else(|| self.all().first().copied())
+    fn front(&self, list: &List, order: &[isize]) -> Option<isize> {
+        self.front.get().filter(|id| list.has(*id)).or_else(|| order.first().copied())
     }
 
     fn pins(&mut self) -> Option<Vec<Pin>> {
@@ -518,19 +518,12 @@ impl<W: World> Work<W> {
         if let Some(pins) = self.world.pins() {
             self.pins = pins;
         }
-        for news in self.list.missed(&self.world) {
-            self.list.hear(news, &self.world);
-        }
-        let shown: Vec<isize> = self.group(self.picked.as_deref()).map(|g| g.windows.iter().map(|w| w.id).collect()).unwrap_or_default();
-        let all: Vec<isize> = self.list.windows().iter().map(|w| w.id).collect();
-        for id in if self.looks.is_multiple_of(AGAIN) { all } else { shown } {
-            self.list.hear(News::Changed(id), &self.world);
-        }
+        let all = self.looks.is_multiple_of(AGAIN);
+        let shown: HashSet<_> = if all { HashSet::new() } else {
+            self.group(self.picked.as_deref()).into_iter().flat_map(|g| g.windows).map(|w| w.id).collect()
+        };
+        self.list.poll(&self.world, |id| all || shown.contains(&id), |list, order| self.world.front(list, order));
         self.looks = self.looks.wrapping_add(1);
-        let front = self.world.front(&self.list);
-        if front != self.list.front() {
-            self.list.hear(News::Front(front), &self.world);
-        }
         if self.drive_at.is_none_or(|at| at.elapsed() >= DRIVE) {
             self.drive = self.world.drive();
             self.drive_at = Some(Instant::now());
@@ -919,19 +912,31 @@ mod tests {
     #[derive(Default)]
     struct Desktop {
         made: Made,
+        enumerations: Cell<usize>,
+        facts: Cell<usize>,
+        identities: Cell<usize>,
         pins: RefCell<Option<Vec<Pin>>>,
         did: RefCell<Vec<String>>,
         front: Cell<Option<isize>>,
     }
 
     impl Desk for &Desktop {
-        fn all(&self) -> Vec<isize> { self.made.all() }
-        fn facts(&self, id: isize) -> Option<count::Facts> { self.made.facts(id) }
-        fn seen(&self, id: isize) -> Option<Seen> { self.made.seen(id) }
+        fn all(&self) -> Vec<isize> {
+            self.enumerations.set(self.enumerations.get() + 1);
+            self.made.all()
+        }
+        fn facts(&self, id: isize) -> Option<count::Facts> {
+            self.facts.set(self.facts.get() + 1);
+            self.made.facts(id)
+        }
+        fn seen(&self, id: isize) -> Option<Seen> {
+            self.identities.set(self.identities.get() + 1);
+            self.made.seen(id)
+        }
     }
 
     impl World for &Desktop {
-        fn front(&self, _: &List) -> Option<isize> { self.front.get() }
+        fn front(&self, _: &List, _: &[isize]) -> Option<isize> { self.front.get() }
         fn pins(&mut self) -> Option<Vec<Pin>> { self.pins.borrow_mut().take() }
         fn name(&self, _: &str, _: &str) -> String { String::new() }
         fn icon(&mut self, _: &[String], px: u32) -> Option<Arc<Picture>> { Some(Arc::new(Picture { wide: px, tall: px, pixels: vec![0; (px * px * 4) as usize] })) }
@@ -957,6 +962,38 @@ mod tests {
 
     fn names(tiles: &[Tile]) -> Vec<(&str, usize)> {
         tiles.iter().map(|t| (t.name.as_str(), t.windows)).collect()
+    }
+
+    #[test]
+    fn each_poll_reads_a_window_at_most_once() {
+        let desk = Desktop::default();
+        let reads = || (desk.enumerations.take(), desk.facts.take(), desk.identities.take());
+        let notes = pin("Notes").exe;
+        for id in 1..=64 { desk.made.open(id, &notes, "Note"); }
+        desk.front.set(Some(64));
+        let mut w = work(&desk);
+        w.look();
+        assert_eq!(reads(), (1, 64, 64), "first look includes the front window");
+        w.look();
+        assert_eq!(reads(), (1, 64, 0), "nothing changed");
+        desk.front.set(Some(1));
+        w.look();
+        assert_eq!(reads(), (1, 64, 1), "only the new front window");
+        w.act(Ask::Menu(notes));
+        desk.front.set(Some(2));
+        desk.made.change(2, |_, w| w.title = "Changed".into());
+        desk.made.close(3);
+        desk.made.open(65, &pin("Paint").exe, "Paint");
+        w.look();
+        assert_eq!(reads(), (1, 64, 64), "63 open titles and a new app");
+        let now = w.shown().unwrap();
+        assert_eq!(now.rows.len(), 63);
+        assert!(now.rows.iter().any(|r| r.front && r.title == "Changed"));
+        assert_eq!(names(&now.apps), [("Notes", 63), ("Paint", 1)]);
+        w.act(Ask::Back);
+        w.looks = AGAIN;
+        w.look();
+        assert_eq!(reads(), (1, 64, 64), "periodic refresh");
     }
 
     #[test]

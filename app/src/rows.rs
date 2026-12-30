@@ -98,7 +98,7 @@ pub fn device(v: &LightView, held: bool) -> Device {
     let name = match v.id {
         LightId::Keyboard => "BlackWidow V4 X",
         LightId::Mousemat => "Goliathus",
-        LightId::Board => "PRIME Z790-P",
+        LightId::Board => "Aura controller",
         LightId::Ram => "Memory lights",
     };
     let (state, wrong) = match &v.state {
@@ -121,7 +121,7 @@ pub fn device(v: &LightView, held: bool) -> Device {
         Some(_) => light.and_then(second_colour).map_or(("plain", first), |c| ("half", color(c))),
     };
     Device {
-        name: name.into(),
+        name: if v.gone() { kind(v.id).into() } else { name.into() },
         kind: kind(v.id).to_lowercase().into(),
         state: state.into(),
         gone: v.gone(),

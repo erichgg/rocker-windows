@@ -162,7 +162,7 @@ impl Engine {
         let state = |id: LightId| {
             if id == LightId::Ram {
                 // What was sent last. Asking the sticks is for when he opens the page.
-                return Ok(LightState { id, firmware: "AUDA0-E6K5-0101".into(), light: settings.last.get(id).cloned(), note: None });
+                return Ok(LightState { id, firmware: String::new(), light: settings.last.get(id).cloned(), note: None });
             }
             let s = Session::open(id, &hids)?;
             let (light, note) = s.read(settings.last.get(id), &settings.setup(id))?;

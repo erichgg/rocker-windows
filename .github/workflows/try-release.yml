@@ -153,6 +153,8 @@ jobs:
 
           print(subprocess.run([os.path.join(os.path.dirname(exe), "rocker-cli.exe"), "--version"], capture_output=True, text=True).stdout.strip())
           say(os.path.isfile(os.path.join(os.path.dirname(exe), "rocker-dock.exe")), "the optional taskbar is in the package")
+          if tuple(map(int, os.environ["TAG"].lstrip("v").split("."))) >= (0, 5, 0):
+              say(os.path.isfile(os.path.join(os.path.dirname(exe), "Rocker Map.exe")), "the Map companion is in the package")
           say(not rockers(), "no Rocker is running before the start")
           started = []
           try:
@@ -210,6 +212,27 @@ jobs:
               done = subprocess.run([exe, "--quit"], timeout=60)
               say(done.returncode == 0, f"--quit ended with {done.returncode}")
               say(until(lambda: not rockers(), 20), "at the end, nothing of Rocker is left")
+              if tuple(map(int, os.environ["TAG"].lstrip("v").split("."))) >= (0, 5, 0):
+                  companion = os.path.join(os.path.dirname(exe), "Rocker Map.exe")
+                  agenda = os.path.join(os.environ["LOCALAPPDATA"], "Rocker Map", "roadmap.json")
+                  say(not os.path.exists(agenda), "the clean account has no imported calendar")
+                  for page in ("calendar", "roadmap", "library", "map"):
+                      app = subprocess.Popen([companion] + ([] if page == "map" else ["--" + page]))
+                      started.append(app)
+                      if not say(bool(until(lambda: windows() or app.poll() is not None, 60) and windows()),
+                                 f"{page} opened from the download"):
+                          break
+                      time.sleep(4)
+                      visible = windows()
+                      if not say(bool(visible) and app.poll() is None, f"{page} stayed open"):
+                          break
+                      x, _, wide, high = max(visible, key=lambda row: row[2]*row[3])
+                      say(picture("map-" + page, x, wide, high) > 20, f"{page} drew content")
+                      u.PostMessageW(x, 0x10, None, None)
+                      if not say(until(lambda: app.poll() is not None and not rockers(), 60),
+                                 f"{page} and its preview writer exited"):
+                          break
+                      say(not os.path.exists(agenda), f"{page} did not create calendar entries")
               for p in started:
                   if p.poll() not in (0, None):
                       say(False, f"a start ended with {p.returncode & 0xFFFFFFFF:#x}")

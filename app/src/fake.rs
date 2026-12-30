@@ -149,6 +149,15 @@ fn gone(name: &str) -> bool {
 
 pub fn enumerate() -> Option<Vec<HidInfo>> {
     on().then(|| {
+        #[cfg(not(feature = "released"))]
+        if fake().is_some_and(|f| f.folder.join("other-inputs").is_file()) {
+            return vec![
+                HidInfo::fake("keys", 0xbeef, 0x7100, 1, 6, 91),
+                HidInfo::fake("pointer", 0xbeef, 0x7101, 1, 2, 0),
+                HidInfo::fake("touch", 0xbeef, 0x7102, 0x0d, 4, 0),
+                HidInfo::fake("lights", 0xbeef, 0x7103, 0x59, 1, 0),
+            ];
+        }
         let here = DEVICES.iter().filter(|d| !gone(d.0));
         here.map(|&(name, vid, pid, page, usage, feature)| HidInfo::fake(name, vid, pid, page, usage, feature)).collect()
     })

@@ -75,6 +75,10 @@ pub struct List {
     wants: Vec<isize>,
 }
 
+fn counted(desk: &dyn Desk) -> Vec<isize> {
+    desk.all().into_iter().filter(|id| desk.facts(*id).as_ref().is_some_and(counts)).collect()
+}
+
 impl List {
     /// Everything on the desk now. Asked once at the start, and again only after a full-screen app lets go.
     pub fn read(desk: &dyn Desk) -> List {
@@ -90,7 +94,7 @@ impl List {
 
     /// What the news left out: windows that count and have no cell, and cells whose window no longer counts.
     pub fn missed(&self, desk: &dyn Desk) -> Vec<News> {
-        let counted: Vec<isize> = desk.all().into_iter().filter(|id| desk.facts(*id).as_ref().is_some_and(counts)).collect();
+        let counted = counted(desk);
         let made = counted.iter().rev().filter(|id| !self.has(**id)).map(|id| News::Made(*id));
         made.chain(self.windows.iter().filter(|w| !counted.contains(&w.id)).map(|w| News::Changed(w.id))).collect()
     }
@@ -111,11 +115,46 @@ impl List {
         self.windows.iter().any(|w| w.id == id)
     }
 
-    /// Read one window again: it gains a place, keeps it, or loses it.
-    fn look(&mut self, id: isize, desk: &dyn Desk) {
-        let now = desk.facts(id).filter(counts).and_then(|_| desk.seen(id));
+    /// Quick checks the whole desktop at once. Keep the existing order, append new windows oldest
+    /// first, and read each title and program at most once, even when the front window changed.
+    pub fn poll(&mut self, desk: &dyn Desk, refresh: impl Fn(isize) -> bool, front: impl FnOnce(&List, &[isize]) -> Option<isize>) {
+        let order = counted(desk);
+        let mut new: std::collections::HashSet<_> = order.iter().copied().collect();
+        self.windows.retain_mut(|w| {
+            if !new.remove(&w.id) { return false; }
+            if refresh(w.id) {
+                let Some(now) = desk.seen(w.id) else { return false };
+                *w = now;
+            }
+            true
+        });
+        for &id in order.iter().rev() {
+            if new.contains(&id) && let Some(now) = desk.seen(id) {
+                self.windows.push(now);
+            }
+        }
+        self.wants.retain(|id| self.windows.iter().any(|w| w.id == *id));
+        self.front = self.front.filter(|id| self.has(*id));
+        let next = front(self, &order);
+        if next != self.front {
+            if let Some(id) = next && self.has(id) && !new.contains(&id) && !refresh(id) {
+                self.update(id, desk.seen(id));
+            }
+            self.focus(next);
+        }
+    }
+
+    fn look(&mut self, id: isize, desk: &dyn Desk) -> bool {
+        self.update(id, desk.facts(id).filter(counts).and_then(|_| desk.seen(id)))
+    }
+
+    // Only the named window can change. Compare it in place instead of copying the whole list.
+    fn update(&mut self, id: isize, now: Option<Seen>) -> bool {
         match (now, self.windows.iter().position(|w| w.id == id)) {
-            (Some(seen), Some(at)) => self.windows[at] = seen,
+            (Some(seen), Some(at)) => {
+                if self.windows[at] == seen { return false; }
+                self.windows[at] = seen;
+            }
             (Some(seen), None) => self.windows.push(seen),
             (None, Some(at)) => {
                 self.windows.remove(at);
@@ -124,41 +163,40 @@ impl List {
                     self.front = None;
                 }
             }
-            (None, None) => {}
+            (None, None) => return false,
         }
+        true
+    }
+
+    fn focus(&mut self, id: Option<isize>) -> bool {
+        let before = (self.front, self.wants.len());
+        self.front = id.filter(|id| self.has(*id));
+        // He's looking at it now, so it has stopped wanting him.
+        self.wants.retain(|w| Some(*w) != self.front);
+        before != (self.front, self.wants.len())
     }
 
     /// Take one piece of news. True when anything the dock shows may have changed.
     pub fn hear(&mut self, news: News, desk: &dyn Desk) -> bool {
-        let before = self.clone();
         match news {
             News::Made(id) | News::Changed(id) => self.look(id, desk),
-            News::Gone(id) => {
-                self.windows.retain(|w| w.id != id);
-                self.wants.retain(|w| *w != id);
-                if self.front == Some(id) {
-                    self.front = None;
-                }
-            }
+            News::Gone(id) => self.update(id, None),
             News::Front(id) => {
                 // Some apps show a window first and ask for its cell later, and nobody is told. Coming to the front
                 // is the moment to look.
-                if let Some(id) = id {
-                    self.look(id, desk);
-                }
-                self.front = id.filter(|id| self.has(*id));
-                // He's looking at it now, so it has stopped wanting him.
-                self.wants.retain(|w| Some(*w) != self.front);
+                let changed = id.is_some_and(|id| self.look(id, desk));
+                self.focus(id) || changed
             }
             News::Wants(id) => {
-                self.look(id, desk);
+                let changed = self.look(id, desk);
                 if self.has(id) && self.front != Some(id) && !self.wants.contains(&id) {
                     self.wants.push(id);
+                    return true;
                 }
+                changed
             }
-            News::Sized => {}
+            News::Sized => false,
         }
-        *self != before
     }
 }
 
@@ -320,6 +358,32 @@ pub mod tests {
         desk.change(1, |f, _| f.tool = false);
         assert!(list.hear(News::Front(Some(1)), &desk));
         assert_eq!((ids(&list), list.front()), (vec![1], Some(1)));
+    }
+
+    #[test]
+    fn only_a_change_to_the_list_asks_for_a_redraw() {
+        let desk = Made::default();
+        let mut list = List::default();
+        desk.open(1, "notes.exe", "Note");
+        desk.open(2, "paint.exe", "Paint");
+        let mut check = |news| {
+            let before = list.clone();
+            let redraw = list.hear(news, &desk);
+            assert_eq!(redraw, list != before, "{news:?}");
+        };
+        for news in [News::Made(1), News::Front(Some(2)), News::Wants(1), News::Wants(1), News::Sized] {
+            check(news);
+        }
+        desk.change(1, |_, w| w.title = "Edited".into());
+        check(News::Wants(1));
+        check(News::Front(Some(1)));
+        desk.change(1, |_, w| w.title = "Saved".into());
+        check(News::Front(Some(1)));
+        check(News::Front(Some(1)));
+        desk.close(1);
+        check(News::Front(Some(1)));
+        check(News::Gone(1));
+        check(News::Gone(2));
     }
 
     #[test]

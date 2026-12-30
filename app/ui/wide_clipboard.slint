@@ -3,7 +3,7 @@
 
 import { T, I, Icon, Tip, Wide, Taps } from "parts.slint";
 import { History, ClipRow } from "pickers.slint";
-import { W, WSoft, WBold, WHead, Tap, BigBtn, BigSeg, Sheet } from "touch.slint";
+import { EdgeField, W, WSoft, WBold, WHead, Tap, BigBtn, BigSeg, Sheet } from "touch.slint";
 
 // Lucide icons (ISC licence), matching clipboard/ui/clipboard.slint.
 global ClipMarks {
@@ -507,17 +507,17 @@ export component WideClipboard inherits Rectangle {
         // ---- Top bar: search box + retention status + Keep it / Settings + Change / Turn on ----
         top-bar := Rectangle {
             x: 34px;
-            y: 26px;
+            y: EdgeField.top;
             width: parent.width - 68px;
-            height: 76px;
+            height: EdgeField.box;
 
             // Search box
             search-box := Rectangle {
                 x: 0px;
                 y: 0px;
                 width: max(360px, status-row.x - 16px);
-                height: 76px;
-                border-radius: 16px;
+                height: EdgeField.box;
+                border-radius: EdgeField.corner;
                 background: T.ctl;
                 border-width: search-input.has-focus ? 2px : 0px;
                 border-color: T.ink;
@@ -532,23 +532,23 @@ export component WideClipboard inherits Rectangle {
                 }
 
                 Icon {
-                    x: 24px;
-                    size: 32px;
+                    x: EdgeField.inset;
+                    size: EdgeField.glyph;
                     shape: I.search;
                     colour: T.soft;
                 }
 
                 if History.typed == "" && search-input.preedit-text == "": WSoft {
-                    x: 72px;
+                    x: EdgeField.text-x;
                     width: search-right.x - self.x - 12px;
                     height: 100%;
-                    font-size: 27px;
+                    font-size: EdgeField.letters;
                     text: "Search clipboard history";
                     accessible-role: none;
                 }
 
                 Rectangle {
-                    x: 72px;
+                    x: EdgeField.text-x;
                     y: 0px;
                     width: search-right.x - self.x - 12px;
                     height: 100%;
@@ -562,7 +562,7 @@ export component WideClipboard inherits Rectangle {
                         height: 100%;
                         single-line: true;
                         vertical-alignment: center;
-                        font-size: 27px;
+                        font-size: EdgeField.letters;
                         color: T.ink;
                         selection-background-color: T.hot;
                         selection-foreground-color: T.on-hot;
@@ -622,7 +622,7 @@ export component WideClipboard inherits Rectangle {
                 x: parent.width - self.width;
                 y: 0px;
                 width: min(self.preferred-width, parent.width - 376px);
-                height: 76px;
+                height: EdgeField.box;
                 spacing: 14px;
                 alignment: end;
 

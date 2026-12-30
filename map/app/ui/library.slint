@@ -1,0 +1,2725 @@
+// The Library: what agents on this PC know, what's in each piece, how often it's used, and how it's kept.
+// What it shows is decided in src/library. Lists hand over only the rows that can be seen.
+import { Road } from "road.slint";
+import { Look, Card, Words, Chip, Rail } from "parts.slint";
+
+import { Icon } from "library-icons.slint";
+
+export struct Bit { t: string, m: bool }
+// A piece in a list. `in-use` and the three after it count its finds.
+export struct Book {
+    n: int, title: string, bits: [Bit], say: [Bit], answer: string, kind: string, kind-label: string, kind-icon: string, kind-index: int, copies: int, tag: string, subject: string, project: string,
+    letter: string, tint: color, logo: int, when: string, private: bool, gone: bool,
+    in-use: int, decide: int, waiting: int, down: int,
+    opened: int, found: int, shown: int, loaded: int, ran: int, runs: string, least: bool, chats: int, last: string, part: float, note: string,
+    // In Usage: how many opens, and which chat opened it last, with its app. A private chat has neither name nor app.
+    opens: string, by: string, by-tool: string, by-hidden: bool,
+}
+export struct Shelf { name: string, id: int, count: int, more: bool, lead: Book, pic: int, page: string, rows: [Book] }
+export struct Column { shelves: [Shelf] }
+// A line at the side. `what` says which list it's in, and 0 is a heading.
+export struct Place { name: string, what: int, id: int, count: int, badge: string, tip: string, on: bool, letter: string, tint: color, light-tint: color, logo: int, tile: bool }
+export struct Mark { t: string, state: int, note: string, sub: string, piece: int }
+export struct Fact { name: string, value: string }
+export struct Who { name: string, how: string, note: string, when: string, chat: string, helper: bool, sure: bool, how-n: int }
+export struct Day { name: string, a: float, b: float, c: float, d: float, n: int }
+export struct Said { head: string, words: styled-text }
+export struct Cell { words: styled-text, wide: float, least: float }
+// One part of a report. `kind`: 1 heading, 2 words, 3 a line of a list, 4 said by somebody, 5 code, 6 a table's row, 7 a picture, 8 a line across.
+export struct Part { kind: int, level: int, mark: string, words: styled-text, plain: string, minimum: float, cells: [Cell], head: bool, pic: int, pictured: bool, ratio: float }
+export struct Top { name: string, part: int, level: int }
+export struct Stop { name: string, say: string, count: string, when: string, fault: string, state: int, wide: float }
+export struct Home { name: string, count: string, place: string, way: string, today: string, on: int, kind: int }
+
+enum Front { page, drawer, details, filters, sort, actions, keys, menu }
+
+export struct ResearchRow { id: int, first: string, second: string, status: string, tone: int, active: bool }
+export struct ResearchDetail { id: int, area: string, workload: string, tool: string, stage: string, tone: int, proof: string, next: string, trace: string, proof-link: bool, follow-link: bool, report: bool, source: bool, implementation: bool }
+
+export global Books {
+    in property <bool> local;
+    in property <bool> scanning;
+    callback add-folder();
+    callback rescan();
+    in property <[ResearchRow]> research-rows;
+    in property <[ResearchRow]> alternatives;
+    in property <ResearchDetail> research-detail;
+    in property <int> research-at;
+    in property <int> choice-at;
+    in property <int> research-filter;
+    in property <[string]> research-filters;
+    in property <int> research-sort;
+    in property <string> research-count;
+    in property <bool> pipeline;
+    callback research-action(string, int);
+    // Only the topmost controls participate in keyboard navigation.
+    out property <Front> front: self.side-menu != 0 ? Front.menu : self.drawer ? Front.drawer :
+        self.keys-open ? Front.keys : self.sorting-open || self.period-open ? Front.sort : self.filters-open ? Front.filters :
+        self.actions-open ? Front.actions : self.floating ? Front.details : Front.page;
+    out property <bool> covered: self.front != Front.page;
+    out property <bool> sidebar-active: self.front == Front.page || self.front == Front.drawer;
+    out property <bool> details-active: self.front == Front.page || self.front == Front.details;
+    // 0 shelves, 1 a list, 2 reading, 3 how often it's used, 4 how it's organized, 5 finds, 6 research.
+    in property <int> page;
+    in property <string> trouble;
+    in property <string> fresh;
+    in property <string> scope;
+    in property <string> index-fault;
+    in-out property <string> full;
+    in-out property <length> full-y;
+    in property <string> index-line;
+    in property <bool> index-warning;
+    in property <string> note;
+    in property <bool> note-bad;
+    // He's typing in the search box.
+    in-out property <bool> typing;
+    // Counts up when the search box should have the keys, and when the report should scroll by `turn-by` of its own heights.
+    in-out property <int> focus-n;
+    in-out property <int> turn-n;
+    in property <float> turn-by;
+    in property <string> hint;
+    in-out property <string> typed;
+    in property <string> found;
+    in property <[Place]> places;
+    in property <[Place]> all-places;
+    in property <[Place]> navigation;
+    in-out property <string> narrowed;
+    in-out property <bool> narrow-focus;
+    in property <int> side-order;
+    in property <int> quick;
+    callback narrow(string);
+    callback browse-order(int);
+    callback quick-filter(int);
+    in property <[string]> kinds;
+    in property <int> kind;
+    in property <int> by;
+    in property <int> sort;
+    in property <[image]> covers;
+    in property <[image]> thumbnails;
+    in property <bool> pictures;
+    callback view(bool);
+    in property <[image]> logos;
+    in property <[image]> pics;
+    in property <[image]> small;
+
+    in property <[Column]> columns;
+    in property <[Mark]> finds-decide;
+    in property <[Mark]> finds-in;
+    in property <[Mark]> finds-down;
+    in property <[int]> finds-n;
+
+    in property <[Book]> list;
+    // Usage of reports. It's the list, with who opened each one last.
+    in property <bool> reports;
+    out property <bool> listing: self.page == 1 || self.reports;
+    out property <bool> grid: self.pictures && !self.reports;
+    // 0 opened, 1 loaded at a start, 2 not opened, 3 loaded and not opened.
+    in property <int> open-tab;
+    in property <string> list-note;
+    in property <[string]> opens-sorts;
+    in property <[string]> periods;
+    in property <int> period: -1;
+    in property <[Who]> openers;
+    in property <string> openers-more;
+    in property <string> open-head;
+    in property <string> open-count;
+    in property <string> open-noun;
+    in property <string> open-last;
+    in property <[Day]> open-days;
+    in property <[string]> open-labels;
+    callback pick-open-tab(int);
+    callback pick-period(int);
+    in property <string> total;
+    in property <string> checked;
+    in property <[Place]> options;
+    in property <[Place]> filter-kinds;
+    in property <[Place]> filter-activity;
+    in property <[Place]> filter-scope;
+    in property <Place> filter-unread;
+    in property <[Place]> chips;
+    in-out property <bool> filters-open;
+    in-out property <bool> sorting-open;
+    in-out property <bool> period-open;
+    in-out property <bool> keys-open;
+    in-out property <bool> actions-open;
+    in-out property <int> side-menu;
+    in-out property <bool> light;
+    // The row or the card he picked.
+    out property <color> chosen: self.light ? #e4eeff : #19293a;
+    in-out property <bool> drawer;
+    in-out property <bool> folded;
+    in-out property <int> detail;
+    in-out property <int> reader-panel;
+    in property <bool> can-back;
+    in property <bool> can-ahead;
+    in-out property <length> list-y;
+    in property <int> page-jump;
+    in-out property <length> grid-y;
+    in-out property <int> grid-across: 3;
+    in-out property <int> page-capacity: 12;
+    in property <string> list-name;
+    in property <string> list-count;
+    in-out property <bool> panel: true;
+    in-out property <bool> floating;
+    in-out property <bool> compact;
+    public function toggle-panel() {
+        if self.compact { self.floating = !self.floating; }
+        else { self.panel = !self.panel; }
+    }
+    callback focus-base();
+    callback move-row(int);
+    in property <string> list-empty;
+    in property <int> picked: -1;
+    // The same one by its own number, which stays the same when newer data puts it somewhere else in the list.
+    in property <int> picked-id: -1;
+    // The part of a report at the top of the page, and how far of it is above. A newer version is put at the same place.
+    in-out property <int> top-part;
+    in-out property <length> top-off;
+    in property <int> keep-part;
+    in property <length> keep-off;
+    in property <int> keep-n;
+    in property <int> row;
+    in property <bool> searching;
+
+    in property <Book> book;
+    in property <bool> has-book;
+    in property <bool> has-chat;
+    in property <bool> can-read;
+    in property <bool> has-path;
+    in property <bool> on-map;
+    in property <string> asked;
+    in property <[Said]> said;
+    in property <[Mark]> marks;
+    in property <[Fact]> facts;
+    in property <[Part]> parts;
+    in property <[int]> shots;
+    in property <string> page-trouble;
+    in property <[Top]> tops;
+    in property <int> top-on;
+    in property <string> used-line;
+    in property <string> activity-count;
+    in property <string> activity-noun;
+    in property <string> activity-starts;
+    in property <string> activity-last;
+    in property <[string]> day-labels;
+    in property <[Who]> who;
+    in property <[Day]> days;
+    pure public function kind-color(k: int, light: bool) -> color {
+        if light {
+            return k == 1 ? #6d47c9 : k == 2 ? #a63d6e : k == 3 ? #0e7a60 : k == 4 ? #796090 : k == 5 ? #3c6582 : k == 6 ? #3c7a26 : #1965c7;
+        }
+        return k == 1 ? #bba0fb : k == 2 ? #e2a2be : k == 3 ? #76d6be : k == 4 ? #c8addd : k == 5 ? #95b6cc : k == 6 ? #a3cc8f : #82baff;
+    }
+    in property <string> made-in;
+    in property <string> made-when;
+    in property <string> back-to;
+    in property <[Book]> like;
+    in property <[Book]> beside;
+    in property <string> beside-name;
+    in property <string> near-count;
+
+    in property <int> span;
+    in property <[string]> spans;
+    in property <int> used-sort;
+    in property <int> used-tab;
+    in property <[Fact]> figures;
+    in property <Book> last-open;
+    in property <string> last-open-by;
+    in property <[Book]> used;
+    in property <string> used-name;
+    in property <string> usage-scope;
+    // Subjects can be trusted. Until then there are only projects and dates.
+    in property <bool> sorted;
+    // Whether every use is on record. A count that isn't the whole has a plus, and none says nothing.
+    in property <bool> counted: true;
+    pure public function least(n: int) -> string { return counted ? n : n > 0 ? n + "+" : ""; }
+    in property <[Book]> starts;
+    in property <string> starts-line;
+    in property <[Book]> never;
+    in property <string> never-line;
+    in property <string> never-none;
+    in property <[Fact]> lost;
+    in property <string> lost-line;
+
+    in property <[Stop]> stops;
+    in property <[Home]> homes;
+    in property <string> shelved;
+    in property <[Mark]> trail;
+    in property <string> trail-head;
+
+    in property <[Mark]> all-finds;
+    in property <int> find-state;
+    in property <int> find-on: -1;
+
+    callback go(int);
+    callback place(int, int);
+    // A line at the side: what it is, how far down it is, and where the part of the side that shows begins and ends.
+    callback place-beside(int, int, length, length, length, length, length);
+    callback pick-kind(int);
+    callback pick-by(int);
+    callback pick-sort(int);
+    callback pick-span(int);
+    callback pick-used-sort(int);
+    callback pick-used-tab(int);
+    callback pick-find-state(int);
+    callback pick-find(int);
+    callback search(string);
+    callback clear();
+    callback pick(int);
+    // A click on a row: the first picks it, and a second one soon after opens it.
+    callback press(int);
+    callback read(int);
+    callback act(string);
+    callback link(string);
+    callback chat(string);
+    callback ask-again(string);
+    callback scrolled(int);
+    callback back();
+    callback ahead();
+    callback to-map();
+    callback take-fresh();
+}
+
+// A list that makes only the rows that show. Slint knows it by its name.
+component ListView inherits Flickable {
+    out property <length> visible-height: self.height;
+    out property <length> visible-width: self.width;
+    mouse-drag-pan-enabled: false;
+    // Slint writes what this does.
+    public function ensure-row-visible(row: int, behavior: ScrollBehavior) { }
+    @children
+}
+
+// Where the list is, to grab and drag.
+component Bar {
+    in property <length> whole;
+    in property <length> seen;
+    in-out property <length> at;
+    property <length> size: max(36px, self.height * min(1, self.seen / max(1px, self.whole)));
+    property <length> room: max(1px, self.height - self.size);
+    property <length> held;
+    width: 12px;
+    visible: self.whole > self.seen + 1px;
+    Rectangle {
+        x: 3px;
+        width: 6px;
+        height: root.size;
+        y: root.room * clamp(-root.at / max(1px, root.whole - root.seen), 0, 1);
+        border-radius: 3px;
+        background: drag.has-hover || drag.pressed ? Look.faint : Look.input-line;
+    }
+    drag := TouchArea {
+        function put(y: length) { root.at = -(root.whole - root.seen) * clamp((y - root.held) / root.room, 0, 1); }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.held = root.size / 2;
+                self.put(self.mouse-y);
+            }
+        }
+        moved => { self.put(self.mouse-y); }
+    }
+}
+
+// The full label is drawn outside scrolling and clipped parents. The mouse action stays
+// on its original hit target. Keyboard focus belongs to the action.
+component Explain inherits Rectangle {
+    in property <string> caption;
+    in property <bool> over;
+    property <bool> active: over;
+    accessible-role: text;
+    accessible-label: caption;
+    changed active => {
+        if self.active {
+            Books.full-y = self.absolute-position.y;
+            Books.full = self.caption;
+        } else if Books.full == self.caption {
+            Books.full = "";
+        }
+    }
+    changed caption => { if self.active { Books.full = self.caption; } }
+}
+
+// Keep one action for mouse, keyboard and accessibility. Let the map's
+// key handler pass Enter and Space through to the focused control.
+component Hit inherits TouchArea {
+    in property <bool> tab-stop: !Books.covered;
+    accessible-role: button;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    // What's behind this never hears of a press on it, so the mouse's side buttons work from here too.
+    pointer-event(e) => { if (e.kind == PointerEventKind.down) { if (e.button == PointerEventButton.back) { Books.back(); } if (e.button == PointerEventButton.forward) { Books.ahead(); } } }
+    tab := FocusScope {
+        enabled: root.enabled && root.tab-stop;
+        focus-on-click: false;
+        focus-on-tab-navigation: true;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        if self.has-focus: Rectangle {
+            border-width: 2px; border-radius: 6px; border-color: Look.work;
+        }
+    }
+}
+
+component ToolIcon inherits Rectangle {
+    in property <bool> tab-stop: !Books.covered;
+    in property <string> name;
+    in property <string> hint;
+    in property <bool> lit;
+    in property <bool> available: true;
+    callback hit();
+    accessible-role: button; accessible-label: root.hint;
+    accessible-action-default => { if root.available {root.hit();} }
+    width: 32px; height: 32px;
+    border-radius: 7px;
+    background: a.has-hover && root.available ? Look.hover : transparent;
+    Icon { name: root.name; width: 18px; height: 18px; ink: root.lit ? Look.work : Look.soft; opacity: root.available ? 1 : 0.4; }
+    Explain { over: a.has-hover; caption: root.hint; }
+    a := Hit { tab-stop: root.tab-stop; enabled: root.available; mouse-cursor: pointer; clicked => {root.hit();} }
+}
+
+component ActionButton inherits Card {
+    in property <bool> tab-stop: !Books.covered;
+    in property <string> name;
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> large;
+    in property <bool> dropdown;
+    in property <length> btn-height: root.large ? 38px : 32px;
+    in property <length> font-size: root.large ? 15px : 13px;
+    callback hit();
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => { root.hit(); }
+    border-radius: 7px;
+    background: root.primary ? (Books.light ? (a.has-hover ? #1452a3 : #1965c7) : (a.has-hover ? #ffffff : #cee5ff)) : a.has-hover ? Look.hover : (Books.light ? Look.paper : #181819);
+    border-color: root.primary ? transparent : Look.input-line;
+    property <brush> ink: root.primary ? (Books.light ? #ffffff : #0d2540) : Look.text;
+    height: root.btn-height;
+    width: items.preferred-width + (root.font-size >= 15px ? 22px : 14px);
+    items := HorizontalLayout {
+        width: self.preferred-width; x: (parent.width - self.width) / 2;
+        spacing: root.font-size >= 15px ? 8px : 6px;
+        if root.name != "": VerticalLayout { alignment: center; Icon { name: root.name; ink: root.ink; width: root.font-size >= 15px ? 17px : 15px; height: self.width; } }
+        Words { text: root.label; color: root.ink; font-size: root.font-size; font-weight: root.primary ? 600 : 500; }
+        if root.dropdown: VerticalLayout { alignment: center; Icon { name: "chevron-down"; ink: root.ink; width: 14px; height: 14px; } }
+    }
+    a := Hit { tab-stop: root.tab-stop; mouse-cursor: pointer; clicked => { root.hit(); } }
+}
+
+component ViewSwitch inherits Card {
+    in property <bool> pictures;
+    in property <bool> show-icons: true;
+    in property <length> btn-height: 36px;
+    in property <length> font-size: 14px;
+    callback pick(bool);
+    border-radius: 9px;
+    height: root.btn-height;
+    background: Books.light ? Look.paper : #171718;
+    border-color: Look.line;
+    width: seg.preferred-width + 6px;
+    seg := HorizontalLayout {
+        x: 3px; y: 3px; width: self.preferred-width; height: parent.height - 6px; spacing: 2px;
+        for label[i] in ["List", "Pictures"]: Rectangle {
+            property <bool> on: root.pictures == (i == 1);
+            border-radius: 6px;
+            background: self.on ? (Books.light ? Look.chosen : #323234) : hot.has-hover ? Look.hover : transparent;
+            width: row.preferred-width + (root.show-icons ? 20px : 14px);
+            accessible-role: tab; accessible-label: label; accessible-item-selected: self.on;
+            row := HorizontalLayout {
+                x: (parent.width - self.width) / 2; width: self.preferred-width; spacing: 6px;
+                if root.show-icons: VerticalLayout { alignment: center; Icon { name: i == 0 ? "list" : "images"; width: root.font-size >= 15px ? 16px : 14px; height: self.width; ink: root.pictures == (i == 1) ? Look.text : Look.soft; } }
+                Words { text: label; color: root.pictures == (i == 1) ? Look.text : Look.soft; font-size: root.font-size; font-weight: root.pictures == (i == 1) ? 600 : 500; }
+            }
+            hot := Hit { mouse-cursor: pointer; clicked => { root.pick(i == 1); } }
+        }
+    }
+}
+
+component Head inherits Words { font-size: 16px; font-weight: 600; }
+component Small inherits Words { font-size: 13px; color: Look.soft; }
+component Hair inherits Rectangle { height: 1px; background: Look.line; }
+
+component Tile inherits Rectangle {
+    in property <int> logo: -1;
+    in property <string> letter;
+    in property <color> tint;
+    in property <length> size: 16px;
+    width: root.size;
+    height: root.size;
+    if root.logo >= 0: Image { width: 100%; height: 100%; source: Books.logos[root.logo]; image-fit: contain; }
+    if root.logo < 0: Rectangle {
+        border-radius: root.size * 0.24;
+        background: root.tint;
+        Text { width: 100%; height: 100%; text: root.letter; color: Look.text; font-size: root.size * 0.6; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+// What became of its finds: green is in use, amber is to decide, grey is waiting, and dark is turned down.
+component Meter inherits Rectangle {
+    in property <Book> b;
+    property <int> all: b.in-use + b.decide + b.waiting + b.down;
+    property <length> k: 48px / max(1, self.all);
+    width: 132px;
+    if root.all > 0: Rectangle {
+        y: (parent.height - 6px) / 2;
+        x: 0px;
+        width: 48px;
+        height: 6px;
+        border-radius: 3px;
+        clip: true;
+        background: Look.input-line;
+        Rectangle { x: 0px; width: root.b.in-use * root.k; background: Look.good; }
+        Rectangle { x: root.b.in-use * root.k; width: root.b.decide * root.k; background: Look.wait; }
+        Rectangle { x: (root.b.in-use + root.b.decide) * root.k; width: root.b.waiting * root.k; background: Look.soft; }
+    }
+    if root.all > 0: Words { x: 56px; width: parent.width - 56px; height: 100%; text: root.b.in-use + " of " + root.all + " used"; color: Look.soft; font-size: 12px; }
+}
+
+// Words with what he searched for marked in them.
+component Marked inherits Rectangle {
+    in property <[Bit]> bits;
+    in property <length> size: 13px;
+    in property <int> weight: 400;
+    in property <color> ink: Look.soft;
+    // What stands after these words is placed by how wide they are.
+    preferred-width: line.preferred-width;
+    min-width: 0px;
+    clip: true;
+    line := HorizontalLayout {
+        x: 0px;
+        width: min(self.preferred-width, root.width);
+        // Only the last part gives way, and then it ends in "…".
+        for b[i] in root.bits: Rectangle {
+            horizontal-stretch: 0;
+            preferred-width: w.preferred-width + (i == root.bits.length - 1 ? 1px : 0px);
+            min-width: i == root.bits.length - 1 ? 0px : w.preferred-width;
+            Rectangle { visible: b.m; y: (parent.height - self.height) / 2; height: root.size * 1.45; border-radius: 3px; background: Look.work.with-alpha(28%); }
+            w := Text { width: 100%; height: 100%; text: b.t; color: b.m ? Look.text : root.ink; font-size: root.size; font-weight: root.weight; vertical-alignment: center; overflow: elide; }
+        }
+    }
+}
+
+component Switch inherits Card {
+    in property <[string]> names;
+    in property <int> on;
+    in property <length> size: 14px;
+    callback pick(int);
+    border-radius: 10px;
+    height: 42px;
+    width: all.preferred-width + 8px;
+    all := HorizontalLayout {
+        x: 4px;
+        y: 4px;
+        width: self.preferred-width;
+        height: parent.height - 8px;
+        for n[i] in root.names: Rectangle {
+            border-radius: 7px;
+            background: i == root.on ? Look.bg : hot.has-hover ? Look.hover : transparent;
+            width: t.preferred-width + 26px;
+            accessible-role: tab;
+            accessible-label: n;
+            accessible-item-selected: i == root.on;
+            t := Text { x: 13px; height: 100%; text: n; color: i == root.on ? Look.text : Look.soft; font-size: root.size; vertical-alignment: center; }
+            hot := Hit { mouse-cursor: pointer; clicked => { root.pick(i); } }
+        }
+    }
+}
+
+component Link inherits Rectangle {
+    in property <bool> chevron;
+    in property <bool> tab-stop: !Books.covered;
+    in property <length> size: 13px;
+    in property <string> text;
+    in property <bool> quiet;
+    callback clicked();
+    width: t.preferred-width + (root.chevron ? 22px : 0px);
+    if root.chevron: Icon { x: t.preferred-width + 4px; y: (parent.height - self.height) / 2 + 1px; width: 17px; height: 17px; name: "chevron-right"; ink: Look.work; }
+    t := Words { x: 0px; width: parent.width - (root.chevron ? 22px : 0px); height: 100%; text: root.text; font-size: root.size; color: root.quiet ? Look.faint : a.has-hover ? Look.work.brighter(20%) : Look.work; }
+    a := Hit { tab-stop: root.tab-stop; enabled: !root.quiet; mouse-cursor: root.quiet ? default : pointer; clicked => { root.clicked(); } }
+}
+
+component Lock inherits Card {
+    border-radius: 5px;
+    height: 18px;
+    width: t.preferred-width + 12px;
+    t := Text { x: 6px; height: 100%; vertical-alignment: center; text: "Private"; font-size: 11px; color: Look.soft; }
+}
+
+// One line of a shelf: whose it is, its name, what became of its finds, and when.
+component Row inherits Rectangle {
+    in property <Book> b;
+    in property <bool> meter: true;
+    callback clicked();
+    callback twice();
+    height: 28px;
+    border-radius: 6px;
+    background: a.has-hover ? Look.hover : transparent;
+    accessible-role: button;
+    accessible-label: b.title;
+    Explain { over: a.has-hover; caption: b.title; }
+    Hair { y: 0px; }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 9px;
+        VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
+        Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; color: b.gone ? Look.faint : Look.text; }
+        if b.private: VerticalLayout { alignment: center; Lock { } }
+        if root.meter && b.in-use + b.decide + b.waiting + b.down > 0: Meter { b: b; }
+        Words { text: b.when; width: 66px; font-size: 12.5px; color: Look.faint; horizontal-alignment: right; }
+    }
+    a := Hit { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Finding inherits Rectangle {
+    in property <Mark> f;
+    callback clicked();
+    preferred-height: all.preferred-height;
+    background: a.has-hover ? Look.hover : transparent;
+    border-radius: 6px;
+    Hair { y: 0px; }
+    all := HorizontalLayout {
+        padding: 6px;
+        padding-left: 2px;
+        spacing: 10px;
+        Rectangle { width: 8px; Rectangle { y: 6px; width: 8px; height: 8px; border-radius: 4px; background: f.state == 0 ? Look.good : f.state == 1 ? Look.wait : f.state == 2 ? Look.soft : Look.input-line; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Text { text: f.t; color: Look.text; font-size: 13.5px; wrap: word-wrap; overflow: elide; max-height: 40px; }
+            if f.sub != "": Text { text: f.sub; color: Look.faint; font-size: 12px; wrap: word-wrap; overflow: elide; max-height: 34px; }
+        }
+    }
+    a := Hit { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// ---------------------------------------------------------------- the shelves
+
+component Shelves inherits Rectangle {
+    property <length> finds-w: self.width > 1500px ? 430px : 0px;
+    property <length> room: self.width - 28px - (self.finds-w > 0px ? self.finds-w + 14px : 0px);
+    property <length> column-w: (self.room - (Books.columns.length - 1) * 14px) / max(1, Books.columns.length);
+    flick := Flickable {
+        x: 14px;
+        y: 0px;
+        width: root.room;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        content-height: max(self.height, all.preferred-height);
+        all := HorizontalLayout {
+            alignment: start;
+            spacing: 14px;
+            for c in Books.columns: VerticalLayout {
+                width: root.column-w;
+                alignment: start;
+                spacing: 12px;
+                padding-bottom: 14px;
+                for s in c.shelves: Card {
+                    border-radius: 12px;
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        HorizontalLayout {
+                            height: 32px;
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            Rectangle {
+                                horizontal-stretch: 1; min-width: 40px;
+                                Head { text: s.name; width: 100%; height: 100%; }
+                                Explain { over: shelf-area.has-hover; caption: s.name; }
+                                shelf-area := Hit { mouse-cursor: pointer; clicked => { Books.place(Books.by + 1, s.id); } }
+                            }
+                            Link { text: s.more ? "All " + s.count : s.count; quiet: !s.more; clicked => { Books.place(Books.by + 1, s.id); } }
+                        }
+                        // Only where there's something to read. A shelf with nothing has its titles as lines.
+                        if s.lead.n >= 0: lead := Rectangle {
+                            height: 104px;
+                            border-radius: 8px;
+                            background: la.has-hover ? Look.hover : transparent;
+                            Explain { over: la.has-hover; caption: s.lead.title; }
+                            la := Hit { mouse-cursor: pointer; clicked => { Books.read(s.lead.n); } }
+                            shown := Rectangle {
+                                x: 4px;
+                                y: 2px;
+                                width: 154px;
+                                height: 92px;
+                                border-radius: 8px;
+                                clip: true;
+                                background: Look.bg;
+                                if s.pic >= 0: Image { width: 100%; height: 100%; source: Books.small[s.pic]; image-fit: cover; }
+                                if s.pic < 0: Text { x: 9px; y: 7px; width: parent.width - 18px; height: parent.height - 8px; text: s.page; color: Look.soft; font-size: 7px; wrap: word-wrap; overflow: clip; }
+                                Rectangle { border-radius: 8px; border-width: 1px; border-color: Look.line; }
+                            }
+                            Words { x: 171px; y: 0px; width: parent.width - 175px; height: 22px; text: s.lead.title; font-size: 15px; font-weight: 600; }
+                            Text { x: 171px; y: 24px; width: parent.width - 175px; height: 38px; text: s.lead.answer; color: Look.soft; font-size: 13px; wrap: word-wrap; overflow: elide; }
+                            HorizontalLayout {
+                                x: 171px;
+                                y: 70px;
+                                width: parent.width - 175px;
+                                height: 22px;
+                                spacing: 8px;
+                                VerticalLayout { alignment: center; Tile { logo: s.lead.logo; letter: s.lead.letter; tint: s.lead.tint; } }
+                                Small { text: s.lead.project; font-size: 12.5px; horizontal-stretch: 1; min-width: 20px; }
+                                if s.lead.in-use + s.lead.decide + s.lead.waiting + s.lead.down > 0: Meter { b: s.lead; }
+                                Words { text: s.lead.when; width: 66px; font-size: 12.5px; color: Look.faint; horizontal-alignment: right; }
+                            }
+                        }
+                        for b in s.rows: Row { b: b; clicked => { Books.read(b.n); } }
+                    }
+                }
+            }
+        }
+    }
+    Bar { x: root.room + 14px; y: 0px; height: flick.height - 14px; whole: flick.content-height; seen: flick.height; at <=> flick.content-y; }
+
+    if root.finds-w > 0px: Card {
+        x: parent.width - self.width - 14px;
+        y: 0px;
+        width: root.finds-w;
+        height: parent.height - 14px;
+        border-radius: 12px;
+        clip: true;
+        VerticalLayout {
+            padding: 16px;
+            padding-top: 12px;
+            alignment: start;
+            HorizontalLayout {
+                height: 24px;
+                Head { text: "What we did with it"; horizontal-stretch: 1; }
+                Link { text: "All " + (Books.finds-n[0] + Books.finds-n[1] + Books.finds-n[2] + Books.finds-n[3]) + " finds"; clicked => { Books.pick-find-state(-1); } }
+            }
+            Rectangle { height: 12px; }
+            HorizontalLayout {
+                height: 10px;
+                spacing: 1.5px;
+                Rectangle { horizontal-stretch: Books.finds-n[0]; background: Look.good; border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+                Rectangle { horizontal-stretch: Books.finds-n[1]; background: Look.wait; }
+                Rectangle { horizontal-stretch: Books.finds-n[2]; background: Look.soft; }
+                Rectangle { horizontal-stretch: Books.finds-n[3]; background: Look.input-line; border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
+            }
+            HorizontalLayout {
+                height: 28px;
+                alignment: space-between;
+                for t[i] in ["in use", "to decide", "waiting", "turned down"]: HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle { width: 8px; Rectangle { y: 10px; width: 8px; height: 8px; border-radius: 4px; background: i == 0 ? Look.good : i == 1 ? Look.wait : i == 2 ? Look.soft : Look.input-line; } }
+                    Small { text: Books.finds-n[i] + " " + t; font-size: 12.5px; }
+                }
+            }
+            for g[i] in [Books.finds-decide, Books.finds-in, Books.finds-down]: VerticalLayout {
+                padding-top: 14px;
+                HorizontalLayout {
+                    height: 26px;
+                    Words { text: i == 0 ? "To decide" : i == 1 ? "In use" : "Turned down, and why"; font-size: 13.5px; font-weight: 600; horizontal-stretch: 1; }
+                    Link { text: "All " + Books.finds-n[i == 2 ? 3 : i == 1 ? 0 : 1]; clicked => { Books.pick-find-state(i == 2 ? 3 : i == 1 ? 0 : 1); } }
+                }
+                for f in g: Finding { f: f; clicked => { Books.read(f.piece); } }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- parts of a report
+
+component Rich inherits StyledText {
+    in property <length> size: 16px;
+    in property <color> ink: Look.text;
+    default-font-size: root.size;
+    default-color: root.ink;
+    link-color: Look.work;
+    selectable: true;
+    selection-background-color: Look.primary.with-alpha(40%);
+    selection-foreground-color: Look.text;
+    link-clicked(l) => { Books.link(l); }
+}
+
+component Shot inherits Rectangle {
+    in property <int> pic: -1;
+    in property <bool> cover;
+    border-radius: 8px;
+    clip: true;
+    background: Look.paper;
+    if root.pic >= 0: Image { width: 100%; height: 100%; source: Books.pics[root.pic]; image-fit: root.cover ? ImageFit.cover : ImageFit.contain; }
+}
+
+component Tip inherits Card {
+    in property <string> text;
+    z: 9;
+    border-radius: 8px;
+    border-color: Look.input-line;
+    background: Look.chosen;
+    height: l.preferred-height;
+    l := VerticalLayout { padding: 9px; Text { text: root.text; wrap: word-wrap; color: Look.text; font-size: 12.5px; } }
+}
+
+component Piece inherits Rectangle {
+    in property <Part> p;
+    in property <length> size: 16px;
+    in property <int> n;
+    preferred-height: all.preferred-height;
+    all := VerticalLayout {
+        if p.kind == 1: Text { text: p.plain; color: Look.text; wrap: word-wrap; font-weight: 600; font-size: root.size * (p.level == 1 ? 1.9 : p.level == 2 ? 1.32 : p.level == 3 ? 1.12 : 1); }
+        if p.kind == 1: Rectangle { height: p.level == 1 ? 12px : 8px; }
+        if p.kind == 2: Rich { text: p.words; size: root.size; }
+        if p.kind == 3: HorizontalLayout {
+            padding-left: 4px + p.level * 22px;
+            spacing: 9px;
+            Text { text: p.mark; color: Look.soft; font-size: root.size; }
+            Rich { text: p.words; size: root.size; horizontal-stretch: 1; }
+        }
+        if p.kind == 4: HorizontalLayout {
+            spacing: 14px;
+            Rectangle { width: 2px; background: Look.input-line; }
+            Rich { text: p.words; size: root.size; ink: Look.soft; horizontal-stretch: 1; }
+        }
+        if p.kind == 5: Rectangle {
+            background: Look.paper;
+            VerticalLayout {
+                padding: 6px;
+                padding-left: 14px;
+                padding-right: 14px;
+                TextInput { enabled: !Books.covered; text: p.plain; read-only: true; single-line: false; wrap: char-wrap; font-family: "Consolas"; font-size: root.size * 0.86; color: Look.text; selection-background-color: Look.primary.with-alpha(40%); }
+            }
+        }
+        if p.kind == 6: Rectangle {
+            preferred-height: grid.preferred-height;
+            grid := HorizontalLayout {
+                x: 0px;
+                width: parent.width;
+                padding-top: p.head ? 2px : 11px;
+                padding-bottom: p.head ? 7px : 11px;
+                if p.pictured: Rectangle {
+                    width: 216px;
+                    min-height: p.pic >= 0 ? 112px : 0px;
+                    if p.pic >= 0: Shot { width: 200px; height: 112px; y: 0px; x: 0px; pic: p.pic; cover: true; }
+                }
+                for c in p.cells: VerticalLayout {
+                    // Every row shares its width out the same way, so the columns line up.
+                    horizontal-stretch: c.wide * 1000;
+                    preferred-width: 0px;
+                    min-width: c.least * min(root.size * 0.61, max(0px, root.width - (p.pictured ? 216px : 0px)
+                        - p.cells.length * 16px) / max(1, p.minimum + p.cells.length * 3)) + 16px;
+                    padding-right: 16px;
+                    alignment: start;
+                    Rich { text: c.words; size: root.size * (p.head ? 0.82 : 0.91); ink: p.head ? Look.soft : Look.text; }
+                }
+            }
+            Hair { y: parent.height - 1px; }
+        }
+        if p.kind == 7: Rectangle {
+            property <length> w: min(root.width, 900px);
+            height: p.ratio > 0 ? min(self.w / p.ratio, 620px) : 40px;
+            if p.pic >= 0 && p.ratio > 0: Shot { x: 0px; width: parent.height * p.ratio; height: parent.height; pic: p.pic; }
+            if p.ratio <= 0: Small { x: 0px; height: 100%; text: p.plain; color: Look.faint; }
+        }
+        if p.kind == 8: Hair { }
+        Rectangle { height: p.kind == 3 ? 5px : p.kind == 1 || p.kind == 6 || p.kind == 5 ? 0px : 11px; }
+    }
+}
+
+component Marks inherits VerticalLayout {
+    in property <[Mark]> marks;
+    for m in root.marks: Rectangle {
+        height: 31px;
+        Hair { y: 0px; }
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: m.state == 0 ? Look.good : m.state == 1 ? Look.wait : m.state == 2 ? Look.soft : Look.input-line; } }
+            Words { text: m.t; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
+            Words { text: m.note; font-size: 12.5px; color: Look.faint; max-width: 170px; }
+        }
+        t := TouchArea { }
+        if t.has-hover && m.sub != "": Tip { y: 33px; width: parent.width; text: m.sub; }
+    }
+}
+
+// ---------------------------------------------------------------- a list, and the one that's picked
+
+component KindIcon inherits Rectangle {
+    in property <Book> book;
+    width: 16px; height: self.width;
+    Icon {
+        width: 100%; height: 100%; name: root.book.kind-icon;
+        ink: root.book.private || root.book.gone ? Look.soft : Books.kind-color(root.book.kind-index, Books.light);
+    }
+}
+
+component DayBars inherits VerticalLayout {
+    in property <[Day]> days;
+    in property <[string]> labels;
+    in property <bool> small;
+    spacing: 11px;
+    if root.days.length > 0: Rectangle {
+        height: root.small ? 68px : 105px;
+        property <length> step: self.width / max(1, root.days.length);
+        for d[i] in root.days: Rectangle {
+            x: i * parent.step; width: parent.step;
+            Rectangle { x: 2px; width: parent.width - 4px; y: parent.height - 20px - self.height; height: max(2px,(parent.height - 20px) * d.a); background: d.a > 0 ? Look.work : Look.line; border-radius: 2px; }
+            Explain { over: hot-day.has-hover; caption: d.name + " · " + d.n; }
+            hot-day := TouchArea { }
+        }
+    }
+    if root.labels.length == 3: HorizontalLayout { height: 16px; for day[i] in root.labels: Small { text: day; horizontal-alignment: i == 0 ? left : i == 1 ? center : right; } }
+}
+
+component Findings inherits VerticalLayout {
+    in property <length> size;
+    in property <bool> small;
+    spacing: 12px;
+    Hair { }
+    for m in Books.marks: VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            Head { text: "Finding"; horizontal-stretch: 1; font-size: root.size; }
+            if m.state == 1: VerticalLayout { padding-right: 6px; alignment: center; Icon { name: "circle-dot"; ink: Look.wait; } }
+            Small { text: m.state == 1 ? "To decide" : m.note; font-size: root.size - 1px; color: m.state == 0 ? Look.good : m.state == 1 ? Look.wait : Look.soft; }
+        }
+        Text { text: m.t; color: Look.text; font-size: root.small ? 13.5px : root.size - 1px; wrap: word-wrap; }
+        if m.sub != "": Text { text: m.sub; color: Look.soft; font-size: root.size - 1px; wrap: word-wrap; }
+        Link { tab-stop: Books.details-active; size: root.size - 1px; height: 21px; chevron: true; text: ["See what's in use","Review open decisions","See what's waiting","See declined findings"][m.state]; clicked => { Books.pick-find-state(m.state); } }
+    }
+}
+
+component Picked inherits Rectangle {
+    background: Look.paper;
+    clip: true;
+    property <length> pad: 16px;
+    property <length> text-size: 15px;
+    property <int> detail <=> Books.detail;
+    Rectangle { x: 0px; width: 1px; background: Look.line; }
+    if !Books.has-book: Small { width: 100%; height: 100%; horizontal-alignment: center; text: Books.list.length == 0 ? "No item selected" : "Opening details…"; }
+    flick := Flickable {
+        visible: Books.has-book;
+        x: root.pad; y: 0px; width: parent.width - root.pad * 2; height: parent.height;
+        mouse-drag-pan-enabled: false; content-width: self.width; content-height: all.preferred-height;
+        property <int> of: Books.picked-id;
+        changed of => { self.content-y = 0px; root.detail = Books.reports ? 1 : 0; Books.actions-open = false; }
+        all := VerticalLayout {
+            alignment: start; padding-top: 12px; padding-bottom: 25px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 28px; spacing: 8px;
+                VerticalLayout { alignment: center; KindIcon { book: Books.book; } }
+                Small { text: Books.book.tag != "" ? Books.book.kind-label + " · " + Books.book.tag : Books.book.kind-label; font-size: root.text-size - 1px; horizontal-stretch: 1; }
+                for t[i] in ["chevron-left", "chevron-right", "x"]: Rectangle {
+                    width: 29px; border-radius: 5px; background: move.has-hover ? Look.hover : transparent;
+                    accessible-role: button; accessible-label: ["Previous item","Next item","Close details"][i];
+                    Icon { name: t; width: 21px; height: 21px; ink: Look.soft; opacity: move.enabled ? 1 : 0.45; }
+                    move := Hit { tab-stop: Books.details-active; mouse-cursor: pointer; enabled: i == 2 || (i == 0 ? Books.row > 0 : Books.row + 1 < Books.list.length); clicked => { if i == 2 { Books.panel = false; Books.floating = false; } else { Books.move-row(i == 0 ? -1 : 1); } } }
+                }
+            }
+            if Books.picked >= 0 && Books.covers[Books.picked].width > 0 && root.detail == 0: Rectangle {
+                height: min(356px, flick.width * 0.48);
+                border-radius: 10px; clip: true;
+                Image { width: 100%; height: 100%; source: Books.covers[Books.picked]; image-fit: contain; }
+            }
+            Text { text: Books.book.title; color: Look.text; font-size: 20px; font-weight: 600; wrap: word-wrap; }
+            if (Books.covers[Books.picked].width == 0 || Books.reports) && !Books.book.private: HorizontalLayout {
+                height: 21px; spacing: 9px;
+                VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; background: Books.book.tint; border-radius: 4px; } }
+                Small { text: Books.book.project + (Books.book.subject == "" ? "" : "   ·   " + Books.book.subject); min-width: 0px; horizontal-stretch: 1; }
+            }
+            if !Books.book.private: HorizontalLayout {
+                alignment: start; spacing: 8px;
+                if Books.can-read: ActionButton { tab-stop: Books.details-active; name: "book-open"; label: Books.book.kind == "report" ? "Read report" : "Read"; primary: true; hit => { Books.act("read"); } }
+                if !Books.local || Books.on-map: ActionButton { tab-stop: Books.details-active; name: "map"; label: "Show on map"; hit => { Books.act("map"); } }
+                VerticalLayout { alignment: center; ToolIcon { tab-stop: Books.details-active; name: "ellipsis"; hint: "More actions"; hit => { Books.actions-open = !Books.actions-open; } } }
+            }
+            if !Books.book.private: HorizontalLayout {
+                alignment: start; spacing: root.width < 500px ? 12px : 18px;
+                for label[i] in (Books.local ? ["Overview","File"] : ["Overview","Activity","File and chat"]): Rectangle {
+                    property <int> tab-index-local: Books.local && i == 1 ? 2 : i;
+                    width: label-text.preferred-width + 2px; height: 30px;
+                    label-text := Words { height: 30px; text: label; color: pick.has-hover || root.detail == parent.tab-index-local ? Look.text : Look.soft; font-size: root.text-size - 1px; font-weight: root.detail == parent.tab-index-local ? 600 : 400; }
+                    Rectangle { y: parent.height - 2px; height: 2px; background: root.detail == parent.tab-index-local ? Look.work : transparent; }
+                    pick := Hit { tab-stop: Books.details-active; mouse-cursor: pointer; clicked => { root.detail = parent.tab-index-local; } }
+                }
+            }
+            if root.detail == 0 && Books.book.answer != "" && !Books.book.private: Text { text: Books.book.answer; color: Look.text; font-size: root.width < 500px ? 15px : root.text-size; wrap: word-wrap; }
+            if root.detail == 0 && Books.page-trouble != "": Text { text: Books.page-trouble; color: Look.soft; font-size: root.text-size; wrap: word-wrap; }
+            if root.detail == 0 && Books.said.length > 0: VerticalLayout {
+                spacing: 10px;
+                Head { text: "Matches in this item"; }
+                for s in Books.said: VerticalLayout { spacing: 4px; if s.head != "": Small { text: s.head; } Rich { text: s.words; ink: Look.soft; } }
+            }
+            if root.detail == 0 && Books.marks.length > 0: Findings { size: root.text-size; small: root.width < 500px; }
+            if (root.detail == 1 || Books.book.private) && !Books.reports: VerticalLayout {
+                spacing: 6px;
+                Hair { }
+                HorizontalLayout { Head { text: "Activity"; horizontal-stretch: 1; } if !Books.book.private: Small { text: "Last 14 days"; } }
+                if Books.activity-count != "": HorizontalLayout {
+                    spacing: 9px; alignment: start;
+                    Words { text: Books.activity-count; font-size: 20px; font-weight: 600; }
+                    Small { text: Books.activity-noun; font-size: root.text-size - 1px; }
+                }
+                Text { text: Books.used-line; color: Look.soft; font-size: root.text-size - 1px; wrap: word-wrap; }
+                if !Books.book.private && Books.activity-count != "": DayBars { days: Books.days; labels: Books.day-labels; small: true; }
+                if Books.activity-last != "": Text { text: Books.activity-last; color: Look.soft; font-size: root.text-size - 1px; wrap: word-wrap; }
+                Link { tab-stop: Books.details-active; size: root.text-size - 1px; height: 25px; text: "Who used it and when"; clicked => { Books.act("who"); } }
+            }
+            // In Usage everything here is from the same record of opens as the rows.
+            if root.detail != 2 && Books.reports: VerticalLayout {
+                spacing: 11px;
+                if root.detail == 0: Hair { }
+                HorizontalLayout { Head { text: Books.open-head; font-size: root.text-size; horizontal-stretch: 1; } if Books.open-count != "": Small { text: "Last 14 days"; font-size: root.text-size - 2px; } }
+                if Books.open-count != "": HorizontalLayout {
+                    spacing: 6px; alignment: start;
+                    Words { text: Books.open-count; font-size: root.text-size; font-weight: 600; }
+                    Small { text: Books.open-noun; font-size: root.text-size - 2px; }
+                }
+                if Books.open-days.length > 0: DayBars { days: Books.open-days; labels: Books.open-labels; small: root.width < 500px; }
+                Text { text: Books.open-last; color: Look.soft; font-size: root.text-size - 1px; wrap: word-wrap; }
+            }
+            if root.detail == 1 && Books.reports && Books.openers.length > 0: VerticalLayout {
+                Hair { }
+                Rectangle { height: root.width < 500px ? 14px : 26px; }
+                HorizontalLayout { height: 30px; Head { text: "Chats that opened it"; font-size: root.text-size; horizontal-stretch: 1; } Small { text: "Last 14 days"; font-size: root.text-size - 2px; } }
+                for w in Books.openers: Rectangle {
+                    height: !w.sure ? 46px : root.width < 500px ? 56px : 68px; border-radius: 8px;
+                    background: to-chat.has-hover && w.chat != "" ? Look.hover : transparent;
+                    accessible-role: button; accessible-enabled: w.chat != ""; accessible-label: w.name;
+                    HorizontalLayout {
+                        spacing: 13px; padding-right: 4px;
+                        VerticalLayout { alignment: center; Icon { name: w.sure ? "workflow" : "lock-keyhole"; width: root.width < 500px ? 16px : 19px; height: self.width; } }
+                        VerticalLayout {
+                            alignment: center; spacing: 3px; horizontal-stretch: 1; min-width: 0px;
+                            Words { text: w.name; min-width: 0px; font-size: root.width < 500px ? 14px : root.text-size - 2px; font-weight: w.sure ? 600 : 400; color: w.sure ? Look.text : Look.soft; }
+                            if w.sure: Small { text: w.note; min-width: 0px; font-size: root.width < 500px ? 13px : root.text-size - 4px; }
+                        }
+                        if w.chat != "": VerticalLayout { alignment: center; Icon { name: "chevron-right"; ink: Look.text; } }
+                    }
+                    Explain { over: to-chat.has-hover && w.chat != ""; caption: "See what this chat used"; }
+                    to-chat := Hit { tab-stop: Books.details-active && w.chat != ""; enabled: w.chat != ""; mouse-cursor: pointer; clicked => { Books.chat(w.chat); } }
+                }
+                if Books.openers-more != "": Small { height: 34px; text: Books.openers-more; }
+            }
+            if root.detail == 1 && Books.reports && Books.marks.length > 0: Findings { size: root.text-size; small: root.width < 500px; }
+            if root.detail == 1 && Books.reports && Books.marks.length == 0: VerticalLayout {
+                spacing: 12px;
+                Hair { }
+                Head { text: "No findings recorded"; font-size: root.text-size; }
+                Text { text: "Opening or running a file doesn’t tell us whether its recommendations were adopted."; color: Look.soft; font-size: root.text-size - 1px; wrap: word-wrap; }
+            }
+            if root.detail == 1 && !Books.reports: VerticalLayout {
+                spacing: 11px;
+                for w in Books.who: VerticalLayout {
+                    spacing: 4px;
+                    Hair { }
+                    if w.chat != "": Link { tab-stop: Books.details-active; width: flick.width; height: 24px; text: w.name; clicked => { Books.chat(w.chat); } }
+                    if w.chat == "": Small { text: w.name; }
+                    Text { text: w.how + "   " + w.note + "   " + w.when; color: Look.soft; font-size: 13px; wrap: word-wrap; }
+                }
+            }
+            if root.detail == 2 && !Books.book.private: VerticalLayout {
+                spacing: 12px;
+                if Books.has-chat: Link { tab-stop: Books.details-active; size: root.text-size - 1px; height: 25px; text: "Open original chat"; clicked => { Books.act("chat"); } }
+                if Books.made-in != "": Text { text: Books.made-in; color: Look.soft; wrap: word-wrap; }
+                if Books.has-path: Link { tab-stop: Books.details-active; size: root.text-size - 1px; height: 25px; text: "Open file"; clicked => { Books.act("open"); } }
+                if Books.has-path: Link { tab-stop: Books.details-active; size: root.text-size - 1px; height: 25px; text: "Show in folder"; clicked => { Books.act("folder"); } }
+                if Books.has-path: Link { tab-stop: Books.details-active; size: root.text-size - 1px; height: 25px; text: "Copy path"; clicked => { Books.act("path"); } }
+                for f in Books.facts: VerticalLayout {
+                    spacing: 4px; Small { text: f.name; }
+                    Text { text: f.value; color: Look.text; wrap: word-wrap; font-size: root.text-size; }
+                }
+            }
+            if !Books.local && root.detail == 0 && !Books.reports && !Books.book.private && Books.activity-count != "": HorizontalLayout {
+                height: 28px; spacing: 8px;
+                Small { text: Books.activity-count + " " + Books.activity-noun + " · Last 14 days"; horizontal-stretch: 1; min-width: 0px; }
+                Link { tab-stop: Books.details-active; text: "Who used it and when"; clicked => { Books.act("who"); } }
+            }
+            if root.detail == 0 && Books.like.length > 0 && !Books.book.private: VerticalLayout {
+                spacing: 6px; Hair { } Head { text: Books.local ? "In this folder" : "Related by subject"; }
+                for b in Books.like: Rectangle {
+                    height: root.width < 500px ? 44px : 32px; border-radius: 8px;
+                    background: related.has-hover ? Look.hover : transparent;
+                    HorizontalLayout {
+                        spacing: 12px; padding-left: 3px; padding-right: 6px;
+                        VerticalLayout { alignment: center; KindIcon { book: b; } }
+                        if root.width < 500px: VerticalLayout {
+                            alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0px;
+                            Words { text: b.title; min-width: 0px; font-size: root.text-size - 1px; font-weight: 600; }
+                            Small { text: b.project; min-width: 0px; font-size: root.text-size - 3px; }
+                        }
+                        if root.width >= 500px: Words { text: b.title; min-width: 0px; horizontal-stretch: 1; font-size: 14px; font-weight: 600; }
+                        if root.width >= 500px: Small { text: b.project; width: flick.width * 0.29; }
+                        VerticalLayout { alignment: center; Icon { name: "chevron-right"; } }
+                    }
+                    Explain { over: related.has-hover; caption: b.title; }
+                    related := Hit { tab-stop: Books.details-active; mouse-cursor: pointer; clicked => {Books.read(b.n);} }
+                }
+            }
+            if root.detail == 0 && Books.parts.length > 0: VerticalLayout {
+                spacing: 10px; Hair { } Head { text: "How it starts"; }
+                for p[i] in Books.parts: Piece { p: p; n: i; size: 14.5px; }
+            }
+        }
+    }
+    if Books.actions-open: Rectangle {
+        TouchArea { clicked => { Books.actions-open = false; } }
+        Card {
+            x: parent.width - self.width - root.pad;
+            width: min(252px, parent.width - 24px); height: menu.preferred-height + 16px;
+            y: max(8px, (parent.height - self.height) / 2);
+            border-radius: 9px; border-color: Look.input-line;
+            menu := VerticalLayout {
+                x: 8px; y: 8px; width: parent.width - 16px; height: self.preferred-height;
+                for label[i] in (Books.local ? ["Open file", "Show in folder", "Copy path"] : ["Open file", "Show in folder", "Copy path", "Open original chat", "Who used it"]): Rectangle {
+                    height: 36px; border-radius: 6px; background: action.has-hover ? Look.hover : transparent;
+                    opacity: action.enabled ? 1 : 0.45;
+                    Words { x: 8px; text: label; }
+                    Small { x: parent.width - 25px; text: ["O","S","P","C","U"][i]; }
+                    action := Hit { tab-stop: Books.front == Front.actions; enabled: i < 3 ? Books.has-path : i == 3 ? Books.has-chat : true; mouse-cursor: pointer;
+                        clicked => { Books.actions-open = false; Books.act(["open","folder","path","chat","who"][i]); } }
+                }
+            }
+        }
+    }
+    if Books.has-book: Bar { x: parent.width - 14px; y: 8px; height: parent.height - 16px; whole: flick.content-height; seen: flick.height; at <=> flick.content-y; }
+}
+
+component List inherits Rectangle {
+    in property <length> window-w;
+    property <bool> large: self.width >= 1700px;
+    property <bool> split: Books.panel && self.width >= 880px;
+    property <length> margin: 16px;
+    property <length> detail: root.split ? (self.width < 1160px ? 364px : clamp(self.width / 0.842 * 0.32, 412px, 820px)) : 0px;
+    property <length> list-w: self.width - self.detail - 2 * self.margin;
+    // Usage has other columns: who opened it, how often, and when.
+    property <bool> roomy: root.list-w > 960px;
+    property <length> between: root.roomy ? 18px : 9px;
+    property <length> edge: 10px;
+    property <length> opens-w: Books.open-tab == 0 ? (root.roomy ? 74px : 62px) : (root.roomy ? 120px : 92px);
+    property <length> by-w: Books.open-tab == 0 ? root.list-w * (root.roomy ? 0.23 : 0.33) : 0px;
+    property <length> opens-x: root.list-w - root.edge - root.time-w - root.between - root.opens-w;
+    property <length> by-x: root.opens-x - root.between - root.by-w;
+    property <int> name-sort: Books.local ? 2 : Books.reports ? Books.opens-sorts.length - 1 : Books.searching ? 5 : 2;
+    // Only rows with a second line need extra height. Widening a window adds text space.
+    property <length> row-h: Books.searching || (Books.reports && Books.open-tab == 1) ? 44px : 32px;
+    property <length> font: root.window-w <= 1430px ? 14px : 15px;
+    property <length> control: 32px;
+    property <length> control-font: 13px;
+    property <length> time-w: Books.reports ? (root.roomy ? 128px : 116px) : root.large ? 113px : 91px;
+    property <length> subject-w: !Books.reports && root.list-w > 865px && Books.sorted ? min(245px, root.list-w * 0.21) : 0px;
+    property <length> project-w: !Books.reports ? min(225px, root.list-w * 0.18) : Books.open-tab != 0 ? root.list-w * 0.18 : root.roomy ? root.list-w * 0.13 : 0px;
+    property <length> pos: Books.reports ? (Books.open-tab == 0 ? root.by-x : root.opens-x) - root.between - (root.project-w > 0px ? root.project-w + root.between : 0px) : root.list-w - self.project-w - self.subject-w - self.time-w - 2 * root.edge;
+    property <length> title-x: root.edge + 28px;
+    property <length> project-x: root.pos + 17px;
+    // Use only the summary already cleared for the details pane.
+    property <length> summary-w: !Books.local && !Books.reports && !Books.searching && root.pos >= 630px ? root.pos * 0.50 : 0px;
+    property <length> summary-x: root.pos - root.summary-w;
+    header := HorizontalLayout {
+        x: root.margin; y: 10px;
+        height: 32px; width: root.list-w; spacing: 8px;
+        Words { text: Books.list-name; font-weight: 600; font-size: 20px; min-width: 40px; }
+        Small { text: Books.list-count; font-size: root.font; }
+        Rectangle { horizontal-stretch: 1; }
+        // List controls
+        if !Books.reports: VerticalLayout { alignment: center; ViewSwitch { btn-height: root.control; show-icons: root.list-w > 750px; font-size: root.control-font; pictures: Books.pictures; pick(on) => { Books.view(on); } } }
+        VerticalLayout { alignment: center; ActionButton { name: "sliders-horizontal"; label: "Filters"; btn-height: root.control; font-size: root.control-font; hit => { root.filtering = !root.filtering; } } }
+        VerticalLayout { alignment: center; ActionButton { name: "arrow-down-wide-narrow"; btn-height: root.control; font-size: root.control-font; dropdown: true; label: Books.local ? [Books.searching ? "Best match" : "Newest", Books.searching ? "Newest" : "Oldest", "Name", "Oldest"][Books.sort] : Books.reports ? Books.opens-sorts[Books.sort] : Books.searching ? ["Best match","Newest","Most used","Oldest","Last used","Name"][Books.sort] : ["Newest","Most used","Name","Oldest","Last used"][Books.sort]; hit => { root.sorting = !root.sorting; } } }
+    }
+    // Which reports, how far back, and what the numbers can and can't say.
+    property <bool> tall: root.width > 1300px;
+    property <bool> dating <=> Books.period-open;
+    property <bool> usage: Books.reports;
+    changed usage => { root.dating = false; }
+    tabs := Rectangle {
+        visible: Books.reports;
+        x: root.margin; y: header.y + header.height; width: root.list-w;
+        height: Books.reports ? note.y + note.height + 14px : 0px;
+        HorizontalLayout {
+            x: 0px; y: root.tall ? 9px : 4px; height: root.tall ? 44px : 38px; width: self.preferred-width; spacing: root.tall ? 18px : 13px;
+            for t[i] in (Books.reports ? ["Opened", "At start", "Not opened", "Loaded, unopened"] : []): Rectangle {
+                width: tab-text.preferred-width + 2px;
+                accessible-role: tab; accessible-label: t; accessible-item-selected: Books.open-tab == i;
+                tab-text := Words { x: 1px; height: 100%; text: t; font-size: root.control-font; font-weight: Books.open-tab == i ? 600 : 400; color: Books.open-tab == i || tab-hit.has-hover ? Look.text : Look.soft; }
+                Rectangle { y: parent.height - 2px; height: 2px; background: Books.open-tab == i ? Look.work : transparent; }
+                tab-hit := Hit { mouse-cursor: pointer; clicked => { if (Books.open-tab != i) { Books.pick-open-tab(i); } } }
+            }
+        }
+        if Books.reports && Books.period >= 0: ActionButton { x: parent.width - self.width; y: root.tall ? 22px : 16px; btn-height: root.control; font-size: root.control-font; dropdown: true; label: Books.periods[Books.period]; hit => { root.dating = !root.dating; } }
+        note := Text {
+            y: root.tall ? 65px : 53px; x: 0px; width: parent.width; height: self.preferred-height;
+            text: Books.list-note; color: Look.soft; font-size: root.tall ? 15px : 12.5px; wrap: word-wrap;
+        }
+    }
+    property <bool> sorting <=> Books.sorting-open;
+    property <bool> filtering <=> Books.filters-open;
+    filters := Rectangle {
+        x: root.margin; width: root.list-w; y: Books.reports ? tabs.y + tabs.height : header.y + header.height + 2px;
+        height: Books.reports ? (root.tall ? 32px : 28px) : Books.chips.length > 0 ? min(112px, active.preferred-height) : 0px;
+        clip: true;
+        if Books.reports: HorizontalLayout {
+            x: 0px; width: parent.width; alignment: start; spacing: root.tall ? 7px : 6px;
+            for entry in Books.chips: Rectangle {
+                border-radius: 7px; background: usage-chip.has-hover ? Look.hover : Books.chosen;
+                accessible-role: button; accessible-label: "Remove " + entry.name;
+                HorizontalLayout {
+                    padding-left: 9px; padding-right: 9px; spacing: 7px;
+                    Words { text: entry.name; font-size: root.control-font; color: Look.work; min-width: 24px; }
+                    VerticalLayout { alignment: center; Icon { name: "x"; width: 14px; height: 14px; ink: Look.work; } }
+                }
+                Explain { over: usage-chip.has-hover; caption: entry.what == 4 ? "Show how every kind is used" : "Remove " + entry.name; }
+                usage-chip := Hit { mouse-cursor: pointer; clicked => { Books.place(entry.what, entry.id); } }
+            }
+            if Books.chips.length > 0: Rectangle {
+                width: clear-text.preferred-width + 18px;
+                accessible-role: button; accessible-label: "Clear all";
+                clear-text := Words { x: 9px; height: 100%; text: "Clear all"; font-size: root.control-font; color: clear-hit.has-hover ? Look.work : Look.text; }
+                clear-hit := Hit { mouse-cursor: pointer; clicked => { Books.place(13,0); } }
+            }
+        }
+        Flickable {
+            visible: !Books.reports;
+            width: parent.width - 88px; x: 0px; content-height: active.preferred-height;
+            mouse-drag-pan-enabled: false;
+            active := VerticalLayout {
+                for line in (Books.reports ? 0 : ceil(Books.chips.length / 3)): HorizontalLayout {
+                    height: 36px; spacing: 5px;
+                    for col in 3: Rectangle {
+                        property <int> n: line * 3 + col;
+                        property <Place> entry: Books.chips[self.n];
+                        visible: self.n < Books.chips.length;
+                        horizontal-stretch: 1; min-width: 0px;
+                        Rectangle { height: 31px; background: xhit.has-hover ? Look.hover : Look.chosen; border-radius: 7px; }
+                        Words { x: 10px; width: parent.width - 32px; text: parent.entry.name; font-size: 13px; }
+                        Small { x: parent.width - 18px; text: "×"; }
+                        Explain { over: xhit.has-hover; caption: parent.entry.name; }
+                        xhit := Hit { mouse-cursor: pointer; clicked => { Books.place(parent.entry.what, parent.entry.id); } }
+                    }
+                }
+            }
+        }
+        if Books.chips.length > 0 && !Books.reports: Link { x: parent.width - 75px; height: 32px; text: "Clear all"; clicked => { Books.place(13,0); } }
+    }
+    cols := Rectangle {
+        visible: !Books.grid;
+        x: root.margin; width: root.list-w; y: filters.y + filters.height + 8px; height: 28px;
+        Hair { y: 0px; } Hair { y: parent.height - 1px; }
+        Small { x: root.title-x; text: "Title"; font-size: root.font - 1px; }
+        Hit { x: 0px; width: root.summary-x; mouse-cursor: pointer; clicked => { Books.pick-sort(root.name-sort); } }
+        Hit { x: parent.width - root.time-w - 12px; width: root.time-w; mouse-cursor: pointer; clicked => { if (Books.reports) { if (Books.open-tab != 2) { Books.pick-sort(1); } } else { Books.pick-sort(Books.sort == (Books.searching ? 1 : 0) ? 3 : (Books.searching ? 1 : 0)); } } }
+        if root.summary-w > 0px: Small { x: root.summary-x; text: "Summary"; font-size: root.font - 1px; }
+        if root.project-w > 0px: Small { x: root.project-x; text: Books.local ? "Folder" : "Project"; font-size: root.font - 1px; }
+        if root.subject-w > 0px: Small { x: root.pos + root.project-w; text: "Subject"; font-size: root.font - 1px; }
+        if Books.reports && root.by-w > 0px: Small { x: root.by-x + (root.roomy ? 29px : 24px); width: root.by-w; text: "Last opened by"; font-size: root.font - 1px; }
+        if Books.reports && Books.open-tab != 2: HorizontalLayout {
+            x: root.opens-x - 60px; width: root.opens-w + 60px; alignment: end; spacing: 5px;
+            Small { text: Books.open-tab == 0 ? "Opens" : "Loaded at start"; font-size: root.font - 1px; font-weight: Books.sort == 0 ? 600 : 400; color: Books.sort == 0 ? Look.text : Look.soft; }
+            if Books.sort == 0: VerticalLayout { alignment: center; Icon { name: "arrow-down"; width: 14px; height: 14px; ink: Look.text; } }
+        }
+        if Books.reports && Books.open-tab != 2: Hit { x: root.opens-x; width: root.opens-w; mouse-cursor: pointer; clicked => { Books.pick-sort(0); } }
+        if !Books.reports && (Books.sort == (Books.searching ? 1 : 0) || Books.sort == 3 || (Books.local && !Books.searching && Books.sort == 1)): Icon { x: parent.width - root.edge - 14px; name: Books.sort == 3 || (Books.local && !Books.searching && Books.sort == 1) ? "arrow-up" : "arrow-down"; width: 14px; height: 14px; }
+        if !Books.reports: Small { x: parent.width - root.time-w - root.edge; width: root.time-w - 14px; text: "Changed"; font-size: root.font - 1px; horizontal-alignment: right; }
+        if Books.reports: Small { x: parent.width - root.time-w - root.edge; width: root.time-w; text: "Last opened"; font-size: root.font - 1px; horizontal-alignment: right; font-weight: Books.sort == 1 && Books.open-tab != 2 ? 600 : 400; color: Books.sort == 1 && Books.open-tab != 2 ? Look.text : Look.soft; }
+    }
+    l := ListView {
+        x: root.margin; y: cols.y + cols.height; width: root.list-w;
+        visible: !Books.grid;
+        content-y <=> Books.list-y;
+        height: max(1, floor((parent.height - self.y - 45px) / root.row-h)) * root.row-h;
+        for b[i] in Books.list: Rectangle {
+            height: root.row-h;
+            property <bool> on: b.n == Books.picked;
+            Rectangle {
+                y: 0px; height: parent.height - 1px;
+                border-radius: 4px;
+                background: parent.on ? Books.chosen : a.has-hover ? Look.hover : transparent;
+                border-color: parent.on ? Look.work.with-alpha(50%) : transparent;
+                border-width: 1px;
+            }
+            Hair { y: parent.height - 1px; background: Look.line; }
+            accessible-role: list-item;
+            accessible-label: b.title;
+            Explain { over: a.has-hover; caption: b.title + (b.private || b.note == "" ? "" : " · " + b.note); }
+            property <image> photo: Books.reports ? @image-url("") : Books.thumbnails[b.n];
+            property <length> thumb: 24px;
+            property <length> start: root.title-x;
+            if self.photo.width > 0: Image { x: root.edge - 2px; width: parent.thumb; height: 20px; source: parent.photo; image-fit: contain; }
+            if self.photo.width == 0: KindIcon { x: root.edge; width: 18px; height: self.width; book: b; }
+            if b.copies > 1 && !b.private: HorizontalLayout {
+                x: label.x + min(label.width, label.preferred-width) + 8px;
+                width: self.preferred-width; spacing: 4px;
+                VerticalLayout { alignment: center; Icon { name: "copy"; width: 14px; height: 14px; } }
+                Small { text: b.copies; }
+            }
+            label := VerticalLayout {
+                x: parent.start; width: max(40px, root.summary-x - parent.start - (b.copies > 1 && !b.private ? 50px : 10px));
+                alignment: center; spacing: 1px;
+                // Center the text box in the row. Centering an overflowing
+                // paragraph inside the box can hide the beginning of the title.
+                if b.bits.length == 0: Text {
+                    text: b.title + (!b.private && !Books.searching && !Books.reports && b.note != "" ? "   ·   " + b.note : ""); wrap: no-wrap; overflow: elide;
+                    vertical-alignment: top;
+                    height: min(self.preferred-height, root.row-h - ((Books.searching && b.say.length > 0) || (Books.reports && b.note != "") ? 23px : 5px));
+                    color: b.gone ? Look.faint : Look.text; font-weight: 600;
+                    font-size: root.font;
+                }
+                if b.bits.length > 0: Marked { height: 22px; bits: b.bits; size: root.font; weight: 600; ink: b.gone ? Look.faint : Look.text; }
+                if Books.searching && b.say.length > 0: Marked { height: 19px; bits: b.say; }
+                if Books.reports && !Books.searching && b.note != "": Small { text: b.note; height: 17px; }
+            }
+            if root.summary-w > 0px: Small {
+                x: root.summary-x; width: root.summary-w - 16px;
+                text: b.private ? "Private" : b.answer != "" && b.answer != b.title ? b.answer : b.kind-label + (b.tag == "" ? "" : " · " + b.tag);
+                font-size: root.font - 1px;
+            }
+            if root.project-w > 0px: Rectangle { x: root.pos; height: 8px; width: 8px; border-radius: 4px; background: b.tint; }
+            if root.project-w > 0px: Small { x: root.project-x; width: root.project-w - 24px; text: b.private ? "Private" : b.project; font-size: root.font - 1px; }
+            if root.subject-w > 0px: Small { x: root.pos + root.project-w; width: root.subject-w - 10px; text: b.subject; font-size: root.font - 1px; }
+            if root.by-w > 0px && Books.reports: HorizontalLayout {
+                x: root.by-x; width: root.by-w; alignment: LayoutAlignment.start; spacing: root.roomy ? 11px : 8px;
+                VerticalLayout { alignment: center; Icon { name: b.by-hidden ? "lock-keyhole" : "workflow"; width: root.roomy ? 18px : 16px; height: self.width; } }
+                Words { text: b.by; min-width: 0px; font-size: b.by-hidden ? root.font - 1px : root.font; color: b.by-hidden ? Look.soft : Look.text; }
+                if b.by-tool != "": Small { text: b.by-tool; font-size: root.font - 1px; }
+            }
+            if Books.reports: Words { x: root.opens-x; width: root.opens-w; horizontal-alignment: right; font-size: root.font; text: b.opens; }
+            Small { x: parent.width - self.width - root.edge; width: root.time-w; horizontal-alignment: right; font-size: root.font - 1px; text: Books.reports ? b.last : b.private ? "" : b.when; }
+            a := Hit { mouse-cursor: pointer; clicked => { Books.panel = true; Books.press(b.n); } }
+        }
+    }
+    // The breakpoint is the window width. Only the card count uses
+    // the space left between the sidebar and the selected item.
+    property <bool> narrow-grid: root.window-w < 1500px;
+    property <length> gap: root.window-w <= 1430px ? 12px : 16px;
+    property <int> across: clamp(floor((root.list-w + 20px) / (root.narrow-grid ? 270px : 370px)),2,5);
+    property <length> tile-w: (root.list-w + root.gap) / root.across - root.gap;
+    property <length> grid-top: filters.y + filters.height + (root.window-w <= 1430px ? 9px : root.window-w >= 2200px ? 11px : 10px);
+    property <length> available: max(1px, root.height - root.grid-top - (root.window-w <= 1430px ? 41px : root.window-w >= 2200px ? 56px : 48px));
+    property <int> grid-rows: max(1, floor((root.available + 16px) / (root.narrow-grid ? 210px : 295px)));
+    property <length> tile-h: min(root.narrow-grid ? 245px : 400px, floor((root.available - 16px * (root.grid-rows - 1)) / root.grid-rows / 1px)*1px) + root.gap;
+    property <bool> small-tiles: root.list-w / root.across < 380px || root.available / root.grid-rows < 280px;
+    property <length> tile-font: root.window-w <= 1430px ? 14px : root.window-w >= 2200px ? 19px : root.window-w >= 1700px ? 17px : 16px;
+    property <int> capacity: Books.grid ? root.across * root.grid-rows : max(1,round(l.height / root.row-h));
+    property <int> first-row: max(0,Books.grid ? floor(-grid.content-y / root.tile-h)*root.across : floor(-l.content-y / root.row-h));
+    property <bool> compact: self.width < 880px;
+    changed compact => { Books.compact = root.compact; Books.floating = false; }
+    function metrics() { Books.compact = root.compact; Books.grid-across = root.across; Books.page-capacity = root.capacity; }
+    init => { root.metrics(); }
+    changed capacity => { root.metrics(); }
+    changed across => { root.metrics(); }
+    property <bool> showing: Books.grid;
+    changed showing => { root.near(); }
+    grid := ListView {
+        visible: Books.grid;
+        content-y <=> Books.grid-y;
+        x: root.margin; y: root.grid-top;
+        width: root.list-w; height: root.tile-h * root.grid-rows;
+        for row in (Books.grid ? ceil(Books.list.length / root.across) : 0): Rectangle {
+            height: root.tile-h;
+            for column in root.across: Rectangle {
+                property <int> at: row*root.across + column;
+                x: column * (root.tile-w + root.gap);
+                width: root.tile-w;
+                if self.at < Books.list.length: Card {
+                    property <Book> entry: Books.list[parent.at];
+                    property <bool> selected: self.entry.n == Books.picked;
+                    y: 0px; height: root.tile-h - root.gap; border-radius: 10px;
+                    background: self.selected ? Books.chosen : tile-touch.has-hover ? Look.hover : Look.paper;
+                    border-color: self.selected ? Look.work : Look.line;
+                    accessible-role: list-item; accessible-label: self.entry.title;
+                    clip: true;
+                    picture := Rectangle {
+                        x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - (self.photo.width == 0 ? 44px : photo-title.height + 48px);
+                        border-radius: 8px; clip: true;
+                        background: self.photo.width > 0 ? #08101a : self.accent.with-alpha(10%);
+                        property <color> accent: parent.entry.private || parent.entry.gone ? Look.soft : Books.kind-color(parent.entry.kind-index, Books.light);
+                        if self.photo.width == 0: Rectangle { height: 3px; y: 0px; background: parent.accent; }
+                        property <image> photo: Books.covers[parent.entry.n];
+                        if self.photo.width > 0: Image { source: parent.photo; image-fit: contain; width: 100%; height: 100%; }
+                        property <Book> item: parent.entry;
+                        property <bool> public-item: !self.item.private && self.item.kind-icon != "lock-keyhole";
+                        property <bool> subject-visible: self.public-item && self.item.subject != "" && self.item.title.character-count <= 65 && (!root.small-tiles || root.window-w <= 1430px);
+                        property <bool> summary-visible: self.public-item && !root.small-tiles && root.window-w > 1650px && self.item.title.character-count < 72 && self.item.answer != "" && self.item.answer != self.item.title;
+                        if self.photo.width == 0: VerticalLayout {
+                            padding: root.window-w <= 1430px ? 10px : clamp(root.window-w * 0.01,14px,30px);
+                            padding-top: root.window-w <= 1430px ? 12px : 21px;
+                            padding-bottom: root.window-w <= 1430px ? 10px : 18px;
+                            spacing: 7px;
+                            HorizontalLayout {
+                                spacing: 7px; alignment: start;
+                                VerticalLayout { alignment: center; KindIcon { width: root.window-w >= 1700px ? 20px : 16px; book: picture.item; } }
+                                Small { text: picture.item.kind-label; color: picture.accent; font-size: root.window-w >= 2200px ? 15px : root.window-w >= 1700px ? 14px : 13px; }
+                            }
+                            Text {
+                                text: picture.item.title; color: Look.text;
+                                font-size: root.window-w <= 1430px ? (self.text.character-count > 75 ? 14px : 16px) : clamp(root.window-w * 0.01,17px,26px);
+                                font-weight: 600; wrap: word-wrap; overflow: elide; vertical-alignment: top;
+                                height: min(self.preferred-height,picture.height - (picture.subject-visible ? 94px : 66px));
+                            }
+                            if picture.summary-visible: Text {
+                                text: picture.item.answer; color: Look.soft; font-size: 16px;
+                                wrap: word-wrap; overflow: elide; vertical-alignment: top;
+                                min-height: 0px; max-height: 44px;
+                            }
+                            Rectangle { vertical-stretch: 10; }
+                            if picture.subject-visible: Hair { }
+                            if picture.subject-visible: Small { height: 19px; text: picture.item.subject; font-size: root.window-w >= 2200px ? 15px : root.window-w >= 1700px ? 14px : 13px; }
+                        }
+                    }
+                    photo-title := Text {
+                        visible: picture.photo.width > 0;
+                        x: 13px; y: picture.height + 15px; width: parent.width - 26px;
+                        height: min(self.preferred-height, max(24px,parent.height - 104px));
+                        wrap: word-wrap; overflow: elide; vertical-alignment: top;
+                        text: parent.entry.title; color: Look.text; font-size: root.tile-font; font-weight: 600;
+                    }
+                    Rectangle { x: 13px; y: parent.height - 22px; height: 8px; width: 8px; border-radius: 4px; background: parent.entry.tint; }
+                    Small { x: 29px; y: parent.height - 29px; height: 21px; width: parent.width - 116px; text: parent.entry.project; }
+                    Small { x: parent.width - 88px; y: parent.height - 29px; height: 21px; width: 76px; horizontal-alignment: right; text: parent.entry.private ? "" : parent.entry.when; }
+                    Explain { over: tile-touch.has-hover; caption: parent.entry.title; }
+                    tile-touch := Hit { mouse-cursor: pointer; clicked => { Books.panel = true; Books.press(parent.entry.n); } }
+                }
+            }
+        }
+    }
+    if Books.grid: Bar { x: root.margin + root.list-w + 1px; y: grid.y; height: grid.height; whole: grid.content-height; seen: grid.height; at <=> grid.content-y; }
+    property <int> at-row: Books.row;
+    property <int> count: Books.list.length;
+    changed at-row => { root.near(); }
+    property <int> jump: Books.page-jump;
+    changed jump => {
+        if Books.row >= 0 && !Books.grid {
+            l.content-y = max(l.height - l.content-height, -floor(Books.row / root.capacity) * root.capacity * root.row-h);
+        }
+    }
+    changed count => { if (Books.row <= 0) { l.content-y = 0px; } }
+    function page-by(delta: int) {
+        root.page-at(clamp((floor(root.first-row / root.capacity) + delta) * root.capacity, 0, Books.list.length - 1));
+    }
+    function page-at(n: int) {
+        Books.move-row(n - Books.row);
+        if Books.grid {grid.content-y = max(grid.height - grid.content-height, -floor(n / root.across) * root.tile-h);}
+        else {l.content-y = max(l.height - l.content-height, -n * root.row-h);}
+    }
+    function near() {
+        if (Books.row >= 0 && Books.grid) {
+            if grid.content-y + floor(Books.row / root.across) * root.tile-h < 0px { grid.content-y = -floor(Books.row / root.across) * root.tile-h; }
+            if grid.content-y + (1 + floor(Books.row / root.across)) * root.tile-h > grid.height { grid.content-y = grid.height - (1 + floor(Books.row / root.across)) * root.tile-h; }
+        } else if (Books.row >= 0) {
+            if (l.content-y + Books.row * root.row-h < 0px) { l.content-y = -Books.row * root.row-h; }
+            if (l.content-y + (Books.row + 1) * root.row-h > l.height) { l.content-y = l.height - (Books.row + 1) * root.row-h; }
+        }
+    }
+    if !Books.grid: Bar { x: root.margin + root.list-w + 1px; y: l.y; height: l.height; whole: l.content-height; seen: l.height; at <=> l.content-y; }
+    if Books.list.length == 0: VerticalLayout {
+        x: root.margin; y: cols.y + cols.height + 40px;
+        height: self.preferred-height; width: root.list-w; spacing: 12px;
+        Text { text: Books.list-empty; color: Look.soft; font-size: 15px; wrap: word-wrap; horizontal-alignment: center; }
+        if Books.list-empty != "": HorizontalLayout { alignment: center; Chip { text: Books.reports ? "Show every opened report" : "Clear search and filters"; clicked => { Books.place(5,Books.reports ? 3 : 1); } } }
+    }
+    if Books.list.length > 0: HorizontalLayout {
+        x: root.margin; y: parent.height - 44px; width: root.list-w; height: 42px; spacing: 12px;
+        Small { text: (1 + root.first-row) + "–" + min(Books.list.length,root.first-row+root.capacity) + " of " + Books.list-count; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; ToolIcon { name: "chevron-left"; hint: "Previous page"; available: root.first-row > 0; hit => {root.page-by(-1);} } }
+        Small { text: "Page " + (1 + floor(root.first-row / root.capacity)) + " of " + ceil(Books.list.length / root.capacity); }
+        VerticalLayout { alignment: center; ToolIcon { name: "chevron-right"; hint: "Next page"; available: root.first-row+root.capacity < Books.list.length; hit => {root.page-by(1);} } }
+    }
+    if root.split: Picked { x: parent.width - self.width; y: 0px; width: root.detail; height: parent.height; }
+    if Books.compact && Books.floating: Rectangle {
+        background: #00000066;
+        TouchArea { clicked => { Books.floating = false; } }
+        Picked { x: parent.width - self.width; width: min(400px,parent.width); }
+    }
+    if root.filtering: Rectangle {
+        TouchArea { clicked => { root.filtering = false; } }
+        Card {
+            x: max(0px, root.margin + root.list-w - self.width - 95px); y: header.y + header.height;
+            width: min(338px, parent.width - 8px); height: min(parent.height - self.y - 8px, opts.preferred-height); border-radius: 9px; border-color: Look.input-line;
+            background: Books.light ? Look.paper : #1b1b1c;
+            Bar { x: parent.width - 13px; height: parent.height; whole: filter-options.content-height; seen: filter-options.height; at <=> filter-options.content-y; }
+            filter-options := Flickable {
+                width: parent.width - 13px;
+                mouse-drag-pan-enabled: false; content-height: opts.preferred-height;
+                opts := VerticalLayout {
+                    padding: 9px;
+                    for group[i] in (Books.local ? [Books.filter-kinds] : [Books.filter-kinds, Books.filter-activity, Books.filter-scope]): VerticalLayout {
+                        Small { height: 32px; text: ["Kind", "Activity", "Include"][i]; font-weight: 600; }
+                        for line in ceil(group.length / 2): HorizontalLayout {
+                            height: 31px;
+                            for col in 2: Rectangle {
+                                property <int> n: line*2 + col;
+                                property <Place> item: group[self.n];
+                                width: (filter-options.width - 18px) / 2;
+                                border-radius: 6px; background: opt.has-hover ? Look.hover : transparent;
+                                if self.item.on: Icon { x: 4px; width: 15px; height: 15px; name: "check"; ink: Look.work; }
+                                Words { x: 24px; width: parent.width - 26px; text: parent.n < group.length ? parent.item.name : ""; font-size: 13px; color: parent.item.on ? Look.work : Look.text; }
+                                opt := Hit { tab-stop: Books.front == Front.filters; enabled: parent.n < group.length; mouse-cursor: pointer; clicked => { Books.place(parent.item.what, parent.item.id); root.filtering = false; } }
+                            }
+                        }
+                        Hair { }
+                    }
+                    if Books.filter-unread.count > 0: Link { tab-stop: Books.front == Front.filters; height: 31px; text: Books.filter-unread.name + "  " + Books.filter-unread.count; clicked => { Books.place(7,0); root.filtering = false; } }
+                    HorizontalLayout {
+                        height: 34px; spacing: 12px; alignment: space-between;
+                        Link { tab-stop: Books.front == Front.filters; text: "Clear filters"; clicked => { Books.place(13,0); root.filtering = false; } }
+                        if !Books.local: Link { tab-stop: Books.front == Front.filters; text: "Browse shelves"; clicked => { Books.go(0); root.filtering = false; } }
+                    }
+                }
+            }
+        }
+    }
+    if root.sorting: Rectangle {
+        TouchArea { clicked => { root.sorting = false; } }
+        Card {
+            x: root.margin + root.list-w - self.width; y: header.y + header.height; width: 168px; height: Books.local ? (Books.searching ? 152px : 118px) : Books.reports ? 12px + 34px * Books.opens-sorts.length : Books.searching ? 218px : 188px; border-radius: 9px; border-color: Look.input-line;
+            VerticalLayout {
+                padding: 6px;
+                for item[i] in (Books.local ? (Books.searching ? ["Best match","Newest","Name","Oldest"] : ["Newest","Oldest","Name"]) : Books.reports ? Books.opens-sorts : Books.searching ? ["Best match","Newest","Most used","Oldest","Last used","Name"] : ["Newest","Most used","Name","Oldest","Last used"]): Rectangle {
+                    border-radius: 6px; background: hit.has-hover ? Look.hover : transparent;
+                    Words { x: 10px; text: (Books.sort == i ? "•   " : "     ") + item; }
+                    hit := Hit { tab-stop: Books.front == Front.sort; mouse-cursor: pointer; clicked => { Books.pick-sort(i); root.sorting = false; } }
+                }
+            }
+        }
+    }
+    if root.dating: Rectangle {
+        TouchArea { clicked => { root.dating = false; } }
+        Card {
+            x: root.margin + root.list-w - self.width; y: tabs.y + (root.tall ? 63px : 52px); width: 168px; height: 12px + 34px * Books.periods.length; border-radius: 9px; border-color: Look.input-line;
+            VerticalLayout {
+                padding: 6px;
+                for item[i] in Books.periods: Rectangle {
+                    border-radius: 6px; background: day-hit.has-hover ? Look.hover : transparent;
+                    Words { x: 10px; text: (Books.period == i ? "•   " : "     ") + item; }
+                    day-hit := Hit { tab-stop: Books.front == Front.sort; mouse-cursor: pointer; clicked => { Books.pick-period(i); root.dating = false; } }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- reading one
+
+component Reader inherits Rectangle {
+    property <length> left-w: self.width > 1500px || Books.reader-panel == 1 ? min(270px, self.width * 0.38) : 0px;
+    property <length> right-w: self.width > 1150px || Books.reader-panel == 2 ? min(self.width * 0.46, self.width > 1700px ? 470px : 360px) : 0px;
+    Hair { y: 0px; }
+    if root.left-w > 0px: Rectangle {
+        x: 0px;
+        width: root.left-w;
+        clip: true;
+        outline := Flickable {
+            x: 14px; y: 10px; width: parent.width - 29px; height: parent.height - 16px;
+            mouse-drag-pan-enabled: false; content-height: outline-items.preferred-height;
+            outline-items := VerticalLayout {
+            alignment: start;
+            if Books.tops.length > 1: Words { height: 32px; text: "In this report"; font-size: 13.5px; font-weight: 600; }
+            for t[i] in Books.tops: Rectangle {
+                height: 30px;
+                border-radius: 7px;
+                background: i == Books.top-on ? Look.chosen : ta.has-hover ? Look.hover : transparent;
+                Words { x: 10px + t.level * 12px; width: parent.width - self.x - 8px; height: 100%; text: t.name; font-size: 13.5px; color: i == Books.top-on ? Look.text : Look.soft; }
+                Explain { over: ta.has-hover; caption: t.name; }
+                ta := Hit { mouse-cursor: pointer; clicked => { l.ensure-row-visible(Books.parts.length - 1, ScrollBehavior.instant); l.ensure-row-visible(t.part, ScrollBehavior.instant); Books.scrolled(t.part); } }
+            }
+            for g[i] in [Books.like, Books.beside]: VerticalLayout {
+                padding-top: 14px;
+                if g.length > 0: Words { height: 30px; text: i == 0 ? "More on this" : Books.beside-name; font-size: 13.5px; font-weight: 600; }
+                for b in g: Rectangle {
+                    background: ba.has-hover ? Look.hover : transparent;
+                    Hair { y: 0px; }
+                    HorizontalLayout {
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 9px;
+                        VerticalLayout { padding-top: 2px; alignment: start; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: b.title; color: Look.text; font-size: 13.5px; wrap: word-wrap; overflow: elide; max-height: 38px; }
+                            Text { text: b.when; color: Look.faint; font-size: 12px; }
+                        }
+                    }
+                    Explain { over: ba.has-hover; caption: b.title; }
+                ba := Hit { mouse-cursor: pointer; clicked => { Books.read(b.n); } }
+                }
+            }
+        }
+        }
+        Bar { x: parent.width - 13px; y: outline.y; height: outline.height; whole: outline.content-height; seen: outline.height; at <=> outline.content-y; }
+        Rectangle { x: parent.width - 1px; width: 1px; background: Look.line; }
+    }
+    l := ListView {
+        x: root.left-w + 44px;
+        y: 1px;
+        width: parent.width - root.left-w - root.right-w - 88px;
+        height: parent.height - 1px;
+        property <int> of: Books.picked-id;
+        changed of => { self.content-y = 0px; }
+        property <int> kept: Books.keep-n;
+        changed kept => {
+            // A row of a new page has no place until it's been laid out. So it's brought in first, and then put where it was.
+            self.ensure-row-visible(Books.keep-part, ScrollBehavior.instant);
+            self.seek = Books.keep-part;
+            self.tries = 0;
+            self.held = 0;
+        }
+        property <int> seek: -1;
+        property <int> tries;
+        property <int> held;
+        property <int> turned: Books.turn-n;
+        changed turned => { self.content-y = clamp(self.content-y - Books.turn-by * self.height, min(0px, self.height - self.content-height), 0px); }
+        for p[i] in Books.parts: VerticalLayout {
+            // A heading that goes past the top says which part of the contents he's in.
+            property <bool> above: self.y + l.content-y < 70px;
+            property <int> tried: l.tries;
+            property <length> kept-at: clamp(0px - self.y - Books.keep-off, min(0px, l.height - l.content-height), 0px);
+            // The first tries can still find the old page's row, so it's done only when it has stayed put for a few.
+            changed tried => {
+                if l.seek == i && self.tried > 0 {
+                    if abs(l.content-y - self.kept-at) < 1px { l.held += 1; } else { l.held = 0; l.content-y = self.kept-at; }
+                    if l.held > 4 { l.seek = -1; }
+                }
+            }
+            property <length> past: self.y + l.content-y <= 0px && self.y + self.height + l.content-y > 0px ? 0px - self.y - l.content-y : -1px;
+            changed past => { if self.past >= 0px { Books.top-part = i; Books.top-off = self.past; } }
+            changed above => { if p.kind == 1 { Books.scrolled(self.above ? i : i - 1); } }
+            padding-top: i == 0 ? 26px : p.kind == 1 ? (p.level == 1 ? 26px : 20px) : 0px;
+            padding-bottom: i == Books.parts.length - 1 ? 80px : 0px;
+            Piece { p: p; n: i; }
+        }
+    }
+    Timer { interval: 8ms; running: l.seek >= 0; triggered => {
+        l.tries += 1;
+        // It wasn't brought in if the old page had it in sight.
+        if l.held == 0 && (l.tries == 4 || l.tries == 10 || l.tries == 30) { l.ensure-row-visible(Books.keep-part, ScrollBehavior.instant); }
+        if l.tries > 100 { l.seek = -1; }
+    } }
+    if Books.page-trouble != "": VerticalLayout {
+        x: l.x;
+        y: 40px;
+        width: l.width;
+        spacing: 14px;
+        alignment: start;
+        Text { text: Books.book.title; color: Look.text; font-size: 30px; font-weight: 600; wrap: word-wrap; }
+        Text { text: Books.page-trouble; color: Look.soft; font-size: 16px; wrap: word-wrap; }
+        if Books.has-path: HorizontalLayout { alignment: start; Chip { text: "Copy its path"; key: "P"; clicked => { Books.act("path"); } } }
+    }
+    Bar { x: parent.width - root.right-w - 14px; y: 8px; height: parent.height - 16px; whole: l.content-height; seen: l.height; at <=> l.content-y; }
+    if root.right-w > 0px: Rectangle {
+        x: parent.width - root.right-w;
+        width: root.right-w;
+        clip: true;
+        Rectangle { x: 0px; width: 1px; background: Look.line; }
+        flick := Flickable {
+            x: 20px;
+            width: parent.width - 40px;
+            mouse-drag-pan-enabled: false;
+            content-height: info.preferred-height;
+            info := VerticalLayout {
+                padding-top: 12px;
+                padding-bottom: 20px;
+                alignment: start;
+                if Books.marks.length > 0: Words { height: 34px; text: "What we did with it"; font-size: 13.5px; font-weight: 600; }
+                if Books.marks.length > 0: Marks { marks: Books.marks; }
+                if !Books.local: VerticalLayout {
+                HorizontalLayout {
+                    height: 40px;
+                    Words { text: "How it's used"; font-size: 13.5px; font-weight: 600; horizontal-stretch: 1; }
+                    Link { text: "Who, and when"; clicked => { Books.act("who"); } }
+                }
+                Hair { }
+                Text { text: "All dates · " + Books.used-line; color: Look.soft; font-size: 13.5px; wrap: word-wrap; }
+                Words { height: 44px; text: "Made in"; font-size: 13.5px; font-weight: 600; }
+                Card {
+                    border-radius: 11px;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 5px;
+                        Text { text: Books.made-in; color: Look.text; font-size: 14px; wrap: word-wrap; }
+                        if Books.made-when != "": Text { text: Books.made-when; color: Look.faint; font-size: 12.5px; }
+                        if Books.has-chat: HorizontalLayout { alignment: start; padding-top: 6px; spacing: 8px; Chip { text: "Open its chat"; key: "C"; clicked => { Books.act("chat"); } } }
+                    }
+                }
+                }
+                Words { height: 44px; text: "On the map"; font-size: 13.5px; font-weight: 600; }
+                Card {
+                    border-radius: 11px;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 12px;
+                        if !Books.local && Books.on-map: Rectangle {
+                            height: 104px;
+                            property <length> mid: self.width / 2;
+                            property <length> off: min(130px, self.width * 0.33);
+                            for s in [-1, 1]: line := Path {
+                                property <float> mid: self.width / 2px;
+                                property <float> off: min(130, self.width / 1px * 0.33);
+                                width: 100%; height: 100%;
+                                viewbox-width: self.width / 1px; viewbox-height: self.height / 1px;
+                                stroke: Look.input-line; stroke-width: 1.5px;
+                                MoveTo { x: line.mid; y: 36; }
+                                CubicTo { control-1-x: line.mid; control-1-y: 62; control-2-x: line.mid + s * line.off; control-2-y: 50; x: line.mid + s * line.off; y: 77; }
+                            }
+                            Rectangle { x: parent.mid - 1px; y: 36px; width: 2px; height: 42px; background: Look.work; }
+                            Rectangle {
+                                x: parent.mid - self.width / 2;
+                                y: 0px;
+                                width: min(parent.width, home.preferred-width + 28px);
+                                height: 36px;
+                                border-radius: 8px;
+                                background: Books.book.tint.with-alpha(38%);
+                                home := HorizontalLayout { x: 12px; width: min(self.preferred-width, parent.width - 24px); spacing: 9px; VerticalLayout { alignment: center; Tile { size: 20px; logo: Books.book.logo; letter: Books.book.letter; tint: Books.book.tint; } } Words { text: Books.book.project; font-weight: 600; } }
+                            }
+                            for t[k] in ["Chats", Books.near-count, "Files"]: Rectangle {
+                                width: min(112px, parent.width * 0.32);
+                                height: 27px;
+                                x: parent.mid + (k - 1) * parent.off - self.width / 2;
+                                y: 77px;
+                                border-radius: 13.5px;
+                                border-width: k == 1 ? 2px : 1px;
+                                border-color: k == 1 ? Look.work : Look.input-line;
+                                background: k == 1 ? Look.work.with-alpha(18%) : Look.bg;
+                                Words { width: 100%; height: 100%; text: t; font-size: 12px; horizontal-alignment: center; }
+                            }
+                        }
+                        if Books.on-map: HorizontalLayout { alignment: start; Chip { text: "Show on the map"; key: "M"; clicked => { Books.act("map"); } } }
+                        if !Books.on-map: Text { text: Books.local ? "This file isn’t on the map." : "The map has no card for it, or for its project."; color: Look.faint; font-size: 12.5px; wrap: word-wrap; }
+                    }
+                }
+                Words { height: 44px; text: "About the file"; font-size: 13.5px; font-weight: 600; }
+                for f in Books.facts: Rectangle {
+                    height: 29px;
+                    Hair { y: 0px; }
+                    HorizontalLayout { spacing: 16px; Small { text: f.name; font-size: 13.5px; } Words { text: f.value; font-size: 13.5px; horizontal-stretch: 1; min-width: 20px; horizontal-alignment: right; } }
+                }
+                if Books.has-path: HorizontalLayout { alignment: start; spacing: 8px; padding-top: 12px; Chip { text: "Show in folder"; key: "S"; clicked => { Books.act("folder"); } } Chip { text: "Copy path"; key: "P"; clicked => { Books.act("path"); } } }
+            }
+        }
+        Bar { x: parent.width - 14px; y: 8px; height: parent.height - 16px; whole: flick.content-height; seen: flick.height; at <=> flick.content-y; }
+    }
+}
+
+// ---------------------------------------------------------------- how often it's used
+
+component Panel inherits Card {
+    in property <string> name;
+    in property <string> say;
+    border-radius: 12px;
+    clip: true;
+    Head { x: 16px; y: 8px; height: 28px; width: min(self.preferred-width, parent.width - 32px); text: root.name; }
+    Small { x: 16px; y: 34px; height: 20px; width: parent.width - 32px; text: root.say; font-size: 12.5px; }
+}
+
+component UsedTable inherits Card {
+    property <bool> wide: self.width > 860px;
+    property <length> num: self.wide ? 100px : 94px;
+    border-radius: 12px;
+    clip: true;
+    Head { x: 16px; y: 6px; height: 25px; text: Books.used-name; }
+    Small { x: 16px; y: 31px; height: 20px; width: parent.width - 32px; text: Books.usage-scope; }
+    HorizontalLayout {
+        x: 16px;
+        y: 52px;
+        width: parent.width - 40px;
+        height: 28px;
+        Rectangle { horizontal-stretch: 1; Small { x: 25px; width: parent.width - 25px; height: 100%; text: "Piece"; } }
+        for h[i] in ["Opened", "Run", "By chats", "In a search", "At the start", "Last used"]: Rectangle {
+            visible: root.wide || i <= 1 || i == 5;
+            width: self.visible ? (i == 0 && root.wide ? 190px : root.num) : 0px;
+            clip: true;
+            Small { width: 100%; height: 100%; text: h + (Books.used-sort == i ? " ↓" : ""); horizontal-alignment: right; color: Books.used-sort == i || ha.has-hover ? Look.text : Look.soft; font-size: 12.5px; }
+            ha := Hit { mouse-cursor: pointer; clicked => { Books.pick-used-sort(i); l.content-y = 0px; } }
+        }
+    }
+    l := ListView {
+        x: 12px;
+        y: 82px;
+        width: parent.width - 32px;
+        height: parent.height - 90px;
+        for b in Books.used: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: b.n == Books.picked ? Look.chosen : a.has-hover ? Look.hover : transparent;
+            Hair { y: 0px; }
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 9px;
+                VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
+                Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; color: b.gone ? Look.faint : Look.text; }
+                if root.wide: Small { text: b.kind; font-size: 12px; color: Look.faint; }
+                HorizontalLayout {
+                    spacing: 0px;
+                    if root.wide: Rectangle { width: 98px; Rectangle { x: parent.width - self.width; y: 13px; height: 6px; width: max(b.opened > 0 ? 2px : 0px, 90px * b.part); border-radius: 3px; background: Look.work; } }
+                    Words { width: root.wide ? 52px : root.num - 9px; text: Books.least(b.opened); font-size: 13.5px; font-weight: 600; horizontal-alignment: right; color: b.opened == 0 ? Look.faint : Look.text; }
+                    Words { width: root.num; text: Books.counted || b.ran > 0 ? b.runs : ""; font-size: 13px; font-weight: b.ran > b.opened ? 600 : 400; horizontal-alignment: right; color: b.ran == 0 ? Look.faint : b.ran > b.opened ? Look.text : Look.soft; }
+                    if root.wide: Words { width: root.num; text: Books.least(b.chats); font-size: 13px; horizontal-alignment: right; color: Look.soft; }
+                    if root.wide: Words { width: root.num; text: Books.least(b.found); font-size: 13px; horizontal-alignment: right; color: Look.soft; }
+                    if root.wide: Words { width: root.num; text: Books.least(b.loaded); font-size: 13px; horizontal-alignment: right; color: Look.soft; }
+                    Words { width: root.num; text: b.last; font-size: 12.5px; horizontal-alignment: right; color: Look.faint; }
+                }
+            }
+            Explain { over: a.has-hover; caption: b.title; }
+            a := Hit { mouse-cursor: pointer; clicked => { Books.press(b.n); } }
+        }
+    }
+    if Books.used.length == 0: Small { y: 70px; width: 100%; height: 40px; horizontal-alignment: center; text: "Nothing here was used in this time."; }
+    Bar { x: parent.width - 16px; y: l.y; height: l.height; whole: l.content-height; seen: l.height; at <=> l.content-y; }
+}
+
+component StartList inherits Panel {
+    name: "Loaded when chats started";
+    say: Books.starts-line;
+    s := ListView {
+        x: 12px; y: 60px; width: parent.width - 32px; height: parent.height - 68px;
+        for b in Books.starts: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: b.n == Books.picked ? Look.chosen : sa.has-hover ? Look.hover : transparent;
+            Hair { y: 0px; }
+            HorizontalLayout {
+                padding-left: 4px; padding-right: 4px; spacing: 9px;
+                VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
+                Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
+                Small { text: b.note; font-size: 12.5px; }
+                Words { width: 128px; horizontal-alignment: right; text: b.opened > 0 ? "opened " + Books.least(b.opened) : b.ran > 0 || b.least ? "run " + b.runs : Books.counted ? "never opened" : ""; font-size: 12.5px; color: b.opened + b.ran == 0 && !b.least ? Look.wait : Look.faint; }
+            }
+            Explain { over: sa.has-hover; caption: b.title; }
+            sa := Hit { mouse-cursor: pointer; clicked => { Books.press(b.n); } }
+        }
+    }
+    if Books.starts.length == 0: Small { y: 60px; width: 100%; height: 40px; horizontal-alignment: center; text: "The records show nothing loaded at the start."; }
+    Bar { x: parent.width - 16px; y: s.y; height: s.height; whole: s.content-height; seen: s.height; at <=> s.content-y; }
+}
+
+component LostList inherits Panel {
+    name: "Searched for, and not found";
+    say: Books.lost-line;
+    s := ListView {
+        x: 12px; y: 60px; width: parent.width - 32px; height: parent.height - 68px;
+        for f in Books.lost: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: sa.has-hover ? Look.hover : transparent;
+            Hair { y: 0px; }
+            HorizontalLayout {
+                padding-left: 6px; padding-right: 4px; spacing: 9px;
+                Words { text: f.name; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
+                Small { text: f.value; font-size: 12.5px; color: Look.faint; }
+            }
+            Explain { over: sa.has-hover; caption: f.name; }
+                sa := Hit { mouse-cursor: pointer; clicked => { Books.ask-again(f.name); } }
+        }
+    }
+    if Books.lost.length == 0: Small { y: 60px; width: 100%; height: 40px; horizontal-alignment: center; text: "Every search found something."; }
+    Bar { x: parent.width - 16px; y: s.y; height: s.height; whole: s.content-height; seen: s.height; at <=> s.content-y; }
+}
+
+component NeverList inherits Panel {
+    name: "No use on record";
+    say: Books.never-line;
+    s := ListView {
+        x: 12px; y: 60px; width: parent.width - 32px; height: parent.height - 68px;
+        for b in Books.never: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: b.n == Books.picked ? Look.chosen : sa.has-hover ? Look.hover : transparent;
+            Hair { y: 0px; }
+            HorizontalLayout {
+                padding-left: 4px; padding-right: 4px; spacing: 9px;
+                VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
+                Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
+                Small { text: b.kind; font-size: 12px; color: Look.faint; }
+                Words { width: 66px; horizontal-alignment: right; text: b.when; font-size: 12.5px; color: Look.faint; }
+            }
+            Explain { over: sa.has-hover; caption: b.title; }
+            sa := Hit { mouse-cursor: pointer; clicked => { Books.press(b.n); } }
+        }
+    }
+    if Books.never.length == 0: Small { y: 60px; width: 100%; height: 40px; horizontal-alignment: center; text: Books.never-none; }
+    Bar { x: parent.width - 16px; y: s.y; height: s.height; whole: s.content-height; seen: s.height; at <=> s.content-y; }
+}
+
+component WhoUsed inherits Card {
+    border-radius: 12px;
+    clip: true;
+    if !Books.has-book: Small { width: 100%; height: 100%; horizontal-alignment: center; text: "Pick a piece to see who used it, and when."; }
+    if Books.has-book: VerticalLayout {
+        padding: 16px;
+        padding-top: 14px;
+        Rectangle {
+            height: min(50px, title.preferred-height);
+            title := Text { width: 100%; height: 100%; text: Books.book.title; color: Look.text; font-size: 18px; font-weight: 600; wrap: word-wrap; overflow: elide; }
+            Explain { over: title-area.has-hover; caption: Books.book.title; }
+            title-area := TouchArea { }
+        }
+        HorizontalLayout {
+            min-height: 28px;
+            spacing: 8px;
+            VerticalLayout { alignment: center; Tile { logo: Books.book.logo; letter: Books.book.letter; tint: Books.book.tint; } }
+            Text { text: Books.book.note; wrap: word-wrap; color: Look.soft; font-size: 13px; horizontal-stretch: 1; min-width: 40px; }
+            if Books.book.private: VerticalLayout { alignment: center; Lock { } }
+        }
+        // Only with something in it: an empty one takes all the room there is.
+        if Books.can-read || Books.on-map: HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 14px;
+            spacing: 8px;
+            alignment: start;
+            if Books.can-read: Chip { text: "Read"; key: "Enter"; ink: Look.text; clicked => { Books.act("read"); } }
+            if Books.on-map: Chip { text: "Show on the map"; key: "M"; clicked => { Books.act("map"); } }
+        }
+        Text { text: "All dates · " + Books.used-line; color: Look.soft; font-size: 13.5px; wrap: word-wrap; }
+        // Two weeks, a bar a day. Opened is the blue at the bottom. A private piece has only its total.
+        if !Books.book.private: Rectangle {
+            height: 116px;
+            property <length> step: self.width / max(1, Books.days.length);
+            for d[i] in Books.days: Rectangle {
+                x: i * parent.step;
+                width: parent.step;
+                height: 100%;
+                Rectangle { x: 3px; width: parent.width - 6px; y: 92px - self.height; height: 76px * d.a; background: Look.work; }
+                Rectangle { x: 3px; width: parent.width - 6px; y: 92px - 76px * d.a - self.height; height: 76px * d.b; background: Look.soft; }
+                Rectangle { x: 3px; width: parent.width - 6px; y: 92px - 76px * (d.a + d.b) - self.height; height: 76px * d.c; background: Look.faint; }
+                Rectangle { x: 3px; width: parent.width - 6px; y: 92px - 76px * (d.a + d.b + d.c) - self.height; height: 76px * d.d; background: Look.input-line; }
+                if da.has-hover: Small { x: min(0px, root.width - parent.x - 60px - self.width); y: 0px; height: 16px; width: self.preferred-width; text: d.n; font-size: 12px; color: Look.text; }
+                Small { width: 100%; y: 96px; height: 18px; text: d.name; font-size: 11px; horizontal-alignment: center; color: Look.faint; }
+                da := TouchArea { }
+            }
+            Hair { y: 92px; }
+        }
+        if !Books.book.private: HorizontalLayout {
+            height: 30px;
+            spacing: 10px;
+            alignment: start;
+            for t[i] in ["Open or run", "Search", "Hook", "Start"]: HorizontalLayout {
+                spacing: 6px;
+                Rectangle { width: 8px; Rectangle { y: 11px; width: 8px; height: 8px; border-radius: 2px; background: i == 0 ? Look.work : i == 1 ? Look.soft : i == 2 ? Look.faint : Look.input-line; } }
+                Small { text: t; width: self.preferred-width; font-size: 12px; }
+            }
+        }
+        Words { height: 34px; text: "Who used it, all dates"; font-size: 13.5px; font-weight: 600; }
+        Rectangle {
+            vertical-stretch: 1;
+            w := ListView {
+                x: 0px;
+                width: parent.width - 10px;
+                for u in Books.who: Rectangle {
+                    height: 46px;
+                    border-radius: 6px;
+                    background: ua.has-hover ? Look.hover : transparent;
+                    Hair { y: 0px; }
+                    HorizontalLayout {
+                        padding-right: 4px;
+                        spacing: 10px;
+                        Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: u.how-n == 0 || u.how-n == 4 ? Look.work : u.how-n == 1 ? Look.soft : u.how-n == 2 ? Look.faint : Look.input-line; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Words { text: u.name; font-size: 13.5px; min-width: 40px; }
+                            Small { text: u.how + (u.note == "" ? "" : ", " + u.note); font-size: 12px; color: u.sure ? Look.faint : Look.wait; }
+                        }
+                        Words { text: u.when; font-size: 12.5px; color: Look.faint; }
+                    }
+                    ua := Hit { mouse-cursor: u.chat == "" ? default : pointer; clicked => { if (u.chat != "") { Books.chat(u.chat); } } }
+                }
+            }
+            if Books.who.length == 0: Text { y: 6px; x: 0px; width: 100%; text: Books.book.private ? "It's private, so who used it isn't shown." : "No record of anybody using it."; color: Look.faint; font-size: 13px; }
+            Bar { x: parent.width - 10px; y: 0px; height: parent.height; whole: w.content-height; seen: w.height; at <=> w.content-y; }
+        }
+    }
+}
+
+component Used inherits Rectangle {
+    property <bool> three: self.width > 1900px;
+    property <bool> two: self.width > 1000px;
+    property <length> right: self.three ? 470px : self.two ? min(430px, self.width * 0.36) : 0px;
+    property <length> mid: self.three ? 520px : 0px;
+    // What he'd ask first, on one line.
+    Card {
+        x: 14px;
+        y: 0px;
+        width: parent.width - 28px;
+        height: 46px;
+        border-radius: 12px;
+        clip: true;
+        HorizontalLayout {
+            x: 16px;
+            width: self.preferred-width;
+            spacing: 14px;
+            if Books.last-open.title != "": lo := HorizontalLayout {
+                spacing: 8px;
+                Small { text: Books.counted ? "Opened last" : "Opened last, on record"; }
+                VerticalLayout { alignment: center; Tile { logo: Books.last-open.logo; letter: Books.last-open.letter; tint: Books.last-open.tint; } }
+                Rectangle {
+                    width: min(lt.preferred-width, root.width > 1700px ? 340px : 175px);
+                    lt := Words { width: 100%; height: 100%; text: Books.last-open.title; font-size: 13.5px; font-weight: 600; color: lla.has-hover ? Look.work : Look.text; }
+                    Explain { over: lla.has-hover; caption: Books.last-open.title + "  " + Books.last-open-by; }
+                    lla := Hit { mouse-cursor: pointer; clicked => { Books.pick-used-tab(0); Books.pick(Books.last-open.n); } }
+                }
+                if root.width > 1000px: Small { text: Books.last-open-by; max-width: root.width > 1700px ? 340px : 98px; }
+            }
+            // As many as fit: the first two always do.
+            for f[i] in Books.figures: HorizontalLayout {
+                spacing: 14px;
+                if i < 2 || root.width > 1300px: VerticalLayout { alignment: center; Rectangle { width: 1px; height: 16px; background: Look.input-line; } }
+                if i < 2 || root.width > 1300px: HorizontalLayout { spacing: 6px; Words { text: f.value; font-size: 13.5px; font-weight: 600; } Small { text: f.name; } }
+            }
+        }
+    }
+    property <length> top: 58px;
+    property <length> tall: self.height - self.top - 14px;
+    if root.three || Books.used-tab == 0: UsedTable { x: 14px; y: root.top; width: root.width - 28px - (root.right > 0px ? root.right + 14px : 0px) - (root.mid > 0px ? root.mid + 14px : 0px); height: root.tall; }
+    if root.three: Rectangle {
+        x: root.width - root.right - root.mid - 28px;
+        y: root.top;
+        width: root.mid;
+        height: root.tall;
+        property <length> each: (self.height - 28px) / 3;
+        StartList { x: 0px; y: 0px; width: 100%; height: parent.each; }
+        LostList { x: 0px; y: parent.each + 14px; width: 100%; height: parent.each; }
+        NeverList { x: 0px; y: (parent.each + 14px) * 2; width: 100%; height: parent.each; }
+    }
+    if !root.three && Books.used-tab == 1: StartList { x: 14px; y: root.top; width: root.width - 28px - (root.right > 0px ? root.right + 14px : 0px); height: root.tall; }
+    if !root.three && Books.used-tab == 2: LostList { x: 14px; y: root.top; width: root.width - 28px - (root.right > 0px ? root.right + 14px : 0px); height: root.tall; }
+    if !root.three && Books.used-tab == 3: NeverList { x: 14px; y: root.top; width: root.width - 28px - (root.right > 0px ? root.right + 14px : 0px); height: root.tall; }
+    if root.right > 0px: WhoUsed { x: root.width - root.right - 14px; y: root.top; width: root.right; height: root.tall; }
+}
+
+// ---------------------------------------------------------------- how it's organized
+
+component Organized inherits Rectangle {
+    property <bool> across: self.width > 1250px;
+    property <length> step: (self.width - 28px - 40px) / max(1, Books.stops.length);
+    f := Flickable {
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        content-height: max(self.height, all.preferred-height);
+        all := VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 14px;
+            spacing: 14px;
+            alignment: start;
+            Card {
+                border-radius: 12px;
+                height: root.across ? 204px : 62px + Books.stops.length * 78px;
+                Head { x: 20px; y: 12px; height: 26px; text: "From written to used, today"; }
+                if Books.stops.length == 0: Small { x: 20px; y: 44px; height: 24px; text: "The file has no word on the steps yet."; }
+                // One line with a stop for each step. It's as thick as what goes through, and broken where a step is.
+                for s[i] in Books.stops: Rectangle {
+                    x: root.across ? 20px + i * root.step : 20px;
+                    y: root.across ? 52px : 50px + i * 78px;
+                    width: root.across ? root.step : parent.width - 40px;
+                    height: root.across ? 146px : 78px;
+                    if root.across && i < Books.stops.length - 1: Rectangle { x: 16px; width: parent.width; y: 17px - self.height / 2; height: s.wide * 1px; background: s.state == 2 ? transparent : Look.work.with-alpha(45%); }
+                    if root.across && i < Books.stops.length - 1 && s.state == 2: HorizontalLayout { x: 34px; width: parent.width - 34px; y: 16px; height: 2px; spacing: 7px; for d in 9: Rectangle { background: Look.bad; } }
+                    if !root.across && i < Books.stops.length - 1: Rectangle { x: 16px; y: 17px; width: 2px; height: parent.height; background: s.state == 2 ? Look.bad : Look.work.with-alpha(45%); }
+                    Rectangle {
+                        x: 5px;
+                        y: 5px;
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: Look.paper;
+                        border-width: 3px;
+                        border-color: s.state == 2 ? Look.bad : s.state == 1 ? Look.wait : Look.work;
+                    }
+                    VerticalLayout {
+                        x: root.across ? 5px : 46px;
+                        y: root.across ? 42px : 2px;
+                        width: parent.width - self.x - 14px;
+                        alignment: start;
+                        Text { text: s.name; color: Look.text; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+                        Text { text: s.count; color: Look.text; font-size: 13.5px; wrap: word-wrap; }
+                        Text { text: s.when; color: Look.faint; font-size: 12.5px; wrap: word-wrap; }
+                        if s.fault != "": Text { text: s.fault; color: Look.bad; font-size: 12.5px; wrap: word-wrap; overflow: elide; max-height: 52px; }
+                        if s.fault == "" && root.across: Text { text: s.say; color: Look.soft; font-size: 12.5px; wrap: word-wrap; overflow: elide; max-height: 52px; }
+                    }
+                }
+            }
+            Card {
+                border-radius: 12px;
+                VerticalLayout {
+                    padding: 16px;
+                    padding-top: 10px;
+                    padding-bottom: 8px;
+                    Head { height: 30px; text: "Where each kind is kept, and how a chat comes to it"; }
+                    if Books.shelved != "": Small { height: 22px; text: Books.shelved; font-size: 12.5px; }
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 16px;
+                        Small { width: 190px; text: "Kind"; }
+                        Small { text: "Kept in"; horizontal-stretch: 3; min-width: 40px; preferred-width: 0px; }
+                        if root.across: Small { text: "How a chat comes to it"; horizontal-stretch: 4; min-width: 40px; preferred-width: 0px; }
+                        Small { width: root.across ? 330px : 230px; text: "Today"; }
+                    }
+                    for h in Books.homes: Rectangle {
+                        height: 40px;
+                        border-radius: 6px;
+                        background: ha.has-hover ? Look.hover : transparent;
+                        Hair { y: 0px; }
+                        ha := Hit { mouse-cursor: pointer; clicked => { Books.pick-kind(h.kind); Books.go(1); } }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            HorizontalLayout { width: 190px; spacing: 8px; Words { width: 100px; text: h.name; font-weight: 600; } Small { width: 60px; text: h.count; horizontal-alignment: right; } }
+                            Words { text: h.place; font-size: 13.5px; color: Look.soft; horizontal-stretch: 3; min-width: 40px; preferred-width: 0px; }
+                            if root.across: Words { text: h.way; font-size: 13.5px; color: Look.soft; horizontal-stretch: 4; min-width: 40px; preferred-width: 0px; }
+                            Words { width: root.across ? 330px : 230px; text: h.today; font-size: 13.5px; }
+                        }
+                    }
+                }
+            }
+            Card {
+                border-radius: 12px;
+                VerticalLayout {
+                    padding: 16px;
+                    padding-top: 10px;
+                    padding-bottom: 8px;
+                    Head { height: 30px; text: "The last searches agents made, and what each one led to"; }
+                    if Books.trail-head != "": Small { height: 20px; text: Books.trail-head; font-size: 12.5px; }
+                    if Books.trail.length == 0: Small { height: 30px; text: "No search is on record yet."; }
+                    for t in Books.trail: Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: tt.has-hover ? Look.hover : transparent;
+                        Hair { y: 0px; }
+                        tt := Hit { mouse-cursor: t.piece >= 0 || t.state < 2 ? pointer : default; clicked => { if (t.piece >= 0) { Books.read(t.piece); } else if (t.state < 2) { Books.ask-again(t.t); } } }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Words { width: 66px; text: t.sub; font-size: 12.5px; color: Look.faint; }
+                            Words { text: t.t; font-size: 13.5px; horizontal-stretch: 2; min-width: 40px; preferred-width: 0px; }
+                            Words { text: t.note; font-size: 13.5px; color: t.state == 1 ? Look.wait : Look.soft; horizontal-stretch: 5; min-width: 40px; preferred-width: 0px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Bar { x: parent.width - 13px; y: 0px; height: parent.height - 14px; whole: f.content-height; seen: f.height; at <=> f.content-y; }
+}
+
+// ---------------------------------------------------------------- finds
+
+component Finds inherits Rectangle {
+    kind-bar := Flickable {
+        x: 14px; y: 0px; width: parent.width - 28px; height: 43px;
+        content-width: kinds.width;
+        kinds := Switch { names: Books.kinds; height: 36px; size: 13px; on: Books.kind; pick(i) => { Books.pick-kind(i); } }
+    }
+    l := ListView {
+        x: 14px; y: 46px;
+        width: parent.width - 40px;
+        height: parent.height - self.y - 8px;
+        for m in Books.all-finds: Rectangle {
+            height: details.preferred-height + 22px;
+            border-radius: 8px;
+            background: a.has-hover ? Look.hover : transparent;
+            Hair { y: parent.height - 1px; }
+            a := Hit { mouse-cursor: pointer; clicked => { if (m.piece >= 0) { Books.read(m.piece); } } }
+            details := HorizontalLayout {
+                y: 11px;
+                height: self.preferred-height;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 12px;
+                Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: m.state == 0 ? Look.good : m.state == 1 ? Look.wait : m.state == 2 ? Look.soft : Look.input-line; } }
+                if Books.find-state < 0 && root.width > 700px: Words { width: 84px; text: ["In use", "To decide", "Waiting", "Turned down"][m.state]; color: Look.soft; font-size: 13px; }
+                Text { text: m.t; color: Look.text; wrap: word-wrap; font-size: 14px; horizontal-stretch: 3; min-width: 40px; preferred-width: 0px; }
+                Text { text: m.note; color: Look.soft; wrap: word-wrap; font-size: 13px; horizontal-stretch: 3; min-width: 40px; preferred-width: 0px; }
+                if root.width > 900px: Text { text: m.sub; color: Look.faint; wrap: word-wrap; font-size: 13px; horizontal-stretch: 2; min-width: 40px; preferred-width: 0px; }
+            }
+        }
+    }
+    if Books.all-finds.length == 0: Small { y: 56px; width: 100%; height: 30px; horizontal-alignment: center; text: "None here."; }
+    Bar { x: parent.width - 18px; y: l.y; height: l.height; whole: l.content-height; seen: l.height; at <=> l.content-y; }
+}
+
+// ---------------------------------------------------------------- the whole of it
+
+// The map and the Library, one click apart.
+export component Tabs inherits Card {
+    in property <bool> tab-stop: !root.library || !Books.covered;
+    in property <bool> library;
+    in property <bool> roadmap;
+    callback pick(bool);
+    height: Rail.tab-h;
+    border-radius: 10px;
+    border-width: 0px;
+    // The approved pair: black in the gray, and in the light, blue in the near white.
+    background: Books.light ? #f8f8f9 : #1e1e1e;
+    // Each as wide as its word needs, so all three fit where two did.
+    property <[float]> wide: [0.27, 0.34, 0.39];
+    for n[i] in ["Map", "Library", "Roadmap"]: Rectangle {
+        property <bool> on: root.roadmap ? i == 2 : i == (root.library ? 1 : 0);
+        x: 4px + (i > 0 ? root.wide[0] : 0) * (root.width - 8px) + (i > 1 ? root.wide[1] : 0) * (root.width - 8px);
+        y: 4px;
+        width: root.wide[i] * (root.width - 8px);
+        height: root.height - 8px;
+        border-radius: 7px;
+        property <color> ink: self.on || Books.light ? Look.text : Look.soft;
+        background: self.on ? (Books.light ? #e4eeff : #000000) : a.has-hover ? Look.hover : transparent;
+        drop-shadow-color: self.on && Books.light ? #00000024 : transparent;
+        drop-shadow-blur: self.on && Books.light ? 3px : 0px;
+        drop-shadow-offset-y: self.on && Books.light ? 1px : 0px;
+        accessible-role: tab;
+        accessible-label: n;
+        accessible-item-selected: self.on;
+        HorizontalLayout {
+            alignment: center; spacing: 6px;
+            if root.width > 262px: VerticalLayout { alignment: center; Icon { name: i == 0 ? "map" : i == 1 ? "library-big" : "calendar-days"; ink: ink; } }
+            Words { text: n; font-size: 13px; font-weight: 600; horizontal-alignment: center; color: ink; }
+        }
+        a := Hit { tab-stop: root.tab-stop; mouse-cursor: pointer; clicked => { if i == 2 { Road.open(); } else { root.pick(i == 1); } } }
+    }
+}
+
+// Research shares the Library's keyboard layer, theme, scrollbars and reader.
+component ResearchFilter inherits Rectangle {
+    in property <length> field-x;
+    in property <length> field-y;
+    if Books.period-open: TouchArea { clicked => { Books.period-open = false; } }
+    Card {
+        x: root.field-x; y: root.field-y; width: 162px; height: 36px; border-radius: 8px;
+        border-color: hot.has-hover || Books.period-open ? Look.work : Look.line;
+        Words { x: 12px; width: parent.width - 38px; text: Books.research-filters[Books.research-filter]; }
+        Icon { x: parent.width - 28px; name: "chevron-down"; }
+        hot := Hit { mouse-cursor: pointer; accessible-label: "Filter " + Books.research-filters[Books.research-filter];
+            clicked => { Books.period-open = !Books.period-open; } }
+    }
+    if Books.period-open: Card {
+        x: root.field-x; y: root.field-y + 39px; width: 162px; height: Books.research-filters.length * 32px + 8px;
+        border-radius: 8px;
+        for option[i] in Books.research-filters: Rectangle {
+            x: 4px; y: 4px + i * 32px; width: parent.width - 8px; height: 32px;
+            border-radius: 5px; background: Books.research-filter == i ? Look.chosen : a.has-hover ? Look.hover : transparent;
+            Words { x: 8px; text: option; }
+            a := Hit { tab-stop: true; mouse-cursor: pointer; accessible-label: option;
+                clicked => { Books.period-open = false; Books.research-action("filter",i); } }
+        }
+    }
+}
+
+component ResearchText inherits Text {
+    font-size: 14px; color: Look.text; wrap: word-wrap;
+    horizontal-stretch: 1;
+}
+
+component Research inherits Rectangle {
+    in property <length> table-width;
+    property <bool> wide: root.width >= 970px;
+    property <int> pos: Books.research-at;
+    property <ResearchDetail> d: Books.research-detail;
+    property <length> table-height: min(root.height - 12px, (root.wide ? root.height : root.height * 0.46) - 8px, 72px + max(1,Books.research-rows.length) * 42px);
+    pure function ink(t:int) -> color { return t == 1 ? Look.good : t == 2 ? Look.wait : t == 3 ? Look.soft : Look.work; }
+    function reveal() {
+        if root.pos >= 0 {
+            if lines.content-y + root.pos * 42px < 0px { lines.content-y = -root.pos * 42px; }
+            if lines.content-y + (root.pos + 1) * 42px > lines.height { lines.content-y = lines.height - (root.pos + 1) * 42px; }
+        }
+    }
+    changed pos => { root.reveal(); }
+    init => { root.reveal(); }
+    table := Rectangle {
+        x: 16px; y: 4px; height: root.table-height; width: root.table-width;
+        for title[i] in (Books.pipeline ? ["Tool", "Area", "Stage"] : ["Area", "Our pick", "Evidence"]): Rectangle {
+            y: 0px; x: 10px + (parent.width - 46px) * (i == 0 ? 0 : i == 1 ? 0.38 : 0.71);
+            width: (parent.width - 46px) * (i == 0 ? 0.38 : i == 1 ? 0.33 : 0.29); height: 30px;
+            Small { x: 0px; width: parent.width; text: title + (Books.research-sort == i + 1 ? " ↑" : Books.research-sort == -1 - i ? " ↓" : "");
+                color: sort.has-hover || abs(Books.research-sort) == i + 1 ? Look.work : Look.soft; }
+            sort := Hit { mouse-cursor: pointer; accessible-label: "Sort by " + title; clicked => { Books.research-action("sort",i + 1); } }
+        }
+        Hair { y: 30px; }
+        lines := ListView {
+            y: 31px; width: parent.width; height: parent.height - 72px;
+            changed height => { root.reveal(); }
+            for line[i] in Books.research-rows: Rectangle {
+                height: 42px; width: table.width;
+                background: i == root.pos ? Look.chosen : select.has-hover ? Look.hover : transparent;
+                border-radius: i == root.pos ? 7px : 0px;
+                Words { x: 10px; width: (parent.width - 46px) * 0.38 - 8px; text: line.first; font-weight: 600; }
+                Words { x: 10px + (parent.width - 46px) * 0.38; width: (parent.width - 46px) * 0.33 - 8px; text: line.second; }
+                Words { x: 10px + (parent.width - 46px) * 0.71; width: (parent.width - 46px) * 0.29; text: line.status; color: root.ink(line.tone); }
+                Icon { x: parent.width - 34px; name: "chevron-right"; ink: i == root.pos ? Look.work : Look.faint; }
+                Hair { y: parent.height - 1px; }
+                select := Hit { mouse-cursor: pointer; accessible-label: line.first + ", " + line.second + ", " + line.status;
+                    clicked => { Books.research-action("row", line.id); } }
+            }
+        }
+        Bar { x: parent.width - 12px; y: lines.y; height: lines.height; whole: lines.content-height; seen: lines.height; at <=> lines.content-y; }
+        Small { x: 4px; y: parent.height - 38px; height: 36px; text: Books.research-count; }
+        Link { x: parent.width - self.width - 4px; y: parent.height - 38px; height: 36px; text: "Reset view"; clicked => { Books.research-action("reset",0); } }
+    }
+
+    Card {
+        x: root.wide ? table.x + table.width + 16px : 16px;
+        y: root.wide ? 10px : table.y + table.height + 6px;
+        width: parent.width - self.x - 16px;
+        height: min(parent.height - self.y - 12px, root.pos < 0 ? 90px : sheet.preferred-height + 30px);
+        border-radius: 10px;
+        if root.pos < 0: ResearchText {
+            x: 16px; width: parent.width - 32px; height: 100%; vertical-alignment: center; color: Look.soft;
+            text: Books.typed == "" && Books.research-filter == 0 ? "No reviewed findings in this index." : "No matches. Try another search or reset the view.";
+        }
+        scroll := Flickable {
+            visible: root.pos >= 0;
+            x: 16px; y: 12px; width: parent.width - 32px; height: parent.height - 24px;
+            content-height: sheet.preferred-height + 4px; content-width: self.width;
+            mouse-drag-pan-enabled: false;
+            property <int> picked: root.d.id;
+            changed picked => { self.content-y = 0px; }
+            sheet := VerticalLayout {
+                width: scroll.width; height: self.preferred-height; spacing: 8px; alignment: start;
+                ResearchText { text: root.d.area; font-size: 19px; font-weight: 600; }
+                ResearchText { text: root.d.workload; font-size: 13px; color: Look.soft; }
+                options := Rectangle {
+                    property <int> across: max(1, floor((self.width + 6px) / 156px));
+                    property <int> limit: self.across * 3;
+                    property <int> offset: 0;
+                    property <int> selected: root.d.id;
+                    function show-selected() {
+                        self.offset = floor(Books.choice-at / self.limit) * self.limit;
+                    }
+                    changed selected => { self.show-selected(); }
+                    changed limit => { self.show-selected(); }
+                    init => { self.show-selected(); }
+                    height: ceil(min(self.limit,Books.alternatives.length - self.offset) / self.across) * 38px + (Books.alternatives.length > self.limit ? 28px : 0px);
+                    if Books.alternatives.length > self.limit: HorizontalLayout {
+                        y: parent.height - 28px; height: 28px; spacing: 8px;
+                        Link { text: "Previous"; quiet: options.offset == 0; clicked => { options.offset -= options.limit; } }
+                        Small { text: (options.offset + 1) + "–" + min(Books.alternatives.length, options.offset + options.limit) + " of " + Books.alternatives.length; horizontal-alignment: center; horizontal-stretch: 1; }
+                        Link { text: "More"; quiet: options.offset + options.limit >= Books.alternatives.length; clicked => { options.offset += options.limit; } }
+                    }
+                    for i in max(0,min(options.limit,Books.alternatives.length - options.offset)): Rectangle {
+                        property <ResearchRow> choice: Books.alternatives[i + options.offset];
+                        width: (options.width + 6px) / options.across - 6px; height: 32px;
+                        x: mod(i,options.across) * (self.width + 6px); y: floor(i / options.across) * 38px;
+                        background: choice.active ? Look.chosen : a.has-hover ? Look.hover : transparent;
+                        border-color: choice.active ? Look.work : Look.input-line; border-radius: 6px; border-width: 1px;
+                        Words { x: 8px; width: parent.width - 16px; text: choice.first; color: choice.active ? Look.work : Look.soft; horizontal-alignment: center; }
+                        a := Hit { mouse-cursor: pointer; accessible-label: choice.first; clicked => { Books.research-action("alternative",choice.id); } }
+                    }
+                }
+                ResearchText { text: root.d.tool + " · " + root.d.stage; font-weight: 600; color: root.ink(root.d.tone); }
+                Rectangle { height: 1px; background: Look.line; }
+                details := Rectangle {
+                    property <bool> beside: !root.wide && self.width >= 520px;
+                    height: self.beside ? max(result.height, decision.height) : result.height + decision.height + 10px;
+                    result := VerticalLayout {
+                        x: 0px; y: 0px; width: details.beside ? (details.width - 18px) * 0.545 : details.width;
+                        height: self.preferred-height; spacing: 6px;
+                        ResearchText { text: "What we know"; font-weight: 600; }
+                        ResearchText { text: root.d.proof; }
+                        if root.d.proof-link: Link { height: 24px; text: "Open proof"; clicked => { Books.research-action("proof",0); } }
+                    }
+                    decision := VerticalLayout {
+                        x: details.beside ? result.width + 18px : 0px; y: details.beside ? 0px : result.height + 10px;
+                        width: details.width - self.x; height: self.preferred-height; spacing: 6px;
+                        ResearchText { text: "Next decision"; font-weight: 600; }
+                        ResearchText { text: root.d.next; }
+                        if root.d.follow-link: Link { height: 24px; text: "Open follow-up"; clicked => { Books.research-action("follow",0); } }
+                    }
+                }
+                Rectangle { height: 1px; background: Look.line; }
+                ResearchText { text: root.d.trace; color: Look.soft; font-size: 13px; }
+                HorizontalLayout {
+                    height: 26px; spacing: 14px; alignment: start;
+                    if root.d.report: Link { text: "Read report"; clicked => { Books.research-action("report",0); } }
+                    if root.d.source: Link { text: "Original link"; clicked => { Books.research-action("source",0); } }
+                    if root.d.implementation: Link { text: "Implementation"; clicked => { Books.research-action("implementation",0); } }
+                }
+            }
+        }
+        Bar { x: parent.width - 14px; y: scroll.y; height: scroll.height; whole: scroll.content-height; seen: scroll.height; at <=> scroll.content-y; }
+    }
+}
+
+export component Library inherits Rectangle {
+    in property <bool> light;
+    callback theme();
+    property <bool> keys <=> Books.keys-open;
+    // A menu can destroy the button that held focus when it closes.
+    property <Front> focus-layer: Books.front;
+    changed focus-layer => { Books.focus-base(); }
+    property <int> current-page: Books.page;
+    changed current-page => {
+        Books.actions-open = false; Books.filters-open = false; Books.sorting-open = false; Books.period-open = false; Books.floating = false;
+        Books.side-menu = 0; Books.keys-open = false; Books.drawer = false; Books.reader-panel = 0;
+    }
+    property <bool> drawer <=> Books.drawer;
+    changed side => { root.drawer = false; }
+    changed light => { Books.light = root.light; }
+    property <bool> folded <=> Books.folded;
+    in property <length> side;
+    in property <image> mini;
+    // Who's waiting and who's working, the same as on the map.
+    in property <bool> known;
+    in property <int> working;
+    in property <int> waiting;
+    in property <string> waiting-text;
+    in property <string> standing;
+    in property <bool> standing-good;
+    callback next();
+    callback next-working();
+    callback retry();
+    background: Look.bg;
+    public function focus-search() { box.focus(); box.select-all(); }
+    property <int> asked: Books.focus-n;
+    changed asked => { root.focus-search(); }
+
+    // Nothing behind this can be clicked, and the mouse's side buttons go back and forward.
+    TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { if (e.button == PointerEventButton.back) { Books.back(); } if (e.button == PointerEventButton.forward) { Books.ahead(); } } }
+        scroll-event(e) => { accept }
+    }
+
+    property <length> rail: !root.folded && root.side > 0px ? min(334px, max(274px, root.width * 0.158)) : 0px;
+    body := Rectangle {
+        x: root.rail;
+        width: root.width - root.rail;
+        clip: true;
+        property <length> research-w: body.width >= 970px ? (body.width - 48px) * 0.623 : body.width - 32px;
+        property <length> gap: 14px;
+        // With no room at the side, the tabs and the pages are up here.
+        property <length> low: root.side == 0px ? 70px : 0px;
+        if root.side == 0px: Words {
+            x: 14px; y: 49px; height: 21px; width: parent.width - 28px;
+            text: Books.index-line;
+            color: Books.index-warning ? Look.wait : Look.soft;
+            font-size: 13px;
+        }
+        if root.side == 0px: HorizontalLayout {
+            x: 14px;
+            y: 10px;
+            height: 38px;
+            width: parent.width - 28px;
+            spacing: 8px;
+            alignment: start;
+            ToolIcon { name: "panel-left"; hint: "Browse Library"; hit => { root.drawer = true; } }
+            Tabs { width: 180px; library: true; pick(l) => { if (!l) { Books.to-map(); } } }
+            if Books.local: ActionButton { name: "folder-open"; label: "Add folder"; hit => { Books.add-folder(); } }
+            if Books.local: ActionButton { label: Books.scanning ? "Scanning…" : "Refresh"; hit => { Books.rescan(); } }
+            if !Books.local: Switch { height: 38px; size: body.width < 760px ? 12px : 13px; names: ["List", "Shelves", "Usage", "Index", "Findings", "Research"]; on: Books.page == 0 ? 1 : Books.page <= 2 ? 0 : Books.page - 1; pick(i) => { if i == 0 { Books.place(5, 1); } else if i == 2 { Books.place(5, 3); } else { Books.go(i == 1 ? 0 : i + 1); } } }
+        }
+        top := Rectangle {
+            y: parent.low;
+            height: Books.page == 6 ? 102px : Books.listing ? 48px : 62px;
+            if Books.listing: HorizontalLayout {
+                x: 18px; y: (parent.height - 32px) / 2; height: 32px; width: self.preferred-width; spacing: 3px;
+                if root.side > 0px: ToolIcon { name: "panel-left"; hint: root.folded ? "Show sidebar" : "Hide sidebar"; hit => { root.folded = !root.folded; } }
+                ToolIcon { name: "chevron-left"; hint: "Back"; available: Books.can-back; hit => { Books.back(); } }
+                ToolIcon { name: "chevron-right"; hint: "Forward"; available: Books.can-ahead; hit => { Books.ahead(); } }
+            }
+            if Books.listing: HorizontalLayout {
+                x: parent.width - self.width - 13px; y: (parent.height - 32px) / 2; height: 32px; width: self.preferred-width; spacing: 3px;
+                ToolIcon { name: "keyboard"; hint: "Keyboard shortcuts"; hit => {root.keys = !root.keys;} }
+                ToolIcon { name: Books.light ? "moon" : "sun"; hint: Books.light ? "Dark theme" : "Light theme"; hit => {root.theme();} }
+                ToolIcon { name: "panel-right"; lit: Books.compact ? Books.floating : Books.panel; hint: self.lit ? "Hide details" : "Show details"; hit => { Books.toggle-panel(); } }
+            }
+            Hair { y: parent.height - 1px; }
+            if Books.page == 6 && Books.trouble == "": HorizontalLayout {
+                x: 16px; y: 10px; height: 38px; width: parent.width - 32px; spacing: 8px;
+                if root.side > 0px: ToolIcon { name: "panel-left"; hint: "Toggle sidebar"; hit => { root.folded = !root.folded; } }
+                ToolIcon { name: "chevron-left"; hint: "Back"; available: Books.can-back; hit => { Books.back(); } }
+                Head { text: "Research"; font-size: 21px; horizontal-stretch: 1; }
+                Switch { height: 38px; names: ["By area", "Pipeline"]; on: Books.pipeline ? 1 : 0; pick(i) => { Books.research-action("mode",i); } }
+                ToolIcon { name: Books.light ? "moon" : "sun"; hint: "Change theme"; hit => { root.theme(); } }
+            }
+            // Searching and sorting.
+            field := Card {
+                visible: Books.page != 2 && Books.trouble == "";
+                x: Books.page == 6 ? 16px : Books.listing ? 126px : 14px;
+                y: Books.page == 6 ? 56px : (parent.height - self.height) / 2;
+                width: Books.page == 6 ? body.research-w - 172px : Books.listing ? max(45px,parent.width - 252px) : min(640px, max(200px, parent.width - 28px - (tools.visible ? tools.width + 10px : 0px)));
+                height: Books.page == 6 ? 36px : parent.height < 60px ? 35px : 42px;
+                border-radius: 9px;
+                border-color: box.has-focus ? Look.work : Look.line;
+                TouchArea { mouse-cursor: text; clicked => { box.focus(); } }
+                Icon { x: 12px; name: "search"; }
+                if box.text == "": Words { x: 40px; width: parent.width - 90px; height: 100%; text: Books.page == 6 ? "Find an area or tool" : Books.local ? "Search titles, folders, and text" : Books.listing ? "Search titles, reports, and notes" : Books.hint + (self.width > 360px ? "   ·   " + Books.scope : ""); color: Look.faint; font-size: 15px; }
+                box := TextInput {
+                    x: 40px;
+                    width: parent.width - 56px - out.width;
+                    height: 100%;
+                    text <=> Books.typed;
+                    font-size: 16px;
+                    color: Look.text;
+                    selection-background-color: Look.primary.with-alpha(40%);
+                    vertical-alignment: center;
+                    single-line: true;
+                    enabled: Books.page != 2 && !Books.covered;
+                    edited => { Books.search(self.text); }
+                    changed has-focus => { Books.typing = self.has-focus; }
+                }
+                out := Rectangle {
+                    x: parent.width - self.width - 12px; height: 20px; width: shortcut.preferred-width + 10px;
+                    border-width: 1px; border-radius: 4px; border-color: box.text == "" ? Look.faint.with-alpha(48%) : transparent;
+                    shortcut := Words { x: 5px; text: box.text == "" ? "Ctrl K" : Books.found; color: Look.soft; font-size: 12px; }
+                }
+            }
+            tools := HorizontalLayout {
+                visible: Books.page != 2 && Books.page != 6 && !Books.listing && parent.width > 700px && Books.trouble == "";
+                x: field.x + field.width + 10px;
+                y: 10px;
+                width: self.preferred-width;
+                height: 42px;
+                spacing: 10px;
+                if Books.page == 0: Switch { names: Books.sorted ? ["What it's about", "Project", "Date"] : ["Project", "Date"]; on: Books.sorted ? Books.by : Books.by - 1; pick(i) => { Books.pick-by(Books.sorted ? i : i + 1); } }
+                if Books.page == 3: Switch { size: body.width < 1050px ? 12px : 14px; names: Books.spans; on: Books.span; pick(i) => { Books.pick-span(i); } }
+                if Books.page == 3 && body.width <= 1900px: Switch { size: body.width < 1050px ? 12px : 14px; names: body.width < 1050px ? ["Usage", "At start", "Misses", "No record"] : ["Usage", "At start", "Not found", "No use on record"]; on: Books.used-tab; pick(i) => { Books.pick-used-tab(i); } }
+                if Books.page == 5: Switch { size: body.width < 950px ? 12px : 14px; names: ["All", "In use", "To decide", "Waiting", "Turned down"]; on: Books.find-state + 1; pick(i) => { Books.pick-find-state(i - 1); } }
+            }
+            // Which kinds. A narrower window has them at the side.
+            if (Books.page == 0 || (Books.page == 3 && !Books.reports)) && parent.width > 1850px && Books.trouble == "": Switch { x: parent.width - self.width - 14px; y: 10px; size: 13px; names: Books.kinds; on: Books.kind; pick(i) => { Books.pick-kind(i); } }
+            // Reading: the way back, where this is, and what can be done with it.
+            if Books.page == 2: HorizontalLayout {
+                x: 14px;
+                y: 15px;
+                height: 32px;
+                width: parent.width - 28px;
+                spacing: 8px;
+                Chip { text: "‹ " + Books.back-to; key: "Esc"; clicked => { Books.back(); } }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 9px;
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    if body.width > 900px: Link { text: Books.book.subject == "" ? Books.book.project : Books.book.subject; clicked => { Books.act("subject"); } }
+                    if body.width > 900px: Words { text: "›"; color: Look.faint; }
+                    Rectangle {
+                        width: min(current.preferred-width, max(80px, body.width - 860px));
+                        current := Words { width: 100%; height: 100%; text: Books.book.title; font-weight: 500; }
+                        Explain { over: current-area.has-hover; caption: Books.book.title; }
+                        current-area := TouchArea { }
+                    }
+                    if Books.book.private: VerticalLayout { alignment: center; Lock { } }
+                }
+                if body.width <= 1500px: ToolIcon { name: "panel-left"; hint: "Contents and related items (B)"; lit: Books.reader-panel == 1; hit => { Books.reader-panel = Books.reader-panel == 1 ? 0 : 1; } }
+                if body.width <= 1150px: ToolIcon { name: "panel-right"; hint: Books.local ? "File details (D)" : "File and chat (D)"; lit: Books.reader-panel == 2; hit => { Books.reader-panel = Books.reader-panel == 2 ? 0 : 2; } }
+                if Books.list.length > 1 && body.width > 700px: Chip { text: "Next"; key: "J"; clicked => { Books.act("next"); } }
+                if Books.has-path: Chip { text: "Open the file"; key: "O"; clicked => { Books.act("open"); } }
+            }
+        }
+        if Books.trouble == "": Rectangle {
+            y: parent.low + top.height;
+            height: parent.height - self.y;
+            if Books.page == 0: Shelves { }
+            if Books.listing: List { window-w: root.width; }
+            if Books.page == 2: Reader { }
+            if Books.page == 3 && !Books.reports: Used { }
+            if Books.page == 4: Organized { }
+            if Books.page == 5: Finds { }
+            if Books.page == 6: Research { table-width: body.research-w; }
+        }
+        if Books.page == 6 && Books.trouble == "": ResearchFilter { field-x: body.research-w - 146px; field-y: body.low + 56px; }
+        if Books.trouble != "": VerticalLayout {
+            y: parent.low + 140px;
+            x: (parent.width - self.width) / 2;
+            width: min(620px, parent.width - 60px);
+            alignment: start;
+            spacing: 16px;
+            if Books.local && !Books.scanning: HorizontalLayout {
+                alignment: center; spacing: 8px;
+                ActionButton { name: "folder-open"; label: "Add folder"; primary: true; hit => { Books.add-folder(); } }
+                ActionButton { label: "Refresh"; hit => { Books.rescan(); } }
+            }
+            Text { text: Books.trouble; color: Look.soft; font-size: 16px; wrap: word-wrap; horizontal-alignment: center; }
+        }
+        if Books.full != "" && Books.trouble == "": Card {
+            x: 14px;
+            y: Books.full-y > parent.height / 2 ? max(4px, Books.full-y - self.height - 6px) : min(parent.height - self.height - 4px, Books.full-y + 38px);
+            width: min(parent.width - 28px, 660px, complete.preferred-width + 30px);
+            height: complete.preferred-height + 20px;
+            border-radius: 8px;
+            border-color: Look.input-line;
+            complete := Text { x: 14px; y: 10px; width: parent.width - 28px; text: Books.full; wrap: word-wrap; font-size: 14px; color: Look.text; }
+        }
+        // Newer than what's on the page. Nothing moves until he says so.
+        if Books.fresh != "": Card {
+            x: parent.width - self.width - 14px;
+            y: parent.height - self.height - 14px;
+            height: 38px;
+            width: fr.preferred-width + 28px;
+            border-radius: 10px;
+            border-color: Look.input-line;
+            fr := HorizontalLayout { x: 14px; width: self.preferred-width; spacing: 9px; Words { text: Books.fresh; font-size: 13px; } Words { text: "R"; font-size: 12px; color: Look.faint; } }
+            Hit { mouse-cursor: pointer; clicked => { Books.take-fresh(); } }
+        }
+        if root.folded && !Books.listing && root.side > 0px: ToolIcon {
+            x: parent.width - 45px; y: parent.height - 44px;
+            name: "panel-left"; hint: "Show sidebar"; hit => { root.folded = false; }
+        }
+        if root.keys: Rectangle {
+            TouchArea { clicked => {root.keys = false;} }
+            Card {
+                width: min(parent.width - 16px,380px); height: keys-list.preferred-height + 28px;
+                border-radius: 12px; border-color: Look.input-line;
+                keys-list := VerticalLayout {
+                    x: 18px; width: parent.width - 36px; y: 14px; spacing: 8px;
+                    HorizontalLayout {
+                        Head { text: "Keyboard shortcuts"; horizontal-stretch: 1; }
+                        ToolIcon { tab-stop: Books.front == Front.keys; name: "chevron-down"; hint: "Close"; hit => {root.keys = false;} }
+                    }
+                    for label[i] in ["Search the Library","Previous or next item","Read this item","Back or close","Show on map","Sidebar or contents","Details","List or Pictures","Filters or sort",Books.local ? "Overview or file" : "Overview, activity, file","More actions",Books.local ? "Refresh" : "Usage","Map or Library"]: HorizontalLayout {
+                        height: 25px;
+                        Words { text: label; horizontal-stretch: 1; }
+                        Words { text: ["Ctrl K","K or J","Enter","Esc","M","B","D","V","F or T",Books.local ? "1, 2" : "1, 2, 3","A",Books.local ? "F5" : "U","Ctrl 1, Ctrl 2"][i]; color: Look.work; }
+                    }
+                }
+            }
+        }
+        if Books.note != "": Card {
+            x: 14px;
+            y: parent.height - self.height - 14px;
+            width: min(said.preferred-width + 32px, parent.width - 28px);
+            height: 38px;
+            border-radius: 10px;
+            border-color: Books.note-bad ? Look.bad : Look.input-line;
+            said := Words { x: 16px; width: parent.width - 32px; height: 100%; text: Books.note; }
+        }
+    }
+    if root.drawer: Rectangle {
+        background: #00000066;
+        TouchArea { clicked => { root.drawer = false; } }
+    }
+    if root.rail > 0px || root.drawer: rail-box := Rectangle {
+        x: 0px;
+        width: root.drawer ? min(root.width, 300px) : root.rail;
+        background: Look.bg;
+        TouchArea { }
+        property <bool> compact: self.height < 830px;
+        property <length> item-h: 32px;
+        property <int> menu <=> Books.side-menu;
+        Rectangle { x: parent.width - 1px; width: 1px; background: Look.line; }
+        Tabs { tab-stop: Books.sidebar-active; x: Rail.inset; y: Rail.tab-y; width: nav.width; library: true; pick(l) => { if (!l) { Books.to-map(); } } }
+        nav := VerticalLayout {
+            x: Rail.inset; y: Rail.nav-y; width: parent.width - 2 * Rail.inset - 1px;
+            height: self.preferred-height; spacing: 2px;
+            if Books.local: HorizontalLayout {
+                height: 38px; spacing: 8px; alignment: start;
+                ActionButton { tab-stop: Books.sidebar-active; name: "folder-open"; label: "Add folder"; hit => { root.drawer = false; Books.add-folder(); } }
+                ActionButton { tab-stop: Books.sidebar-active; label: Books.scanning ? "Scanning…" : "Refresh"; hit => { root.drawer = false; Books.rescan(); } }
+            }
+            for line[i] in Books.navigation: Rectangle {
+                height: rail-box.item-h - 2px;
+                background: line.on ? Look.chosen : touch.has-hover ? Look.hover : transparent; border-radius: 7px;
+                accessible-role: button; accessible-label: line.name;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 10px;
+                    VerticalLayout { alignment: center; Icon { name: ["layers","file-clock","circle-dot","chart-no-axes-column","file-search","book-open"][i]; ink: i == 2 ? Look.wait : line.on ? Look.work : Look.soft; } }
+                    Words { text: line.name; font-weight: line.on ? 600 : 400; horizontal-stretch: 1; }
+                    if i != 3 && i != 5: Small { text: i == 0 ? Books.total : line.count; color: i == 2 ? Look.wait : Look.soft; }
+                }
+                touch := Hit { tab-stop: Books.sidebar-active; mouse-cursor: pointer; clicked => { Books.place(line.what,line.id); root.drawer = false; } }
+            }
+        }
+        divider := Hair { y: nav.y + nav.height + Rail.gap; }
+        controls := HorizontalLayout {
+            x: nav.x; y: divider.y + divider.height + Rail.gap; width: nav.width; height: Rail.heading-h; spacing: 3px;
+            Words { text: "Browse"; horizontal-stretch: 1; font-weight: 600; }
+            for item[i] in (Books.local ? ["Sort"] : ["Filter", "Sort"]): Rectangle {
+                property <int> option-id: Books.local ? 2 : i + 1;
+                width: 34px; border-radius: 6px;
+                background: m.has-hover || rail-box.menu == self.option-id ? Look.hover : transparent;
+                accessible-role: button; accessible-label: item;
+                Icon { name: parent.option-id == 1 ? "list-filter" : "arrow-down-wide-narrow"; ink: (parent.option-id == 1 ? Books.quick : Books.side-order) > 0 ? Look.work : Look.soft; }
+                Explain { over: m.has-hover; caption: item; }
+                m := Hit { tab-stop: Books.sidebar-active; mouse-cursor: pointer; clicked => { rail-box.menu = rail-box.menu == parent.option-id ? 0 : parent.option-id; } }
+            }
+        }
+        mode := Card {
+            x: nav.x; y: controls.y + controls.height + Rail.gap; width: nav.width; height: Rail.mode-h; border-radius: 8px;
+            HorizontalLayout {
+                padding: 3px; spacing: 2px;
+                for label[i] in (Books.local ? ["Folder", "Date"] : ["Subject", "Project", "Date"]): Rectangle {
+                    property <int> grouping: Books.local ? i + 1 : i;
+                    horizontal-stretch: 1; border-radius: 6px;
+                    background: Books.by == self.grouping ? Look.chosen : hit.has-hover ? Look.hover : transparent;
+                    Words { width: 100%; horizontal-alignment: center; color: Books.by == parent.grouping ? Look.text : Look.soft; opacity: parent.grouping == 0 && !Books.sorted ? 0.45 : 1; text: label; font-size: 13px; font-weight: Books.by == parent.grouping ? 600 : 400; }
+                    hit := Hit { tab-stop: Books.sidebar-active; enabled: parent.grouping != 0 || Books.sorted; mouse-cursor: pointer; clicked => { Books.pick-by(parent.grouping); } }
+                }
+            }
+        }
+        filter := Card {
+            x: nav.x; y: mode.y + mode.height + Rail.gap; width: nav.width; height: Rail.field-h; border-radius: 8px;
+            border-color: narrow.has-focus ? Look.work : Look.line;
+            Icon { x: 10px; name: "search"; }
+            if narrow.text == "": Small { x: 35px; text: ["Filter subjects",Books.local ? "Filter folders" : "Filter projects","Filter dates"][Books.by]; }
+            TouchArea { mouse-cursor: text; clicked => { narrow.focus(); } }
+            narrow := TextInput {
+                enabled: Books.sidebar-active;
+                x: 35px; width: parent.width - 68px; height: parent.height; color: Look.text; font-size: 14px;
+                text <=> Books.narrowed; single-line: true; vertical-alignment: center;
+                selection-background-color: Look.primary.with-alpha(40%);
+                edited => { Books.narrow(self.text); }
+                changed has-focus => { Books.narrow-focus = self.has-focus; }
+            }
+            if narrow.text != "": Rectangle {
+                x: parent.width - 32px; width: 32px;
+                Small { text: "×"; horizontal-alignment: center; width: 100%; }
+                Hit { tab-stop: Books.sidebar-active; mouse-cursor: pointer; clicked => { Books.narrow(""); } }
+            }
+        }
+        if Books.quick > 0: Rectangle {
+            x: nav.x; width: nav.width; y: filter.y + filter.height + Rail.gap; height: 28px; border-radius: 6px; background: Look.chosen;
+            Small { x: 10px; color: Look.work; text: ["","Used today","To decide","No use on record","Used"][Books.quick] + "    ×"; }
+            Hit { tab-stop: Books.sidebar-active; mouse-cursor: pointer; clicked => { Books.quick-filter(0); } }
+        }
+        f := Flickable {
+            x: 0px; y: filter.y + filter.height + Rail.gap + (Books.quick > 0 ? 28px + Rail.gap : 0px);
+            width: parent.width - 1px; height: max(1px, status.y - self.y - 6px);
+            mouse-drag-pan-enabled: false; content-height: list.preferred-height;
+            property <int> len: Books.places.length;
+            changed len => { self.content-y = min(0px,max(self.content-y,self.height - self.content-height)); }
+            list := VerticalLayout {
+                padding-left: 10px; padding-right: 14px;
+                for p in Books.places: Rectangle {
+                    height: p.what == 8 || p.what == 0 ? 33px : rail-box.item-h;
+                    border-radius: 7px;
+                    background: p.what != 8 && p.on ? Look.chosen : pa.has-hover && p.what > 0 ? Look.hover : transparent;
+                    accessible-role: button; accessible-label: p.name;
+                    HorizontalLayout {
+                        padding-left: p.what == 8 ? 9px : 19px; padding-right: 10px; spacing: 10px;
+                        if p.what == 8: VerticalLayout { alignment: center; Icon { name: p.on ? "chevron-down" : "chevron-right"; width: 14px; height: 14px; } }
+                        if p.tile: VerticalLayout { alignment: center; Tile { size: 20px; logo: p.logo; letter: p.letter; tint: p.tint; } }
+                        if p.what == 1 || p.what == 3: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 21px; height: 21px; border-radius: 6px;
+                                property <color> ink: Books.light ? p.light-tint : p.tint;
+                                background: self.ink.with-alpha(15%);
+                                Icon { name: p.letter; ink: parent.ink; width: 15px; height: 15px; }
+                            }
+                        }
+                        Words { text: p.name; font-size: p.what == 8 ? 13px : 14px; font-weight: p.what == 8 || p.on ? 600 : 400; horizontal-stretch: 1; min-width: 20px; color: Look.text; }
+                        if p.count >= 0 && p.what > 0: Small { text: p.badge != "" ? p.badge : "" + p.count; color: p.what == 8 ? Look.text : Look.soft; font-weight: p.what == 8 ? 600 : 400; font-size: p.what == 8 ? 13px : 12px; }
+                    }
+                    if p.what > 0 && p.what != 8: Explain { over: pa.has-hover; caption: p.tip != "" ? p.tip : p.name; }
+                    pa := Hit { tab-stop: Books.sidebar-active; mouse-cursor: p.what == 0 ? default : pointer; clicked => { if (p.what > 0) { Books.place-beside(p.what, p.id, pa.absolute-position.y, f.absolute-position.y, f.absolute-position.y + f.height, rail-box.item-h, pa.absolute-position.x + pa.width); if p.what != 8 { root.drawer = false; } } } }
+                }
+            }
+        }
+        Bar { x: parent.width - 13px; y: f.y; height: f.height; whole: f.content-height; seen: f.height; at <=> f.content-y; }
+        status := Rectangle {
+            y: parent.height - self.height; height: 57px; width: parent.width - 1px;
+            background: check.has-hover || Books.page == 4 ? Look.hover : transparent;
+            Hair { y: 0px; }
+            Rectangle { x: 19px; width: 7px; height: 7px; border-radius: 4px; background: Books.index-warning ? Look.wait : Look.good; }
+            Words { x: 35px; y: 6px; height: 22px; font-size: 13px; font-weight: 600; text: Books.local && Books.scanning ? "Scanning folders" : Books.index-warning ? "Check Library" : Books.checked != "" ? "Library up to date" : "Library status"; }
+            Small { x: 35px; width: parent.width - 55px; y: 28px; height: 22px; text: Books.checked != "" ? Books.checked : Books.index-line; font-size: 12px; }
+            Icon { x: parent.width - 26px; name: "chevron-right"; width: 20px; height: 20px; ink: Look.text; }
+            Explain { caption: Books.index-fault != "" ? Books.index-fault : Books.index-line; over: check.has-hover; }
+            check := Hit { tab-stop: Books.sidebar-active; mouse-cursor: pointer; clicked => { if Books.local { Books.rescan(); } else { Books.go(4); } root.drawer = false; } }
+        }
+        if rail-box.menu != 0: Rectangle {
+            TouchArea { clicked => { rail-box.menu = 0; } }
+            Card {
+                x: parent.width - 205px; y: controls.y + controls.height + 3px; width: 192px; height: opts.preferred-height + 12px; border-radius: 10px; border-color: Look.input-line;
+                opts := VerticalLayout {
+                    padding: 6px;
+                    for item[i] in (rail-box.menu == 1 ? ["Any activity","Used today","To decide","No use on record","Used"] : [Books.local ? "Default" : "Busy now","Name","Newest","Most items"]): Rectangle {
+                        height: 32px; background: opt.has-hover ? Look.chosen : transparent; border-radius: 6px;
+                        Words { x: 10px; text: ((rail-box.menu == 1 ? Books.quick : Books.side-order) == i ? "•   " : "     ") + item; font-size: 13px; }
+                        opt := Hit { tab-stop: Books.front == Front.menu; mouse-cursor: pointer; clicked => { if (rail-box.menu == 1) { Books.quick-filter(i); } else { Books.browse-order(i); } rail-box.menu = 0; } }
+                    }
+                }
+            }
+        }
+    }
+
+}

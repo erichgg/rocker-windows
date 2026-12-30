@@ -66,9 +66,16 @@ fn queue_report(home: &std::path::Path) -> Option<String> {
 
 // ---- what the two threads say to each other ----
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View { Hidden, Quick, Page }
+
+enum Reading {
+    Quick(Tiles),
+    Page(Box<Shown>),
+}
+
 enum Msg {
-    /// The page is on screen, or it isn't.
-    Seen(bool),
+    View(View),
     /// Change what's asked for, and answer at once with the numbers there are.
     Ask(Box<dyn FnOnce(&mut Work) + Send>),
     Did(Did),
@@ -177,6 +184,13 @@ struct Press {
 }
 
 impl Shown {
+    /// An app in the selected history sample may already have closed.
+    fn missing_icons(&self, tried: &HashSet<String>) -> Vec<String> {
+        self.rows.iter().filter_map(|r| r.program.as_ref())
+            .chain(self.then_programs.iter().flatten())
+            .filter(|p| !tried.contains(*p)).cloned().collect()
+    }
+
     /// The app that was chosen has left the list, so this shows another one.
     fn lost(&self, was: &Shown) -> bool {
         !was.chosen_id.is_empty() && self.chosen_id != was.chosen_id && !self.rows.iter().any(|r| r.id == was.chosen_id)
@@ -213,8 +227,6 @@ struct Shown {
     picture: Picture,
     /// Where each band's colour is in the theme's graph, so the theme can change under it.
     colours: Vec<usize>,
-    /// The memory over the last hour, for Quick in the wide layout. None when nobody's looking at it.
-    tiles: Option<Tiles>,
     minutes: f32,
     times: [String; 3],
     /// The end of the picture, as minutes or seconds since 1970, and how long it is.
@@ -613,8 +625,7 @@ struct Work {
     stopping_job: bool,
     later: Later,
     later_asked: Option<Instant>,
-    /// Quick in the wide layout is showing, and it has three tiles about the PC on it.
-    on_quick: bool,
+    view: View,
     home: PathBuf,
     tell: Sender<Msg>,
 }
@@ -657,7 +668,7 @@ impl Work {
             stopping_job: false,
             later: Later::default(),
             later_asked: None,
-            on_quick: false,
+            view: View::Page,
             home: setup.home,
             tell: setup.tell,
         }
@@ -665,6 +676,7 @@ impl Work {
 
     /// Performance shares this reading for search and the selected agent.
     fn jobs_needed(&self) -> bool {
+        if self.view != View::Page { return false; }
         match self.jobs_view {
             JobsView::Jobs => true,
             JobsView::Performance => !self.ask.find.is_empty() || self.ask.job.is_some()
@@ -779,6 +791,7 @@ impl Work {
     }
 
     fn request_jobs(&mut self) {
+        if self.view != View::Page { return; }
         if self.jobs_view == JobsView::Jobs && !self.stopping_job
             && (self.pending_stop_result.is_some() || self.jobs_answer.is_none()) {
             self.jobs_feedback = self.pending_stop_result.take().unwrap_or_default();
@@ -806,7 +819,7 @@ impl Work {
     fn look(&mut self) {
         self.ask_jobs();
         #[cfg(feature = "jobs")]
-        self.ask_later();
+        if self.view == View::Page { self.ask_later(); }
         #[cfg(not(feature = "released"))]
         if fake::on() && self.home.join("fail-processes").exists() {
             self.failed(About::Reading, "Windows didn't answer: stand-in unavailable".into(), None);
@@ -816,6 +829,13 @@ impl Work {
             Ok(mut now) => {
                 for (app, mb) in fake::staged() {
                     pretend(&mut now, &app, mb << 20);
+                }
+                // Keep the program for a later look back, even on Quick. Read its icon
+                // only if it actually appears in the current or historical list.
+                for a in &now.apps {
+                    if let Some(p) = a.program.as_ref().filter(|p| self.programs.get(&a.name) != Some(p)) {
+                        self.programs.insert(a.name.clone(), p.clone());
+                    }
                 }
                 // The first reading is a baseline. Never draw or save it as
                 // a second of zero processor, file and network activity.
@@ -867,7 +887,15 @@ impl Work {
         self.ask.range = range;
     }
 
-    /// Quick's three tiles about the PC.
+    /// Both views share the sample and its history. Only Running needs the table and graph.
+    fn reading(&mut self) -> Option<Reading> {
+        match self.view {
+            View::Hidden => None,
+            View::Quick => self.now.as_ref().map(|now| Reading::Quick(self.tiles(now))),
+            View::Page => self.shown().map(|s| Reading::Page(Box::new(s))),
+        }
+    }
+
     fn tiles(&self, now: &Snapshot) -> Tiles {
         let t = &now.totals;
         let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
@@ -945,11 +973,6 @@ impl Work {
         for row in &mut rows { hide(&mut row.cells); }
         let then = self.moment.and_then(|at| view::then(history, end, self.ask.range, self.ask.metric, at));
         self.moment = then.as_ref().map(|t| t.at);
-        for a in &now.apps {
-            if let Some(p) = a.program.as_ref().filter(|p| self.programs.get(&a.name) != Some(p)) {
-                self.programs.insert(a.name.clone(), p.clone());
-            }
-        }
         let then_programs = then.iter().flat_map(|t| &t.rows).map(|r| self.programs.get(&r.name).cloned()).collect();
         // The one that's chosen may be out of the list while he's looking for another.
         let mut ask = self.ask.clone();
@@ -970,7 +993,6 @@ impl Work {
         }
         let (then_says, then_now) = then.as_ref().map(|t| view::since_then(t, &now)).unwrap_or_default();
         let picture = view::picture(&now, history, end, &self.ask);
-        let tiles = self.on_quick.then(|| self.tiles(&now));
         let colours = self.band_colours(&picture);
         let app = detail.as_ref().map(|d| d.app.clone()).unwrap_or_default();
         let id = detail.as_ref().map(|d| d.id.clone()).unwrap_or_default();
@@ -1043,7 +1065,6 @@ impl Work {
             rows,
             picture,
             colours,
-            tiles,
             detail: detail.clone(),
         };
         self.detail = detail;
@@ -1478,26 +1499,28 @@ fn holds_ctrl() -> bool {
     whose == std::process::id() && unsafe { GetAsyncKeyState(VK_CONTROL as i32) } < 0
 }
 
-fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
+fn work(setup: Setup, inbox: Receiver<Msg>, out: Out, initial: View) {
     #[cfg(not(feature = "released"))]
     if fake::on() && setup.home.join("delay-processes").exists() {
         thread::sleep(Duration::from_secs(2));
     }
     let mut w = Work::new(setup);
+    w.view = initial;
     // The first reading has nothing to compare with, so the processor and the files wait for the second.
     let started = Instant::now();
     w.history = History::load(&w.home);
     w.look();
     // Memory and the app list are usable on the first sample. Don't wait for
     // the second sample (rates), graphics driver or icons to open the window.
-    if let Some(shown) = w.shown() {
+    if let Some(shown) = w.reading() {
         out.put(shown);
     }
-    let (mut seen, mut next) = (true, started + Duration::from_millis(120));
+    let mut next = started + Duration::from_millis(120);
     let mut first = true;
+    let mut icons = HashSet::new();
     loop {
+        let seen = w.view != View::Hidden;
         let wait = if seen { next.saturating_duration_since(Instant::now()) } else { Duration::from_secs(3600) };
-        let mut again = false;
         match inbox.recv_timeout(wait) {
             Err(RecvTimeoutError::Timeout) if seen => {
                 next = Instant::now() + EVERY;
@@ -1517,11 +1540,11 @@ fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
             }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) | Ok(Msg::Stop) => return,
-            Ok(Msg::Seen(is)) => {
-                if !is {
-                    w.cancel_jobs();
-                }
-                if is && !seen {
+            Ok(Msg::View(view)) => {
+                w.view = view;
+                if view != View::Page { w.cancel_jobs(); }
+                if view == View::Hidden { continue; }
+                if !seen {
                     // The tray went on writing while nobody was looking.
                     w.moment = None;
                     (w.history, w.judged) = (History::load(&w.home), None);
@@ -1529,16 +1552,13 @@ fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
                         w.request_jobs();
                     }
                     w.look();
-                    (next, again) = (Instant::now() + Duration::from_millis(300), true);
+                    next = Instant::now() + Duration::from_millis(300);
                 }
-                seen = is;
-                if !again {
-                    continue;
-                }
+                // Swapping between active views can use the last live sample right away.
             }
             Ok(Msg::Ask(how)) => how(&mut w),
             Ok(Msg::JobStopped(note)) => {
-                w.job_stopped(note, seen);
+                w.job_stopped(note, w.view == View::Page);
                 if !seen { continue; }
             }
             Ok(Msg::Did(did)) => {
@@ -1549,20 +1569,21 @@ fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
                 w.look();
             }
         }
-        if let Some(file) = &w.watch_file {
+        if w.view == View::Page && let Some(file) = &w.watch_file {
             w.watch = watch::read(file);
         }
-        if let Some(shown) = w.shown() {
-            let programs: Vec<String> = shown.rows.iter().filter_map(|r| r.program.clone()).collect();
+        if let Some(shown) = w.reading() {
+            let programs = match &shown {
+                Reading::Quick(_) => Vec::new(),
+                Reading::Page(page) => page.missing_icons(&icons),
+            };
             out.put(shown);
             if first {
                 // Loading the graphics driver's library takes longer than everything else here, so it waits until there's a page.
                 w.reader.open_card();
                 (first, next) = (false, Instant::now() + Duration::from_millis(200));
             }
-            for p in programs {
-                out.icon(p);
-            }
+            out.icons(programs, &mut icons);
         }
     }
 }
@@ -1570,34 +1591,28 @@ fn work(setup: Setup, inbox: Receiver<Msg>, out: Out) {
 /// Where the reading thread leaves things for the window's thread. The first page is ready before the window is.
 #[derive(Clone)]
 struct Out {
-    shown: Arc<Mutex<Option<Shown>>>,
+    shown: Arc<Mutex<Option<Reading>>>,
     ready: Arc<Condvar>,
     ui: Arc<Mutex<Option<Weak<DeskWindow>>>>,
-    icons: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Out {
-    fn put(&self, shown: Shown) {
+    fn put(&self, shown: Reading) {
         *self.shown.lock().expect("nothing panics holding it") = Some(shown);
         self.ready.notify_one();
         let Some(ui) = self.ui.lock().expect("nothing panics holding it").clone() else { return };
         let _ = steady::show(&ui, |ui| with(|t| t.take(&ui)));
     }
 
-    /// An app's picture, once each.
-    fn icon(&self, program: String) {
+    /// One delivery for all the new pictures in this sample.
+    fn icons(&self, programs: Vec<String>, tried: &mut HashSet<String>) {
+        if programs.is_empty() { return; }
         let ui = self.ui.lock().expect("nothing panics holding it").clone();
         let Some(ui) = ui else { return };
-        if !self.icons.lock().expect("nothing panics holding it").insert(program.clone()) {
-            return;
-        }
-        if let Some(pixels) = app_icon::of(&program) {
-            let _ = steady::show(&ui, move |ui| {
-                with(|t| {
-                    t.icons.borrow_mut().insert(program, pixels);
-                    t.lay_out(&ui);
-                })
-            });
+        let pictures: Vec<_> = programs.into_iter().filter(|p| tried.insert(p.clone()))
+            .filter_map(|p| app_icon::of(&p).map(|pixels| (p, pixels))).collect();
+        if !pictures.is_empty() {
+            let _ = steady::show(&ui, move |ui| with(|t| t.add_icons(&ui, pictures)));
         }
     }
 }
@@ -1624,8 +1639,7 @@ pub struct ThisPc {
     /// Which of the watch page's list is chosen.
     long: std::cell::Cell<usize>,
     windows_last: std::cell::Cell<bool>,
-    seen: RefCell<bool>,
-    quick: RefCell<bool>,
+    view: std::cell::Cell<View>,
     has_jobs: bool,
     /// What was on the right when he began to hold, or when he was asked. That's what gets ended, and nothing that has taken
     /// its place on the page.
@@ -1636,7 +1650,7 @@ impl ThisPc {
     /// Starts reading at once, so there's something to show by the time there's a window.
     pub fn start(home: PathBuf, watch_file: Option<PathBuf>, jobs_command: Vec<String>, has_jobs: bool, seen: bool) -> Rc<ThisPc> {
         let (tell, inbox) = channel();
-        let out = Out { shown: Arc::default(), ready: Arc::default(), ui: Arc::default(), icons: Arc::default() };
+        let out = Out { shown: Arc::default(), ready: Arc::default(), ui: Arc::default() };
         let setup = Setup { home, watch_file, jobs_command, tell: tell.clone() };
         let page = ThisPc {
             tell,
@@ -1647,8 +1661,7 @@ impl ThisPc {
             sized: RefCell::default(),
             long: std::cell::Cell::new(0),
             windows_last: std::cell::Cell::new(false),
-            seen: RefCell::new(seen),
-            quick: RefCell::new(false),
+            view: std::cell::Cell::new(if seen { View::Page } else { View::Hidden }),
             has_jobs,
             meant: RefCell::default(),
         };
@@ -1664,7 +1677,8 @@ impl ThisPc {
 
     fn begin(&self, setup: Setup, inbox: Receiver<Msg>) {
         let out = self.out.clone();
-        *self.worker.borrow_mut() = Some(thread::spawn(move || work(setup, inbox, out)));
+        let initial = self.view.get();
+        *self.worker.borrow_mut() = Some(thread::spawn(move || work(setup, inbox, out, initial)));
     }
 
     pub fn finish(&self) {
@@ -1675,21 +1689,13 @@ impl ThisPc {
     }
 
     /// Nothing is read while nobody can see it. The thread itself only starts the first time somebody can.
-    pub fn seen(&self, is: bool) {
-        if self.seen.replace(is) == is {
-            return;
-        }
-        if is && let Some((setup, inbox)) = LATER.with(|l| l.borrow_mut().take()) {
+    pub fn show_view(&self, visible: bool, quick: bool) {
+        let view = if !visible { View::Hidden } else if quick { View::Quick } else { View::Page };
+        if self.view.replace(view) == view { return; }
+        if visible && let Some((setup, inbox)) = LATER.with(|l| l.borrow_mut().take()) {
             return self.begin(setup, inbox);
         }
-        let _ = self.tell.send(Msg::Seen(is));
-    }
-
-    /// Quick in the wide layout has three tiles about the PC, so the same reader runs there too.
-    pub fn on_quick(&self, is: bool) {
-        if self.quick.replace(is) != is {
-            self.ask(move |w| w.on_quick = is);
-        }
+        let _ = self.tell.send(Msg::View(view));
     }
 
     fn ask(&self, how: impl FnOnce(&mut Work) + Send + 'static) {
@@ -1709,19 +1715,30 @@ impl ThisPc {
 
     /// The newest page there is.
     fn take(&self, ui: &DeskWindow) {
-        if let Some(shown) = self.out.shown.lock().expect("nothing panics holding it").take() {
-            // One that has ended, or that's a different one now, isn't what he's holding for.
-            let before = self.meant.borrow().clone().or_else(|| self.now.borrow().detail.clone());
-            if before.is_some_and(|b| !shown.detail.as_ref().is_some_and(|d| d.same(&b))) {
-                self.let_go(&ui.global::<Pc>());
+        let next = self.out.shown.lock().expect("nothing panics holding it").take();
+        match (self.view.get(), next) {
+            (View::Quick, Some(Reading::Quick(tiles))) => {
+                let pc = ui.global::<Pc>();
+                let says = tiles.says.into_iter().map(|(number, under)| TileWords { number: number.into(), under: under.into() });
+                fill(pc.get_tiles(), says.collect(), |m| pc.set_tiles(m));
             }
-            // The page picks another app by itself, and its Close is where the last one's was.
-            if shown.lost(&self.now.borrow()) {
-                crate::decided(ui);
-            }
-            *self.now.borrow_mut() = Rc::new(shown);
-            self.lay_out(ui);
+            (View::Page, Some(Reading::Page(shown))) => self.take_page(ui, *shown),
+            _ => {} // A result from the page just left.
         }
+    }
+
+    fn take_page(&self, ui: &DeskWindow, shown: Shown) {
+        // One that has ended, or that's a different one now, isn't what he's holding for.
+        let before = self.meant.borrow().clone().or_else(|| self.now.borrow().detail.clone());
+        if before.is_some_and(|b| !shown.detail.as_ref().is_some_and(|d| d.same(&b))) {
+            self.let_go(&ui.global::<Pc>());
+        }
+        // The page picks another app by itself, and its Close is where the last one's was.
+        if shown.lost(&self.now.borrow()) {
+            crate::decided(ui);
+        }
+        *self.now.borrow_mut() = Rc::new(shown);
+        self.lay_out(ui);
     }
 
     /// Something else is chosen, so nobody's holding or being asked any more.
@@ -1738,10 +1755,6 @@ impl ThisPc {
             return;
         }
         let pc = ui.global::<Pc>();
-        if let Some(tiles) = &s.tiles {
-            let says = tiles.says.iter().map(|(number, under)| TileWords { number: number.as_str().into(), under: under.as_str().into() });
-            fill(pc.get_tiles(), says.collect(), |m| pc.set_tiles(m));
-        }
         if pc.get_page() == "jobs" {
             Self::lay_out_jobs(&pc, &s);
             return;
@@ -1965,10 +1978,10 @@ impl ThisPc {
                 }.into(),
                 until_words: match (&late, end) {
                     _ if !running || group == 2 => String::new(),
-                    _ if j.paused() => "Paused, so not known".into(),
-                    (Some(over), Some(end)) => format!("{}, so it's {over} over", clock(end)),
+                    _ if j.paused() => String::new(),
+                    (Some(_), Some(end)) => clock(end),
                     (_, Some(end)) => clock(end),
-                    _ => "Not known. It didn't say how long it takes.".into(),
+                    _ => "No estimate".into(),
                 }.into(),
                 late: late.is_some() && !j.paused(),
                 state: state.into(),
@@ -2106,6 +2119,18 @@ impl ThisPc {
                 } else { format!("{full} {name} is first in line.").into() }
             })
         } else { SharedString::new() });
+        let heading = if !current {
+            summary.clone()
+        } else if let Some(held) = whole_pc_taken(&s.jobs, None) {
+            held.replacen("The whole PC is reserved", "PC reserved", 1).trim_end_matches('.').to_owned()
+        } else if load.memory().is_some_and(|(used, total)| used / total * 100. >= AIM.0) {
+            "PC load  ·  Memory full".into()
+        } else if load.cpu_utilization().is_some_and(|cpu| cpu >= AIM.1) {
+            "PC load  ·  CPU busy".into()
+        } else {
+            "PC load".into()
+        };
+        pc.set_jobs_heading(heading.into());
         pc.set_jobs_summary(summary.into());
         pc.set_jobs_full(full.into());
         pc.set_jobs_why(first.filter(|_| current && !told).map_or_else(String::new, |row| {
@@ -2395,6 +2420,36 @@ impl ThisPc {
         fill(pc.get_figures(), words(&figures), |m| pc.set_figures(m));
     }
 
+    /// Resolve placeholders against the current sample, since the list can move during extraction.
+    /// The graph, the selection, and the rest of the details haven't changed.
+    fn add_icons(&self, ui: &DeskWindow, pictures: Vec<(String, app_icon::Pixels)>) {
+        use slint::Model;
+        self.icons.borrow_mut().extend(pictures);
+        let pc = ui.global::<Pc>();
+        if self.view.get() != View::Page || pc.get_page() == "jobs" { return; }
+        let s = self.now.borrow().clone();
+        let ready = |kind, program: Option<&str>| self.plain(kind, program).is_empty();
+        let rows = pc.get_rows();
+        for (i, r) in s.rows.iter().enumerate() {
+            if ready(r.kind, r.program.as_deref()) && let Some(mut row) = rows.row_data(i) && !row.plain.is_empty() {
+                row.plain = "".into();
+                rows.set_row_data(i, row);
+            }
+        }
+        if let Some(then) = &s.then {
+            let rows = pc.get_then_rows();
+            for (i, (r, program)) in then.rows.iter().zip(&s.then_programs).enumerate() {
+                if ready(r.kind, program.as_deref()) && let Some(mut row) = rows.row_data(i) && !row.plain.is_empty() {
+                    row.plain = "".into();
+                    rows.set_row_data(i, row);
+                }
+            }
+        }
+        if let Some(d) = &s.detail && d.program.as_deref() == Some(pc.get_program().as_str()) && ready(d.kind, d.program.as_deref()) {
+            pc.set_plain("".into());
+        }
+    }
+
     /// "" when the app has a picture of its own, and otherwise which plain one to show.
     fn plain(&self, kind: Kind, program: Option<&str>) -> &'static str {
         match program {
@@ -2460,9 +2515,8 @@ impl ThisPc {
                 None => pc_paint::line(&d.line, if d.growing { now().colours.bad } else { now().colours.soft }, 2.0 * sc(), true, px(w), px(h)),
             })
         });
-        let px = pixels.clone();
-        on!(on_app_icon, |t, program, size, _version| {
-            let key = (program.to_string(), px(size));
+        on!(on_app_icon, |t, program, size| {
+            let key = (program.to_string(), size.round().clamp(1.0, 8000.0) as usize);
             if let Some(i) = t.sized.borrow().get(&key) {
                 return i.clone();
             }
@@ -2593,13 +2647,13 @@ impl ThisPc {
         }));
         on!(on_jobs_helpers_picked, |t| t.again());
         on!(on_jobs_stop, |t, id| {
-            if *t.seen.borrow() && t.page() == "jobs" {
+            if t.view.get() == View::Page && t.page() == "jobs" {
                 let id = id.to_string();
                 t.ask(move |w| w.stop_selected_job(&id));
             }
         });
         on!(on_jobs_refresh, |t| {
-            if *t.seen.borrow() && t.page() == "jobs" {
+            if t.view.get() == View::Page && t.page() == "jobs" {
                 t.ask(Work::request_jobs);
             }
         });
@@ -2626,6 +2680,7 @@ impl ThisPc {
     }
 
     fn again(&self) {
+        if self.view.get() != View::Page { return; }
         let ui = self.out.ui.lock().expect("nothing panics holding it").clone();
         if let Some(ui) = ui.and_then(|u| u.upgrade()) {
             self.lay_out(&ui);
@@ -2653,7 +2708,7 @@ impl ThisPc {
             pc.set_stopping(false);
             pc.set_long_from(0);
         });
-        let seen = *self.seen.borrow();
+        let seen = self.view.get() == View::Page;
         self.ask(move |work| {
             if work.jobs_view == JobsView::Jobs && !jobs || view == JobsView::Hidden {
                 work.cancel_jobs();
@@ -2763,7 +2818,7 @@ fn job_facts(job: JobRow, start: LaterRow, later: bool, extra: bool) -> slint::M
         add(&job.reserved_field, &held);
         add("Using", &job.using_words);
         add("Usually", &job.usual);
-        if job.late || job.progress < 0.0 { add("Until", &job.until_words); }
+        if job.late || job.progress < 0.0 { add(if job.late { "Due" } else { "Finish" }, &job.until_words); }
     }
     slint::ModelRc::new(slint::VecModel::from(rows))
 }
@@ -3290,6 +3345,7 @@ mod tests {
         assert_eq!(pc.get_jobs_memory(), "3.6 of 32 GB set aside");
         assert_eq!(pc.get_jobs_memory_use(), "62% in use, and the aim is 85 to 90%");
         assert_eq!(pc.get_jobs_full(), "The PC is full, with its processor 100% busy.");
+        assert_eq!(pc.get_jobs_heading(), "PC load  ·  CPU busy");
         assert_eq!(pc.get_jobs_summary(), "1 job is running and 1 is waiting.");
         assert_eq!(pc.get_jobs_why(), "Archive export needs 8.0 GB of memory and only 5.0 GB is free.");
         assert_eq!(pc.get_jobs_cpu(), "100% busy");
@@ -3562,6 +3618,108 @@ mod tests {
             assert!(!w.shown().unwrap().tabs[1].is_empty());
             assert_eq!(w.seconds.moments.len(), 1);
         });
+    }
+
+    #[cfg(feature = "try")]
+    #[test]
+    fn quick_and_running_handover_keeps_samples_and_rejects_late_layouts() {
+        let home = crate::stand_ins();
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let pc = ui.global::<Pc>();
+        let desk = ui.global::<crate::Desk>();
+        let wide = ui.global::<crate::Wide>();
+        let page = ThisPc::start(home, None, vec![], false, false);
+        // Leave the event loop disconnected. Take each delivery on this test thread.
+        let receive = |quick| {
+            let slot = page.out.shown.lock().unwrap();
+            let (mut slot, timeout) = page.out.ready.wait_timeout_while(slot, Duration::from_secs(3), |r| {
+                !matches!((quick, r), (true, Some(Reading::Quick(_))) | (false, Some(Reading::Page(_))))
+            }).unwrap();
+            assert!(!timeout.timed_out());
+            slot.take().unwrap()
+        };
+        desk.set_top(6);
+        wide.set_on(true);
+        page.show_view(true, true);
+        let first = receive(true);
+        let Reading::Quick(tiles) = &first else { unreachable!() };
+        assert!(!tiles.says[0].0.is_empty());
+        assert!(tiles.says[1].0.is_empty());
+        *page.out.shown.lock().unwrap() = Some(first);
+        page.take(&ui);
+        assert_eq!(pc.get_tiles().row_count(), 3);
+        assert_eq!(pc.get_rows().row_count(), 0);
+        let late = receive(true);
+        let Reading::Quick(tiles) = &late else { unreachable!() };
+        assert!(!tiles.says[1].0.is_empty());
+        desk.set_top(1);
+        page.show_view(true, false);
+        let full = receive(false);
+        *page.out.shown.lock().unwrap() = Some(late);
+        page.take(&ui);
+        assert!(pc.get_tiles().row_data(1).unwrap().number.is_empty());
+        *page.out.shown.lock().unwrap() = Some(full);
+        page.take(&ui);
+        assert!(pc.get_rows().row_count() > 0);
+        assert!(!pc.get_tabs().row_data(1).unwrap().is_empty());
+        let version = pc.get_version();
+        desk.set_panel("setup".into());
+        assert!(ui.get_under_settings());
+        page.show_view(!ui.get_under_settings(), false);
+        let (check, answer) = channel();
+        page.ask(move |w| check.send(w.reading().is_none() && !w.jobs_needed()).unwrap());
+        assert!(answer.recv_timeout(Duration::from_secs(2)).unwrap());
+        page.take(&ui);
+        assert_eq!(pc.get_version(), version);
+        wide.set_on(false);
+        assert!(!ui.get_under_settings());
+        page.show_view(!ui.get_under_settings(), false);
+        let late = receive(false);
+        page.show_view(true, true);
+        let quick = receive(true);
+        *page.out.shown.lock().unwrap() = Some(late);
+        page.take(&ui);
+        assert_eq!(pc.get_version(), version);
+        *page.out.shown.lock().unwrap() = Some(quick);
+        page.take(&ui);
+        assert!(!pc.get_tiles().row_data(1).unwrap().number.is_empty());
+        page.finish();
+    }
+
+    #[cfg(feature = "try")]
+    #[test]
+    fn arriving_icons_only_replace_matching_placeholders() {
+        let home = crate::stand_ins();
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let pc = ui.global::<Pc>();
+        let page = ThisPc::start(home, None, vec![], false, false);
+        page.view.set(View::Page);
+        on_stand_ins(|w, _, _| {
+            let mut s = w.shown().unwrap();
+            for (i, r) in s.rows.iter_mut().take(3).enumerate() {
+                r.program = Some(format!("app{i}"));
+                r.kind = if i == 2 { Kind::Shared } else { Kind::App };
+            }
+            let detail = s.detail.as_mut().unwrap();
+            detail.kind = Kind::App;
+            detail.program = Some("app0".into());
+            page.take_page(&ui, s);
+        });
+        let version = pc.get_version();
+        let plain = |i| pc.get_rows().row_data(i).unwrap().plain;
+        assert_eq!(plain(0), "app");
+        assert_eq!(pc.get_plain(), "app");
+        let icon = || app_icon::Pixels { size: 1, rgba: vec![0; 4] };
+        page.add_icons(&ui, vec![("app0".into(), icon()), ("app2".into(), icon()), ("gone".into(), icon())]);
+        assert!(plain(0).is_empty() && pc.get_plain().is_empty());
+        assert_eq!(plain(1), "app");
+        assert_eq!(plain(2), "lock");
+        assert_eq!(pc.get_version(), version);
+        let mut history = Shown::default();
+        history.then_programs = vec![Some("closed".into()), None, Some("known".into())];
+        assert_eq!(history.missing_icons(&HashSet::from(["known".into()])), ["closed"]);
     }
 
     thread_local! {

@@ -61,7 +61,9 @@ export component Rail inherits Rectangle {
         fill: transparent;
         label: "Rocker menu";
         clicked => { Desk.wide-menu = !Desk.wide-menu; }
-        Image { width: root.low ? 44px : 50px; height: self.width; source: Theme.mark(-1, -1, self.width, Theme.version); }
+        Image { x: 8px; width: 36px; height: self.width; source: Theme.mark(-1, -1, self.width, Theme.version); }
+        W { x: 49px; width: 50px; height: parent.height; text: "Menu"; font-size: 20px; accessible-role: none; }
+        Icon { x: 99px; size: 19px; shape: "M6 9l6 6 6 -6"; }
     }
     VerticalLayout {
         x: 12px;
@@ -107,18 +109,19 @@ export component RailMenu inherits Rectangle {
             for one in [
                 { what: "map", text: "Map", shape: "M9 3L3 6V21L9 18L15 21L21 18V3L15 6L9 3ZM9 3V18M15 6V21", there: Desk.has-pc-map },
                 { what: "library", text: "Library", shape: "M4 4H8V20H4ZM8 4H12V20H8ZM13 5L17 4L21 19L17 20Z", there: Desk.has-library },
+                { what: "roadmap", text: "Roadmap", shape: I.list, there: Desk.has-roadmap },
+                { what: "calendar", text: "Calendar", shape: I.calendar, there: Desk.has-calendar },
                 { what: "size", text: Desk.zoomed ? "Make the window smaller" : "Fill the screen", shape: I.app, there: true },
                 { what: "small", text: "Minimize", shape: "M5 12h14", there: true },
                 { what: "close", text: "Hide", shape: I.close, there: true },
                 { what: "quit", text: "Exit Rocker", shape: I.power, there: true },
             ]: Tap {
-                height: !one.there ? 0px : one.what == "quit" ? 92px : 68px;
+                height: !one.there ? 0px : one.what == "quit" ? 92px : Desk.has-calendar ? 64px : 68px;
                 visible: one.there;
                 label: one.text;
                 clicked => {
                     Desk.wide-menu = false;
-                    if (one.what == "map") { Desk.open-pc-map(false); }
-                    else if (one.what == "library") { Desk.open-pc-map(true); }
+                    if (one.what == "map" || one.what == "library" || one.what == "roadmap" || one.what == "calendar") { Desk.open-pc-map(one.what); }
                     else { Desk.window-do(one.what); }
                 }
                 Icon { x: 20px; size: 28px; shape: one.shape; }
@@ -305,7 +308,7 @@ component WideTab inherits Press {
 export component WideTabs inherits HorizontalLayout {
     spacing: 10px;
     alignment: start;
-    WideTab { text: "Whole desk"; on: Desk.selected == 0; clicked => { Desk.select(0); } }
+    WideTab { text: Desk.private-build ? "Whole desk" : "Devices"; on: Desk.selected == 0; clicked => { Desk.select(0); if (!Desk.private-build) { Desk.controls-open = false; } } }
     for t[i] in ["Keyboard", "Mousemat", "Motherboard", "Mouse", "Memory"]: WideTab {
         text: t;
         device: Desk.devices[i];

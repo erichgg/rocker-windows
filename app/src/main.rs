@@ -23,6 +23,7 @@ mod health;
 const HELP: &str = "\
 rocker-cli: Windows desktop tools, lighting, and mouse settings.
 
+  rocker-cli devices                list connected input and lighting devices without sending commands
   rocker-cli status                 report status (private builds also read devices)
   rocker-cli status --json          report settings and tray state without reading devices
   rocker-cli status --json --check TOOL   also run a diagnostic (pc, search, clipboard, mic, volume, disk, apps, all)
@@ -228,6 +229,11 @@ fn usage(e: &Error) -> ExitCode {
 
 fn run(engine: &Engine, command: &str, mut args: Args) -> Result<bool> {
     match command {
+        "devices" => {
+            args.end()?;
+            list_devices();
+            Ok(true)
+        }
         "status" => {
             let json = args.flag("--json");
             let check = args.value("--check")?;
@@ -390,11 +396,25 @@ fn this_pc(parts: bool) -> Result<()> {
     Ok(())
 }
 
+fn list_devices() -> Vec<desk_control::hid::Peripheral> {
+    let attached = desk_control::hid::connected();
+    for device in &attached {
+        let controls = if device.control == 0 { "Windows" } else { "Rocker" };
+        println!("{}: {} ({controls})", device.kind, device.name);
+    }
+    if attached.is_empty() { println!("No accessible HID devices found."); }
+    attached
+}
+
 fn status(engine: &Engine) {
+    let attached = list_devices();
     let (lights, mouse) = engine.devices();
     for (id, state) in lights {
         let name = id.name();
         match state {
+            Err(Error::NotFound(_)) if !attached.iter().any(|d| d.control == match id {
+                LightId::Keyboard => 1, LightId::Mousemat => 2, LightId::Board => 3, LightId::Ram => 5,
+            }) => (),
             Err(e) => println!("{name}: {e}"),
             Ok(s) => {
                 let doing = match (&s.light, &s.note) {
@@ -403,11 +423,13 @@ fn status(engine: &Engine) {
                     (None, Some(note)) => note.clone(),
                     (None, None) => "nothing sent from here yet".into(),
                 };
-                println!("{name}: firmware {}, {doing}", s.firmware);
+                if s.firmware.is_empty() { println!("{name}: {doing}"); }
+                else { println!("{name}: firmware {}, {doing}", s.firmware); }
             }
         }
     }
     match mouse {
+        Err(Error::NotFound(_)) if !attached.iter().any(|d| d.control == 4) => (),
         Err(e) => println!("mouse: {e}"),
         Ok(m) => {
             let mode = match m.mode {

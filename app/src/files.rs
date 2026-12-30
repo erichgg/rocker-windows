@@ -45,31 +45,56 @@ pub fn ask(save_as: Option<&str>, then: impl FnOnce(PathBuf) + Send + 'static) {
     });
 }
 
-/// The optional PC map lives beside the other per-user programs. Tests
-/// only check their own folder, even when PC map really is installed.
+/// Public Rocker only starts its own companion. The separate per-user
+/// installation belongs to the private build. Fixtures stay in their folder.
 pub fn pc_map() -> Option<PathBuf> {
-    let root = fake::folder().or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
-    let exe = root.join(r"Programs\PC map\PC map.exe");
+    let exe = if desk_control::PRIVATE_BUILD {
+        let root = fake::folder().or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
+        root.join(r"Programs\PC map\PC map.exe")
+    } else if let Some(root) = fake::folder() {
+        root.join("Rocker Map.exe")
+    } else {
+        std::env::current_exe().ok()?.with_file_name("Rocker Map.exe")
+    };
     (exe.is_absolute() && exe.is_file()).then_some(exe)
 }
 
-/// Whether the installed map can open on its library. Its installer leaves this file once it can.
+/// All four views ship together. Only the optional standalone app needs ready files.
+fn supports(exe: &std::path::Path, marker: &str) -> bool {
+    !desk_control::PRIVATE_BUILD || exe.with_file_name(marker).is_file()
+}
+
+pub fn calendar() -> bool {
+    !desk_control::PRIVATE_BUILD && pc_map().is_some()
+}
+
 pub fn library() -> bool {
-    pc_map().is_some_and(|exe| exe.with_file_name("library.ready").is_file())
+    pc_map().is_some_and(|exe| supports(&exe, "library.ready"))
+}
+
+pub fn roadmap() -> bool {
+    pc_map().is_some_and(|exe| supports(&exe, "roadmap.ready"))
 }
 
 /// Check again at the click in case it's been removed since the window opened.
 /// A second start brings its own window back to the front, on the view it was asked for.
-pub fn open_pc_map(library: bool) -> std::io::Result<bool> {
+pub fn open_pc_map(view: &str) -> std::io::Result<bool> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let Some(exe) = pc_map() else { return Ok(false) };
+    let (arg, note) = match view {
+        "map" => (None, "open PC map"),
+        "library" if supports(&exe, "library.ready") => (Some("--library"), "open Library"),
+        "roadmap" if supports(&exe, "roadmap.ready") => (Some("--roadmap"), "open Roadmap"),
+        "calendar" if !desk_control::PRIVATE_BUILD => (Some("--calendar"), "open Calendar"),
+        _ => return Ok(true), // The program remains, but this view is no longer available.
+    };
     if let Some(folder) = fake::folder() {
-        fake::note(&folder, if library { "open Library" } else { "open PC map" });
+        fake::note(&folder, note);
         return Ok(true);
     }
     desk_control::running_map::may_take_front(&exe);
-    match Command::new(exe).args(library.then_some("--library")).creation_flags(0x0800_0000)
+    match Command::new(exe).args(arg).creation_flags(0x0800_0000)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

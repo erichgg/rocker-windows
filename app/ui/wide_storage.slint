@@ -32,8 +32,10 @@ component DiskChart inherits Rectangle {
         colour: Disk.reading && root.slow ? T.soft : T.ink;
         text: Disk.reading && root.slow ? "Still reading saved scans." : Disk.reading && root.n == 0 ? "" : Disk.chart-heading;
         accessible-role: text;
-        accessible-label: self.text;
+        accessible-label: Disk.reading ? self.text : Disk.sentence;
         accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;
+        hover := TouchArea { }
+        Tipped { pointed: hover.has-hover; tip: Disk.sentence; }
     }
     beside := HorizontalLayout {
         x: parent.width - self.width - 34px;
@@ -103,7 +105,7 @@ component DiskChart inherits Rectangle {
                 background: T.graph[b.tint];
                 opacity: Disk.part < 0 || Disk.part == k ? 1 : 0.55;
             }
-            if i == Disk.from: Rectangle {
+            if col.last: Rectangle {
                 x: -4px;
                 y: root.bars-h - self.height + 2px;
                 width: parent.width + 8px;

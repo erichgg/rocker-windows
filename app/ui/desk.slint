@@ -35,6 +35,7 @@ export global Parts {
     }
 }
 
+export struct Peripheral { name: string, kind: string, control: int }
 export struct Device {
     name: string,
     kind: string,
@@ -77,6 +78,13 @@ export struct Change {
 }
 
 export global Desk {
+    // A separate list preserves the slot numbers in saved lighting profiles.
+    in property <[Peripheral]> connected;
+    in property <bool> scanning;
+    in property <bool> scanned;
+    in-out property <bool> controls-open;
+    callback discover();
+    callback device-settings(string);
     // Keyboard, mousemat, board, and mouse.
     in property <[Device]> devices: [{}, {}, {}, {}];
     // 0 is every light together, then the three lights, and 4 is the mouse.
@@ -150,7 +158,9 @@ export global Desk {
     in property <bool> apps-page;
     in property <bool> has-pc-map;
     in property <bool> has-library;
-    callback open-pc-map(library: bool);
+    in property <bool> has-roadmap;
+    in property <bool> has-calendar;
+    callback open-pc-map(view: string);
     callback windows-startup();
     // Whether Ctrl+Shift+Esc opens This PC, and whether this copy has what that takes.
     in property <bool> can-take-over;

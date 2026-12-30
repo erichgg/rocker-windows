@@ -7,6 +7,7 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::*;
+use windows_sys::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROP_TYPE_GUID};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::*;
@@ -78,9 +79,13 @@ impl Drop for Handle {
 
 /// Every HID collection on the PC.
 pub fn enumerate() -> Vec<HidInfo> {
-    if let Some(stand_ins) = fake::enumerate() {
-        return stand_ins;
-    }
+    if let Some(stand_ins) = fake::enumerate() { return stand_ins; }
+    present(|h, _, _| h)
+}
+
+// Only the inventory asks for labels and groups. Normal lighting and mouse reads
+// still just need the report descriptors.
+fn present<T>(mut keep: impl FnMut(HidInfo, HDEVINFO, &SP_DEVINFO_DATA) -> T) -> Vec<T> {
     let mut out = Vec::new();
     unsafe {
         let mut guid = std::mem::zeroed();
@@ -103,13 +108,14 @@ pub fn enumerate() -> Vec<HidInfo> {
             let mut buf = vec![0u64; (need as usize).div_ceil(8).max(1)];
             let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
             (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-            if SetupDiGetDeviceInterfaceDetailW(set, &data, detail, need, null_mut(), null_mut()) == 0 {
+            let mut node = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..std::mem::zeroed() };
+            if need < 6 || SetupDiGetDeviceInterfaceDetailW(set, &data, detail, need, null_mut(), &mut node) == 0 {
                 continue;
             }
             let units = std::slice::from_raw_parts((buf.as_ptr() as *const u8).add(4) as *const u16, (need as usize - 4) / 2);
             let mut path: Vec<u16> = units.iter().copied().take_while(|&c| c != 0).collect();
             path.push(0);
-            out.extend(describe(path));
+            if let Some(h) = describe(path) { out.push(keep(h, set, &node)); }
         }
         SetupDiDestroyDeviceInfoList(set);
     }
@@ -126,8 +132,9 @@ fn describe(path: Vec<u16>) -> Option<HidInfo> {
             return None;
         }
         let mut caps: HIDP_CAPS = std::mem::zeroed();
-        HidP_GetCaps(parsed, &mut caps);
+        let status = HidP_GetCaps(parsed, &mut caps);
         HidD_FreePreparsedData(parsed);
+        if status != HIDP_STATUS_SUCCESS { return None }
         Some(HidInfo {
             path,
             vid: attrs.VendorID,
@@ -142,6 +149,9 @@ fn describe(path: Vec<u16>) -> Option<HidInfo> {
 }
 
 /// Feature reports over a zero-access handle, so keyboard and mouse collections open too.
+mod inventory;
+pub use inventory::{connected, Peripheral};
+
 struct Feature {
     handle: Handle,
     len: usize,

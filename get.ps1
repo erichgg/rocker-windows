@@ -19,10 +19,18 @@
         Invoke-WebRequest $file[0].browser_download_url -OutFile $zip -UseBasicParsing
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $file[0].digest.Substring(7)) { throw "The download doesn't match its SHA-256 hash. Nothing was installed. Try again." }
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $folder 'rocker')
+        # The new source can be available before the matching release becomes latest.
+        $hasMap = Test-Path -LiteralPath (Join-Path $folder 'rocker\app\target\release\Rocker Map.exe') -PathType Leaf
+        if (-not $hasMap -and [version]($name -replace '^rocker-windows-|-x64\.zip$', '') -ge [version]'0.5.0') {
+            throw 'This download is missing Rocker Map. Nothing was installed.'
+        }
         # A 32-bit PowerShell would put it in the wrong Program Files, so this asks for the 64-bit one.
         $system = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
         & "$env:SystemRoot\$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $folder 'rocker\app\install.ps1') -NoBuild | Out-Host
-        if ($LASTEXITCODE -eq 0) { Write-Host "Rocker is ready. It's by the clock and in the Start menu." }
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Rocker is ready. It's by the clock and in the Start menu."
+            if ($hasMap) { Write-Host 'Find Map, Library, Roadmap, and Calendar in Rocker or the Start menu.' }
+        }
         elseif ($LASTEXITCODE -eq 4) { Write-Host 'Rocker is installed, but one part of it needs a look. It says which above.' }
         else { throw "Rocker wasn't installed. The lines above say why. Put that right, then paste the same line again." }
     } finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }

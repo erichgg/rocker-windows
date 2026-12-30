@@ -2,6 +2,10 @@
 
 Rocker's own source is licensed under [GPL-3.0-only](LICENSE). The notices below cover third-party material in this source package. Cargo fetches external libraries at build time using the versions in the lockfiles, including [app/Cargo.lock](app/Cargo.lock). Rocker uses Slint under its GPL-3.0-only option.
 
+## Rocker Map
+
+Map includes the [Loupe licence](map/LOUPE-LICENSE), the [Templum licence](map/app/src/templum/LICENSE), and [Lucide's icon notice](map/app/ui/library-icons.slint). The [Map lockfile](map/Cargo.lock) lists its Rust dependencies. The Windows package includes their notices in NOTICES.txt.
+
 ## Fonts and icons
 
 - **Barlow Regular and SemiBold** carry the [SIL Open Font License 1.1](app/brand/font/OFL.txt). Copyright 2017 The Barlow Project Authors.

@@ -4,7 +4,7 @@
 
 import { T, I, Icon, Tip, Wide } from "parts.slint";
 import { Finder, SearchRow, Kid, Use, RecentFile } from "pickers.slint";
-import { W, WSoft, WBold, WHead, Tap, BigBtn } from "touch.slint";
+import { EdgeField, W, WSoft, WBold, WHead, Tap, BigBtn } from "touch.slint";
 
 // Lucide icons (ISC licence) used on Search (file and moon for Sleep).
 global SearchMarks {
@@ -642,13 +642,13 @@ export component WideSearch inherits Rectangle {
         accessible-role: list;
         accessible-label: "Rocker Start and search";
 
-        // Large 92px touch search box, matching rocker-edge-search.png.
+        // Keep results and pinned apps below the shared touch field.
         search-box := Rectangle {
             x: 34px;
-            y: 26px;
+            y: EdgeField.top;
             width: parent.width - 68px;
-            height: 92px;
-            border-radius: 18px;
+            height: EdgeField.box;
+            border-radius: EdgeField.corner;
             background: T.ctl;
             border-width: search-input.has-focus ? 2px : 0px;
             border-color: T.ink;
@@ -663,23 +663,23 @@ export component WideSearch inherits Rectangle {
             }
 
             Icon {
-                x: 28px;
-                size: 38px;
+                x: EdgeField.inset;
+                size: EdgeField.glyph;
                 shape: I.search;
                 colour: T.soft;
             }
 
             if Finder.typed == "" && search-input.preedit-text == "": WSoft {
-                x: 84px;
+                x: EdgeField.text-x;
                 width: search-right.x - self.x - 14px;
                 height: 100%;
-                font-size: 32px;
+                font-size: EdgeField.letters;
                 text: "Apps, files, settings, or a sum";
                 accessible-role: none;
             }
 
             Rectangle {
-                x: 84px;
+                x: EdgeField.text-x;
                 y: 0px;
                 width: search-right.x - self.x - 14px;
                 height: 100%;
@@ -694,7 +694,7 @@ export component WideSearch inherits Rectangle {
                     single-line: true;
                     text-cursor-width: Finder.asking-clear ? 0px : 1px;
                     vertical-alignment: center;
-                    font-size: 32px;
+                    font-size: EdgeField.letters;
                     color: T.ink;
                     selection-background-color: T.hot;
                     selection-foreground-color: T.on-hot;

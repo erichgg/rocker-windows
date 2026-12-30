@@ -96,8 +96,18 @@ jobs:
               Say (Test-Path -LiteralPath $program) "$($When): the program is in Program Files"
               $version = (& "$env:ProgramFiles\Rocker\rocker-cli.exe" --version) -join ' '
               Say ($version -match '\d+\.\d+\.\d+') "$($When): it says it's $version"
-              if ($version -match '0\.4\.0') {
+              if ($version -match '(\d+\.\d+\.\d+)' -and [version]$Matches[1] -ge [version]'0.4.0') {
                   Say (Test-Path -LiteralPath "$env:ProgramFiles\Rocker\rocker-dock.exe") "the optional taskbar is installed"
+              }
+              if ($When -ne 'the older release' -and [version]$env:TAG.TrimStart('v') -ge [version]'0.5.0') {
+                  $map = "$env:ProgramFiles\Rocker\Rocker Map.exe"
+                  Say (Test-Path -LiteralPath $map) "$($When): Rocker Map is installed"
+                  $shell = New-Object -ComObject WScript.Shell
+                  foreach ($view in 'Map','Library','Roadmap','Calendar') {
+                      $link = $shell.CreateShortcut("$start\Rocker $view.lnk")
+                      $arg = if ($view -eq 'Map') { '' } else { "--$($view.ToLowerInvariant())" }
+                      Say ($link.TargetPath -eq $map -and $link.Arguments -ceq $arg) "$($When): the $view shortcut opens its own view"
+                  }
               }
               $listed = Get-ItemProperty $entry -ErrorAction SilentlyContinue
               Say ($listed.DisplayName -eq 'Rocker') "$($When): Installed apps lists $($listed.DisplayName) $($listed.DisplayVersion)"
@@ -112,6 +122,7 @@ jobs:
               cmd /c $line | Out-Host
               Say ($LASTEXITCODE -eq 0) "removing it ended with $LASTEXITCODE"
               Say (-not (Test-Path -LiteralPath $program)) 'the program is gone'
+              Say (-not (Test-Path -LiteralPath "$env:ProgramFiles\Rocker\Rocker Map.exe")) 'the Map companion is gone'
               Say (-not (Test-Path $entry)) "Installed apps doesn't list it"
               Say (-not (Get-ScheduledTask Rocker -ErrorAction SilentlyContinue)) 'the sign-in task is gone'
               Say (-not (Test-Path $start)) "it's gone from the Start menu"

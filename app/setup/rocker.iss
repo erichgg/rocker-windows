@@ -1,5 +1,5 @@
 ; Rocker-Setup.exe: the same programs and the same installer as the ZIP, in one file to double-click. Made with Inno Setup 6.7.
-;   ISCC /DVersion=0.4.0 /DFrom=<the unpacked x64 ZIP> /O<folder> app\setup\rocker.iss
+;   ISCC /DVersion=0.5.0 /DFrom=<the unpacked x64 ZIP> /O<folder> app\setup\rocker.iss
 ; It installs nothing by itself. It unpacks to a temporary folder and runs app\install.ps1, which asks Windows once, adds Rocker
 ; to Installed apps, and takes care of updates and removal. So this has no uninstaller of its own.
 ; Without a person: Rocker-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES. It ends with 0 when Rocker is installed, and with something
@@ -40,12 +40,13 @@ WizardReady=Install Rocker {#Version}
 ReadyLabel1=Free and open source.
 ReadyLabel2b=Click Install. Windows will ask if Windows PowerShell can make changes. Choose Yes. If you have Rocker already, this updates it and keeps your settings.
 FinishedHeadingLabel=Rocker is installed
-FinishedLabelNoIcons=Rocker is by the clock and in the Start menu. To remove it, use Installed apps in Windows Settings.
+FinishedLabelNoIcons=Rocker is by the clock. Find Map, Library, Roadmap, and Calendar in Rocker or the Start menu. To remove it, use Installed apps in Windows Settings.
 
 [Files]
 Source: "{#From}\app\target\release\rocker.exe"; Flags: dontcopy
 Source: "{#From}\app\target\release\rocker-cli.exe"; Flags: dontcopy
 Source: "{#From}\app\target\release\rocker-dock.exe"; Flags: dontcopy
+Source: "{#From}\app\target\release\Rocker Map.exe"; Flags: dontcopy
 Source: "{#From}\app\install.ps1"; Flags: dontcopy
 Source: "{#From}\app\brand\font\OFL.txt"; Flags: dontcopy
 Source: "{#From}\LICENSE"; DestName: "LICENSE.txt"; Flags: dontcopy
@@ -155,6 +156,7 @@ begin
       Put('rocker.exe', 'app\target\release');
       Put('rocker-cli.exe', 'app\target\release');
       Put('rocker-dock.exe', 'app\target\release');
+      Put('Rocker Map.exe', 'app\target\release');
       Put('OFL.txt', 'app\brand\font');
       Put('install.ps1', 'app');
       repeat

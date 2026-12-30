@@ -70,11 +70,16 @@ pub struct Aura {
 /// The direct-mode number shared by the two 12V headers.
 const FIXED: u8 = 0x04;
 
+pub(crate) fn supports(h: &HidInfo) -> bool {
+    h.vid == 0x0B05 && h.pid == 0x19AF && h.page == 0xFF72
+        && h.input_len >= 64 && h.output_len >= 65
+}
+
 impl Aura {
     pub fn open(hids: &[HidInfo]) -> Result<Aura> {
         let info = hids
             .iter()
-            .find(|h| h.vid == 0x0B05 && h.pid == 0x19AF && h.page == 0xFF72)
+            .find(|h| supports(h))
             .ok_or_else(|| Error::NotFound("the board's Aura controller wasn't found".into()))?;
         Aura::with_port(hid::open_stream(info)?)
     }

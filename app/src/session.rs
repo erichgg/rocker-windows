@@ -238,7 +238,7 @@ impl Session {
             (a.firmware.clone(), Kind::Board(a, false))
         } else if id == LightId::Ram {
             let r = ram().ok_or_else(no_helper)?;
-            ("AUDA0-E6K5-0101".into(), Kind::Ram(r)) // the only chip the helper goes on for
+            (String::new(), Kind::Ram(r)) // The helper does not report a firmware version.
         } else {
             let r = Razer::open(id, hids)?;
             (r.firmware()?, Kind::Razer(r))

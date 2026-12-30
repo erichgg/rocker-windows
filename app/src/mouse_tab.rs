@@ -143,7 +143,7 @@ impl MouseTab {
             Some(Err(_)) => ("Not answering".into(), "not answering"),
         };
         let gone = matches!(self.state, Some(Err(Error::NotFound(_))));
-        Device { name: "G502 X".into(), kind: "mouse".into(), state: state.into(), gone, wrong: wrong.into(), ..Default::default() }
+        Device { name: if gone { "Mouse" } else { "G502 X" }.into(), kind: "mouse".into(), state: state.into(), gone, wrong: wrong.into(), ..Default::default() }
     }
 
     fn changes(&self, name: impl Fn(usize) -> SharedString) -> Vec<Change> {

@@ -83,6 +83,19 @@ def check(folder):
         version = json.loads(run(cli, "--version", "--json"))
         if version["name"] != "Rocker" or not version["version"]:
             raise ValueError("Missing Rocker version")
+        # A different desk, with no recognised vendor protocol. Listing it must
+        # report the actual device types without sending any device commands.
+        marker = home / "other-inputs"
+        marker.touch()
+        names = run(cli, "devices")
+        marker.unlink()
+        for kind in ("Keyboard", "Mouse", "Touchscreen", "Lighting"):
+            if f"{kind}: {kind} (Windows)" not in names:
+                raise ValueError(f"Did not identify the {kind} fixture")
+        if any(s in names for s in ("G502", "Z790", "BlackWidow", "Goliathus", "AUDA0", "not found")):
+            raise ValueError("Device discovery assumed a different computer")
+        if (home / "sent.log").exists() and (home / "sent.log").stat().st_size:
+            raise ValueError("An unrecognised device received a command")
         status = json.loads(run(cli, "status", "--json"))
         if not status["ok"] or not status["tools"]["mic"] or status["tools"]["search"]:
             raise ValueError("Wrong profile")

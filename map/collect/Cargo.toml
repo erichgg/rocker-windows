@@ -1,0 +1,22 @@
+[package]
+name = "collect"
+version = "0.1.0"
+edition.workspace = true
+license = "GPL-3.0-only"
+publish.workspace = true
+
+[dependencies]
+# The map, typed queue replies and the small existing data records.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Local calendar dates in backup receipts, UTC in T3 and git.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Match a local check to the exact pack checksum list it covered.
+sha2 = "0.11"
+# Native read-only SQLite, process start time, file sharing and resource counters.
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+  "Win32_Networking_WinHttp", "Win32_NetworkManagement_IpHelper", "Win32_Security_Credentials",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading",
+] }

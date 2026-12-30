@@ -754,12 +754,6 @@ impl Editor {
         }
     }
 
-    /// The tray's own window took new keys for the sound output, and saved them.
-    pub fn output_keys(&self, ui: &DeskWindow, keys: Option<String>) {
-        ui.global::<Desk>().set_output_keys(keys.as_deref().unwrap_or_default().into());
-        self.settings.borrow_mut().output_keys = keys;
-    }
-
     pub fn flip(&self, ui: &DeskWindow, which: &str) {
         let pick = |which: &str| -> fn(&mut Settings) -> &mut bool {
             match which {
@@ -1133,7 +1127,12 @@ impl Editor {
         desk.set_settings_edition(desk.get_settings_edition().wrapping_add(1));
         match settings {
             // The window is ahead of the file, or he's in the middle of a change.
-            Ok(_) if edits < self.edits.get() || self.hold.borrow().is_some() => {}
+            Ok(s) if edits < self.edits.get() || self.hold.borrow().is_some() => {
+                // Only the tray changes this shortcut. A local edit can defer the rest of
+                // the file indefinitely, so accept the tray's change even during a drag.
+                desk.set_output_keys(s.output_keys.as_deref().unwrap_or_default().into());
+                self.settings.borrow_mut().output_keys = s.output_keys;
+            }
             Ok(s) => {
                 // After a failure the file still has the colour before it. That isn't news, and it isn't what the sticks show.
                 let filed = self.filed.replace(s.last.get(LightId::Ram).cloned());
@@ -1159,6 +1158,51 @@ mod tests {
     use super::*;
 
     const WHILE: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn settings_ticks_never_wait_for_a_locked_file_or_a_busy_tray() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::io::Write;
+        let home = crate::stand_ins();
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = DeskWindow::new().unwrap();
+        let desk = ui.global::<Desk>();
+        let (entered, calls) = channel();
+        let (release, wait) = channel();
+        let wait = std::sync::Mutex::new(wait);
+        crate::connect_shortcuts(&ui, move || {
+            entered.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(4));
+            Some("Alt+Space")
+        });
+        let path = home.join("settings.json");
+        let mut lock = std::fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(&path).unwrap();
+        lock.write_all(br#"{"output_keys":"Ctrl+F9"}"#).unwrap();
+        assert_eq!(std::fs::File::open(&path).unwrap_err().raw_os_error(), Some(32));
+        let start = Instant::now();
+        desk.invoke_setup_opened();
+        calls.recv_timeout(WHILE).unwrap();
+        for _ in 0..8 { desk.invoke_setup_opened(); }
+        assert!(start.elapsed() < WHILE);
+        assert!(calls.try_recv().is_err());
+        drop(lock);
+        release.send(()).unwrap();
+        calls.recv_timeout(WHILE).unwrap();
+        release.send(()).unwrap();
+        assert!(calls.recv_timeout(Duration::from_millis(50)).is_err());
+
+        let file = desk_control::settings::load(&home).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let live = Live::start(LightId::ALL.map(|id| (None, file.setup(id))), |_| {});
+        let (jobs, _inbox) = crate::changes::channel();
+        let editor = Editor::new(ui.as_weak(), live, jobs, Settings::default());
+        editor.settings_read(&ui, Ok(file), 0);
+        assert_eq!(desk.get_output_keys(), "Ctrl+F9");
+        editor.edits.set(1);
+        editor.settings_read(&ui, Ok(Settings::default()), 0);
+        assert!(desk.get_output_keys().is_empty());
+        editor.live.finish();
+    }
 
     /// Whether the memory's own thread was told of this colour as one the tray had given it.
     fn was_told(rx: &Receiver<Event>, light: &Light) -> bool {

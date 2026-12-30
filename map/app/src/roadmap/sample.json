@@ -1,0 +1,1841 @@
+{
+ "format": 1,
+ "you": "Planner",
+ "sample": true,
+ "written": "2027-01-05T11:36:00Z",
+ "old_after_hours": 2,
+ "sources": {
+  "finds": {
+   "name": "Finds list",
+   "read": true,
+   "last_read": "2027-01-05T11:36:00Z",
+   "why": null,
+   "items": 19,
+   "left_out": {
+    "Finished, with nothing left to check": 40
+   },
+   "parts_not_read": {
+    "Backups": "Its git took longer than 30 seconds"
+   },
+   "old_after_hours": 13
+  },
+  "schedules": {
+   "name": "T3 Code's schedules",
+   "read": true,
+   "last_read": "2027-01-05T11:36:00Z",
+   "why": null,
+   "items": 11,
+   "left_out": {},
+   "parts_not_read": {},
+   "old_after_hours": 2
+  },
+  "windows": {
+   "name": "Windows tasks",
+   "read": false,
+   "last_read": "2027-01-04T17:20:00Z",
+   "why": "Windows refused the read",
+   "items": 4,
+   "left_out": {
+    "Other programs' tasks": 12
+   },
+   "parts_not_read": {},
+   "old_after_hours": 2
+  },
+  "reservations": {
+   "name": "Job queue reservations",
+   "read": true,
+   "last_read": "2027-01-05T11:36:00Z",
+   "why": null,
+   "items": 3,
+   "left_out": {},
+   "parts_not_read": {},
+   "old_after_hours": 2
+  },
+  "waiting": {
+   "name": "Waits for something",
+   "read": true,
+   "last_read": "2027-01-05T11:36:00Z",
+   "why": null,
+   "items": 2,
+   "left_out": {},
+   "parts_not_read": {},
+   "old_after_hours": 2
+  }
+ },
+ "not_covered": [
+  "Dates that are only written in notes",
+  "Schedules on the laptop"
+ ],
+ "projects": [
+  {
+   "name": "Atlas",
+   "names": [
+    "atlas"
+   ],
+   "owner": "Atlas lead",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": false
+  },
+  {
+   "name": "Backups",
+   "names": [
+    "backups"
+   ],
+   "owner": "Backups lead",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": false
+  },
+  {
+   "name": "Harbor",
+   "names": [
+    "harbor"
+   ],
+   "owner": "Harbor lead",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": false
+  },
+  {
+   "name": "Homestead",
+   "names": [
+    "homestead"
+   ],
+   "owner": "Planner",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": true
+  },
+  {
+   "name": "Lookout",
+   "names": [
+    "lookout"
+   ],
+   "owner": "Lookout lead",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": false
+  },
+  {
+   "name": "Sandbar",
+   "names": [
+    "sandbar"
+   ],
+   "owner": "Sandbar lead",
+   "state": "parked",
+   "parked_on": "2026-12-28",
+   "why": "The project has no restart date.",
+   "private": false
+  },
+  {
+   "name": "Tidewright",
+   "names": [
+    "tidewright"
+   ],
+   "owner": "Tidewright lead",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": false
+  },
+  {
+   "name": "Workbench",
+   "names": [
+    "workbench"
+   ],
+   "owner": "Workbench lead",
+   "state": "active",
+   "parked_on": null,
+   "why": null,
+   "private": false
+  }
+ ],
+ "items": [
+  {
+   "id": "finds:bend-light",
+   "source": "finds",
+   "title": "Light the first bend",
+   "project": "Sandbar",
+   "owner": "Sandbar lead",
+   "with": "Sandbar lead",
+   "chat": null,
+   "open_chat": null,
+   "starts": "somebody",
+   "repeat": null,
+   "state": "parked",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "Sandbar has been parked since 28 December 2026.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:dusk-lighting",
+   "source": "finds",
+   "title": "Choose the harbor lighting for dusk",
+   "project": "Tidewright",
+   "owner": "Planner",
+   "with": "Planner",
+   "chat": null,
+   "open_chat": null,
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-05",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-06T00:00:00Z",
+   "moves": 2,
+   "earlier": [
+    {
+     "from": {
+      "day": "2027-01-01",
+      "time": null
+     },
+     "to": {
+      "day": "2027-01-03",
+      "time": null
+     },
+     "on": "2027-01-01",
+     "why": "The test build arrived late."
+    },
+    {
+     "from": {
+      "day": "2027-01-03",
+      "time": null
+     },
+     "to": {
+      "day": "2027-01-05",
+      "time": null
+     },
+     "on": "2027-01-03",
+     "why": null
+    }
+   ],
+   "waits_for": null,
+   "question": "Which version keeps the pier visible without losing the reflections?",
+   "next_step": "Compare the two dusk pictures and choose one.",
+   "why": "The evening render needs a lighting choice.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:label-widths",
+   "source": "finds",
+   "title": "Shorten the dashboard labels",
+   "project": "Lookout",
+   "owner": "Lookout lead",
+   "with": "Lookout lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:lookout-lead",
+    "title": "Lookout lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "done",
+   "due": {
+    "day": "2027-01-03",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": "Can every label fit beside its count?",
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": {
+    "result": "done",
+    "on": "2027-01-04",
+    "words": "Keep it. Every label fits at 1280 pixels."
+   },
+   "proof": {
+    "kind": "file",
+    "where": "C:/Sample/lookout/reviews/labels.md"
+   },
+   "report": "C:/Sample/lookout/reviews/labels.md",
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:map-key",
+   "source": "finds",
+   "title": "Choose the map key",
+   "project": "Atlas",
+   "owner": "Planner",
+   "with": "Planner",
+   "chat": null,
+   "open_chat": null,
+   "starts": "somebody",
+   "repeat": null,
+   "state": "missed",
+   "due": {
+    "day": "2027-01-04",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-05T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": "Which route key stays clear at laptop size?",
+   "next_step": "Choose the smaller or larger lettering.",
+   "why": "The map was due for a lettering check.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:private-one",
+   "source": "finds",
+   "title": "Compare the two quotes for the garden wall",
+   "project": "Homestead",
+   "owner": "Planner",
+   "with": "Planner",
+   "chat": null,
+   "open_chat": null,
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-08",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-09T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Read both quotes side by side.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": true,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:reply-layout",
+   "source": "finds",
+   "title": "Review the reply layout",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:harbor-lead",
+    "title": "Harbor lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "needs_date",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": "Can two replies be compared side by side?",
+   "next_step": "Book a review with the inbox team.",
+   "why": "The inbox team has yet to book a slot.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:road-signs",
+   "source": "finds",
+   "title": "Check that road signs can be read at speed",
+   "project": "Sandbar",
+   "owner": "Sandbar lead",
+   "with": "Sandbar lead",
+   "chat": null,
+   "open_chat": null,
+   "starts": "somebody",
+   "repeat": null,
+   "state": "parked",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "Sandbar has been parked since 28 December 2026.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:slow-disk",
+   "source": "finds",
+   "title": "Find what fills the disk each week",
+   "project": "Backups",
+   "owner": "Backups lead",
+   "with": "Backups lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:backups-lead",
+    "title": "Backups lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [
+    {
+     "day": "2027-01-27",
+     "time": null,
+     "why": "Is it still small a month later?"
+    }
+   ],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Compare two weekly snapshots.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": true
+  },
+  {
+   "id": "finds:thursday-0",
+   "source": "finds",
+   "title": "Check the count after opening a thread",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:harbor-lead",
+    "title": "Harbor lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-1",
+   "source": "finds",
+   "title": "Shorten the status labels",
+   "project": "Lookout",
+   "owner": "Lookout lead",
+   "with": "Lookout lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:lookout-lead",
+    "title": "Lookout lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-2",
+   "source": "finds",
+   "title": "Check street names at each zoom level",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:atlas-lead",
+    "title": "Atlas lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-3",
+   "source": "finds",
+   "title": "Compare reflections on the two harbor renders",
+   "project": "Tidewright",
+   "owner": "Tidewright lead",
+   "with": "Tidewright lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:tidewright-lead",
+    "title": "Tidewright lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-4",
+   "source": "finds",
+   "title": "Replay the busiest inbox session",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:harbor-lead",
+    "title": "Harbor lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-5",
+   "source": "finds",
+   "title": "Trace which projects used the field notes from last winter, which recordings they opened, and which reports nobody returned to after the first review",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:atlas-lead",
+    "title": "Atlas lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-6",
+   "source": "finds",
+   "title": "Review tools with no recent use",
+   "project": "Workbench",
+   "owner": "Workbench lead",
+   "with": "Workbench lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:workbench-lead",
+    "title": "Workbench lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-7",
+   "source": "finds",
+   "title": "Measure dashboard contrast in light mode",
+   "project": "Lookout",
+   "owner": "Lookout lead",
+   "with": "Lookout lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:lookout-lead",
+    "title": "Lookout lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:thursday-8",
+   "source": "finds",
+   "title": "Review route colors on the night map",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:atlas-lead",
+    "title": "Atlas lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": "Judge it against the saved pictures.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:tool-inventory",
+   "source": "finds",
+   "title": "Review the tool inventory",
+   "project": "Workbench",
+   "owner": "Workbench lead",
+   "with": "PC lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:pc-lead",
+    "title": "PC lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-05",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-06T00:00:00Z",
+   "moves": 3,
+   "earlier": [
+    {
+     "from": {
+      "day": "2026-12-28",
+      "time": null
+     },
+     "to": {
+      "day": "2027-01-01",
+      "time": null
+     },
+     "on": "2026-12-28",
+     "why": "The inventory was incomplete."
+    },
+    {
+     "from": {
+      "day": "2027-01-01",
+      "time": null
+     },
+     "to": {
+      "day": "2027-01-03",
+      "time": null
+     },
+     "on": "2027-01-01",
+     "why": "The new tools were still being installed."
+    },
+    {
+     "from": {
+      "day": "2027-01-03",
+      "time": null
+     },
+     "to": {
+      "day": "2027-01-05",
+      "time": null
+     },
+     "on": "2027-01-03",
+     "why": "The comparison run had to be repeated."
+    }
+   ],
+   "waits_for": null,
+   "question": "Which changes need approval?",
+   "next_step": "Check the three updated tools and agree a new slot.",
+   "why": "The third change needs a lead to take over.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "finds:upload-retries",
+   "source": "finds",
+   "title": "Check that uploads resume after losing Wi-Fi",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:harbor-lead",
+    "title": "Harbor lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "waiting",
+   "due": {
+    "day": "2027-01-05",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-06T00:00:00Z",
+   "moves": 1,
+   "earlier": [
+    {
+     "from": {
+      "day": "2027-01-03",
+      "time": null
+     },
+     "to": {
+      "day": "2027-01-05",
+      "time": null
+     },
+     "on": "2027-01-03",
+     "why": "The test build arrived late."
+    }
+   ],
+   "waits_for": {
+    "what": "The test laptop",
+    "watcher": "Harbor lead",
+    "restart": "The laptop is handed back"
+   },
+   "question": "Does the upload carry on from the last saved chunk?",
+   "next_step": "Disconnect at 48%, reconnect, and compare the finished file with the original.",
+   "why": "The new inbox build arrived this morning.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": "C:/Sample/harbor/reviews/uploads.md",
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "reservations:reservation-0",
+   "source": "reservations",
+   "title": "Time the search",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": {
+    "id": "sample:measure",
+    "title": "Atlas builder",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:measure",
+    "title": "Atlas builder"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "done",
+   "due": {
+    "day": "2027-01-04",
+    "time": "13:00"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": {
+    "result": "done",
+    "on": "2027-01-04T13:22:00Z",
+    "words": "It finished early."
+   },
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "reservations:reservation-1",
+   "source": "reservations",
+   "title": "Measure the map with nothing else running",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": {
+    "id": "sample:measure",
+    "title": "Atlas builder",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:measure",
+    "title": "Atlas builder"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-05",
+    "time": "14:00"
+   },
+   "also_due": [],
+   "late_after": "2027-01-05T14:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "It needs the whole PC until 14:30.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "reservations:reservation-gone",
+   "source": "reservations",
+   "title": "Time the map with a cold start",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": {
+    "id": "sample:measure",
+    "title": "Atlas builder",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:measure",
+    "title": "Atlas builder"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "missed",
+   "due": {
+    "day": "2027-01-03",
+    "time": "22:00"
+   },
+   "also_due": [],
+   "late_after": "2027-01-03T22:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "It's gone from the job queue. It needs the whole PC. The PC wasn't free.",
+   "label": null,
+   "last_skip": null,
+   "gone": "2027-01-05T01:35:00Z",
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:ask-lookout",
+   "source": "schedules",
+   "title": "Ask for the layout numbers",
+   "project": "Lookout",
+   "owner": "Lookout lead",
+   "with": "Lookout lead",
+   "chat": {
+    "id": "sample:lookout",
+    "title": "Lookout lead",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:lookout",
+    "title": "Lookout lead"
+   },
+   "starts": "itself",
+   "repeat": null,
+   "state": "waiting",
+   "due": {
+    "day": "2027-01-05",
+    "time": "09:00"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": {
+    "what": "The chat to read its message",
+    "watcher": "Lookout lead",
+    "restart": "It reads it by itself when it's free"
+   },
+   "question": null,
+   "next_step": null,
+   "why": "Its message was sent on 5 January 2027 at 09:00. The chat was busy, and hasn't read it yet.",
+   "label": "Not read yet",
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:berth-prices",
+   "source": "schedules",
+   "title": "Read the first week's berth numbers",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": {
+    "id": "sample:berths",
+    "title": "Harbor lead",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:berths",
+    "title": "Harbor lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-07",
+    "time": "09:00"
+   },
+   "also_due": [],
+   "late_after": "2027-01-08T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "Its automatic start is switched off in T3 Code, so somebody has to start it.",
+   "label": "Stopped",
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:capture-dashboard",
+   "source": "schedules",
+   "title": "Capture the dashboard at laptop size",
+   "project": "Lookout",
+   "owner": "Lookout lead",
+   "with": "Lookout lead",
+   "chat": {
+    "id": "sample:capture",
+    "title": "Layout run",
+    "state": "closed"
+   },
+   "open_chat": {
+    "id": "sample:lookout-lead",
+    "title": "Lookout lead"
+   },
+   "starts": "itself",
+   "repeat": null,
+   "state": "failed",
+   "due": {
+    "day": "2027-01-05",
+    "time": "09:30"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": "Did all three layouts render?",
+   "next_step": "Retry the narrow view.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": {
+    "result": "failed",
+    "on": "2027-01-05T09:32:00Z",
+    "words": "The narrow view didn't load."
+   },
+   "proof": {
+    "kind": "chat",
+    "where": "sample:capture"
+   },
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:closed-reassess",
+   "source": "schedules",
+   "title": "Look at the seven-day numbers again",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": {
+    "id": "sample:old-harbor",
+    "title": "Harbor builder",
+    "state": "closed"
+   },
+   "open_chat": {
+    "id": "sample:harbor-lead",
+    "title": "Harbor lead"
+   },
+   "starts": "itself",
+   "repeat": null,
+   "state": "planned",
+   "due": {
+    "day": "2027-01-09",
+    "time": "10:45"
+   },
+   "also_due": [],
+   "late_after": "2027-01-09T11:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:daily-reading",
+   "source": "schedules",
+   "title": "Read the new reports",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": {
+    "id": "sample:reading",
+    "title": "Atlas lead",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:reading",
+    "title": "Atlas lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every day at 10:20",
+    "minutes": null,
+    "weekdays": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "time": "10:20"
+   },
+   "state": "planned",
+   "due": {
+    "day": "2027-01-06",
+    "time": "10:20"
+   },
+   "also_due": [],
+   "late_after": "2027-01-06T10:35:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": {
+    "day": "2027-01-03",
+    "time": "10:20",
+    "why": "T3 Code was shut at the time, so it didn't run.",
+    "times": 2
+   },
+   "gone": null,
+   "outcome": {
+    "result": "done",
+    "on": "2027-01-05T10:20:00Z",
+    "words": null
+   },
+   "proof": {
+    "kind": "chat",
+    "where": "sample:reading"
+   },
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:dock-check",
+   "source": "schedules",
+   "title": "Check the dock for new boats",
+   "project": "Harbor",
+   "owner": "Harbor lead",
+   "with": "Harbor lead",
+   "chat": {
+    "id": "sample:dock",
+    "title": "Harbor lead",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:dock",
+    "title": "Harbor lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every 15 minutes",
+    "minutes": 15,
+    "weekdays": null,
+    "time": null
+   },
+   "state": "missed",
+   "due": {
+    "day": "2027-01-04",
+    "time": "02:00"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "It should have run on 4 January 2027 at 02:00, and it hasn't since.",
+   "label": "Stopped",
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:held-jobs",
+   "source": "schedules",
+   "title": "Start the held jobs",
+   "project": "Workbench",
+   "owner": "Workbench lead",
+   "with": "Workbench lead",
+   "chat": {
+    "id": "sample:held-jobs",
+    "title": "Workbench lead",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:held-jobs",
+    "title": "Workbench lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every day at 02:30",
+    "minutes": null,
+    "weekdays": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "time": "02:30"
+   },
+   "state": "off",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "It's switched off in T3 Code.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:moved-chat",
+   "source": "schedules",
+   "title": "Sort the week's sketches",
+   "project": "Tidewright",
+   "owner": "Tidewright lead",
+   "with": "Tidewright lead",
+   "chat": {
+    "id": "sample:sketches",
+    "title": "Sketches",
+    "state": "closed"
+   },
+   "open_chat": {
+    "id": "sample:tidewright-lead",
+    "title": "Tidewright lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every Monday at 08:00",
+    "minutes": null,
+    "weekdays": [
+     1
+    ],
+    "time": "08:00"
+   },
+   "state": "failed",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "It's switched off in T3 Code, and its last run failed.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": {
+    "result": "failed",
+    "on": "2027-01-04T08:00:00Z",
+    "words": "Its chat has moved to another project."
+   },
+   "proof": {
+    "kind": "chat",
+    "where": "sample:sketches"
+   },
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:night-render",
+   "source": "schedules",
+   "title": "Render the harbor at night",
+   "project": "Tidewright",
+   "owner": "Tidewright lead",
+   "with": "Tidewright lead",
+   "chat": {
+    "id": "sample:night",
+    "title": "Night render",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:night",
+    "title": "Night render"
+   },
+   "starts": "itself",
+   "repeat": null,
+   "state": "running",
+   "due": {
+    "day": "2027-01-05",
+    "time": "11:30"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:render-pier",
+   "source": "schedules",
+   "title": "Render the view from the pier",
+   "project": "Tidewright",
+   "owner": "Tidewright lead",
+   "with": "Tidewright lead",
+   "chat": {
+    "id": "sample:pier",
+    "title": "Pier render",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:pier",
+    "title": "Pier render"
+   },
+   "starts": "itself",
+   "repeat": null,
+   "state": "missed",
+   "due": {
+    "day": "2027-01-04",
+    "time": "16:30"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "T3 Code was shut at the time, so it didn't run.",
+   "label": "Skipped",
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "schedules:weekly-look",
+   "source": "schedules",
+   "title": "Look over the week's layouts",
+   "project": "Lookout",
+   "owner": "Lookout lead",
+   "with": "Lookout lead",
+   "chat": {
+    "id": "sample:weekly-look",
+    "title": "Lookout lead",
+    "state": "open"
+   },
+   "open_chat": {
+    "id": "sample:weekly-look",
+    "title": "Lookout lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every Friday at 09:00",
+    "minutes": null,
+    "weekdays": [
+     5
+    ],
+    "time": "09:00"
+   },
+   "state": "off",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": "It's switched off in T3 Code.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "waiting:footpaths",
+   "source": "waiting",
+   "title": "Compare the footpaths with the old map",
+   "project": "Atlas",
+   "owner": "Atlas lead",
+   "with": "Atlas lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:atlas-lead",
+    "title": "Atlas lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "waiting",
+   "due": {
+    "day": "2027-01-12",
+    "time": null
+   },
+   "also_due": [],
+   "late_after": "2027-01-13T00:00:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": {
+    "what": "The scanned map",
+    "watcher": "Atlas lead",
+    "restart": "The scan arrives"
+   },
+   "question": null,
+   "next_step": "Overlay the two maps.",
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "waiting:moving-figure",
+   "source": "waiting",
+   "title": "Check a moving figure against its skeleton",
+   "project": "Tidewright",
+   "owner": "Tidewright lead",
+   "with": "Tidewright lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:tidewright-lead",
+    "title": "Tidewright lead"
+   },
+   "starts": "somebody",
+   "repeat": null,
+   "state": "waiting",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": {
+    "what": "The next project that makes a moving character",
+    "watcher": "Tidewright lead",
+    "restart": "Its first walk animation is saved"
+   },
+   "question": null,
+   "next_step": "Run the pose check on the first walk.",
+   "why": "Nothing has a moving character yet.",
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": false
+  },
+  {
+   "id": "windows:Health watch",
+   "source": "windows",
+   "title": "Check the PC's health",
+   "project": "Backups",
+   "owner": "Backups lead",
+   "with": "Backups lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:backups-lead",
+    "title": "Backups lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every 15 minutes",
+    "minutes": 15,
+    "weekdays": null,
+    "time": null
+   },
+   "state": "planned",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": true
+  },
+  {
+   "id": "windows:PC backup",
+   "source": "windows",
+   "title": "Copy the PC to the backup drive",
+   "project": "Backups",
+   "owner": "Backups lead",
+   "with": "Backups lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:backups-lead",
+    "title": "Backups lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every day at 02:00",
+    "minutes": null,
+    "weekdays": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "time": "02:00"
+   },
+   "state": "planned",
+   "due": {
+    "day": "2027-01-06",
+    "time": "02:00"
+   },
+   "also_due": [],
+   "late_after": "2027-01-06T02:15:00Z",
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": {
+    "result": "done",
+    "on": "2027-01-05T02:00:01Z",
+    "words": null
+   },
+   "proof": {
+    "kind": "windows",
+    "where": "PC backup"
+   },
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": true
+  },
+  {
+   "id": "windows:Tray",
+   "source": "windows",
+   "title": "Start the tray program",
+   "project": "Workbench",
+   "owner": "Workbench lead",
+   "with": "Workbench lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:workbench-lead",
+    "title": "Workbench lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every time you sign in",
+    "minutes": null,
+    "weekdays": null,
+    "time": null
+   },
+   "state": "running",
+   "due": null,
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": null,
+   "proof": null,
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": true
+  },
+  {
+   "id": "windows:Weekly copy",
+   "source": "windows",
+   "title": "Copy the weekly archive",
+   "project": "Backups",
+   "owner": "Backups lead",
+   "with": "Backups lead",
+   "chat": null,
+   "open_chat": {
+    "id": "sample:backups-lead",
+    "title": "Backups lead"
+   },
+   "starts": "itself",
+   "repeat": {
+    "text": "every Sunday at 02:00",
+    "minutes": null,
+    "weekdays": [
+     0
+    ],
+    "time": "02:00"
+   },
+   "state": "failed",
+   "due": {
+    "day": "2027-01-10",
+    "time": "02:00"
+   },
+   "also_due": [],
+   "late_after": null,
+   "moves": 0,
+   "earlier": [],
+   "waits_for": null,
+   "question": null,
+   "next_step": null,
+   "why": null,
+   "label": null,
+   "last_skip": null,
+   "gone": null,
+   "outcome": {
+    "result": "failed",
+    "on": "2027-01-03T02:00:00Z",
+    "words": "It ended with code 1."
+   },
+   "proof": {
+    "kind": "windows",
+    "where": "Weekly copy"
+   },
+   "report": null,
+   "private": false,
+   "unsure": false,
+   "old": true
+  }
+ ]
+}

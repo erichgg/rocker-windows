@@ -4,7 +4,7 @@
 import { T, I, Icon, Wide, Taps, Input } from "parts.slint";
 import { Apps, InstalledRow, PriorityRow } from "../../tools/ui/apps.slint";
 import { ToolIcons } from "../../tools/ui/shared.slint";
-import { W, WSoft, WBold, WHead, Tap, BigBtn, BigSwitch, BigSeg } from "touch.slint";
+import { EdgeField, W, WSoft, WBold, WHead, Tap, BigBtn, BigSwitch, BigSeg } from "touch.slint";
 
 component AppPicture inherits Rectangle {
     in property <InstalledRow> one;
@@ -76,7 +76,7 @@ component AppLine inherits AppColumns {
 
 component AppList inherits AppColumns {
     property <int> all: Apps.rows.length;
-    property <length> top: 120px;
+    property <length> top: EdgeField.box + 58px;
     // Six of them, whatever the window's height.
     property <length> each: clamp((root.height - root.top) / 6, 84px, 92px);
     // The arrow keys move what's chosen, and it stays in sight.
@@ -87,10 +87,10 @@ component AppList inherits AppColumns {
     changed height => { root.refit(); }
     accessible-role: AccessibleRole.list;
     accessible-label: "Apps";
-    if root.all > 0: AppSort { x: 10px; y: 63px; left: true; text: "App"; which: 0; }
+    if root.all > 0: AppSort { x: 10px; y: EdgeField.box; left: true; text: "App"; which: 0; }
     about := HorizontalLayout {
         x: 130px;
-        y: 63px;
+        y: EdgeField.box;
         width: root.size-end - 130px - self.x;
         height: 58px;
         spacing: 14px;
@@ -130,9 +130,9 @@ component AppList inherits AppColumns {
             accessible-live-region: polite;
         }
     }
-    if root.all > 0: AppSort { x: root.size-end - self.width + 12px; y: 63px; text: "Size"; which: 1; }
-    if root.all > 0: AppSort { x: root.when-end - self.width + 12px; y: 63px; text: "Last opened"; which: 2; }
-    if root.all > 0: WSoft { x: root.starts-end - self.width; y: 63px; width: self.preferred-width; height: 58px; font-size: 22px; text: "Startup"; }
+    if root.all > 0: AppSort { x: root.size-end - self.width + 12px; y: EdgeField.box; text: "Size"; which: 1; }
+    if root.all > 0: AppSort { x: root.when-end - self.width + 12px; y: EdgeField.box; text: "Last opened"; which: 2; }
+    if root.all > 0: WSoft { x: root.starts-end - self.width; y: EdgeField.box; width: self.preferred-width; height: 58px; font-size: 22px; text: "Startup"; }
     list := Flickable {
         y: root.top;
         width: 100%;
@@ -359,7 +359,7 @@ export component WideApps inherits Rectangle {
     background: T.panel;
     tabs := BigSeg {
         x: 34px;
-        y: 26px;
+        y: EdgeField.top;
         options: Apps.has-priority ? [root.tab("All", 0), root.tab("Not opened in 60 days", 1), root.tab("Windows can't say", 2), root.tab("At startup", 3), "Background priority"]
             : [root.tab("All", 0), root.tab("Not opened in 60 days", 1), root.tab("Windows can't say", 2), root.tab("At startup", 3)];
         chosen: Apps.tab;
@@ -367,15 +367,15 @@ export component WideApps inherits Rectangle {
     }
     if !root.priority: Rectangle {
         x: root.left - 34px - self.width;
-        y: 26px;
+        y: EdgeField.top;
         width: min(330px, root.left - 34px - tabs.x - tabs.width - 20px);
-        height: 64px;
+        height: EdgeField.box;
         looking := Input {
             width: 100%;
             height: 100%;
-            border-radius: 14px;
-            pad: 62px;
-            letters: 23px;
+            border-radius: EdgeField.corner;
+            pad: EdgeField.text-x;
+            letters: EdgeField.letters;
             label: "Find an app";
             hint: "Find an app";
             text <=> Apps.find;
@@ -384,7 +384,7 @@ export component WideApps inherits Rectangle {
             property <int> asked: Apps.asked;
             changed asked => { self.start(); }
         }
-        Icon { x: 24px; size: 26px; shape: I.search; colour: T.soft; }
+        Icon { x: EdgeField.inset; size: EdgeField.glyph; shape: I.search; colour: T.soft; }
         if looking.text != "": Tap {
             x: parent.width - self.width - 3px;
             width: 58px;
@@ -406,7 +406,7 @@ export component WideApps inherits Rectangle {
             else { Apps.priority-edit-picked(1); }
         }
     }
-    if !root.priority: AppList { x: 34px; y: 26px; width: root.left - 68px; height: root.height - self.y; }
+    if !root.priority: AppList { x: 34px; y: EdgeField.top; width: root.left - 68px; height: root.height - self.y; }
     if root.priority: PriorityList { x: 34px; y: 26px; width: root.left - 68px; height: root.height - self.y; }
     Rectangle { x: root.left; width: 1px; height: 100%; background: T.line; }
     if !root.priority && Apps.one.id != "": AppChosen { x: root.left + 34px; width: root.side - 68px; height: 100%; windows-startup => { root.windows-startup(); } }
