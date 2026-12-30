@@ -4,7 +4,7 @@ Use PowerShell from the repository root on Windows. Keep settings, shortcuts, hi
 
 Rocker is free. This source package uses [GPL-3.0-only](LICENSE). Keep [third-party notices](THIRD-PARTY.md) and the [font license](app/brand/font/OFL.txt) with the source.
 
-The public window first opens on **Running now**. The side list starts with **Search**, **Clipboard history**, and **Quick controls**. The list also includes **Lights and mouse**, **Running now**, **Storage**, **Installed apps**, **Theme**, and **Settings**. **Jobs** appears when the profile contains a local queue report. Narrow windows show icons with tooltips. Either mouse button on the tray icon opens **Quick controls** for volume and the optional microphone controls.
+The public window first opens on **Running now**. The sidebar starts with **Quick controls**, **Search**, **Installed apps** when enabled, and **Running now**. **Jobs** follows when the profile contains a local queue report. Next come **Storage** and **Clipboard history**. If PC map is installed, **Map** appears here, followed by **Library** when that shortcut is available. The last three entries are **Theme**, **Lights and mouse**, and **Settings**. Narrow windows show icons with tooltips. Either mouse button on the tray icon opens **Quick controls** for volume and the optional microphone controls.
 
 Keep clipboard history and Rocker's taskbar opt-in. Check device support before sending a command. Jobs reads a local report and never runs a command from settings. Keep profiles, reports, and local recordings out of the package.
 
