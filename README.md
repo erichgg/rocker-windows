@@ -1,78 +1,76 @@
-# Rocker for Windows
-
-Track CPU and RAM by app, see what filled your drive, and turn down a game without muting a call. Rocker is a free, open source Windows utility built in Rust.
+# ![Rocker for Windows](docs/hero.png)
 
 **[Download for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Notes and ZIP](../../releases/latest)
 
-Rocker 0.4.0 is unsigned. [Check the installer](#code-signing-policy) before opening it. Windows may show **Unknown publisher**.
-
-[Install](#install) · [Map preview](#rocker-map-library-and-roadmap) · [Tools](#windows-tools) · [Build](#build-and-install-from-source) · [Help](#report-a-problem)
-
-![Rocker showing memory use by app and the folders taking up disk space](docs/hero.png)
+[Install](#install) · [Build from source](#build-and-install-from-source) · [Unsigned release](#code-signing-policy)
 
 ## Rocker Map, Library, and Roadmap
 
-**Companion preview.** These views are in development and aren't included in Rocker 0.4.0. The tour uses fictional projects and a mockup of the photo viewer.
+![Rocker Map zooms from a project to its files. Library and the weekly calendar follow.](docs/rocker-tour.webp)
 
-Zoom from 38 projects into Orbit, then follow the chat about building a photo gallery. Read the JavaScript that groups Apollo photos by mission.
-
-![Rocker Map zooms into the Orbit project, then shows a Library report and a week in Roadmap](docs/rocker-tour.webp)
-
-[Download the 60 fps tour](docs/rocker-tour.mp4?raw=true) · 23 seconds · 9.2 MB
-
-**Library** shows a report beside its findings. **Roadmap** puts your meetings and tasks on one calendar. Switch to the team view to see who owns the other work.
-
-Photos from NASA, [Earthrise](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg) and [The Blue Marble](https://commons.wikimedia.org/wiki/File:AS17-148-22727.med.png).
+*In development. These views aren't included in 0.4.0.*
 
 ## Windows tools
 
-Rocker opens on **Running now**. The sidebar starts with **Quick controls**, **Search**, and **Installed apps** when enabled. Point to an icon in a narrow window to see its name. **Settings** is at the bottom.
-
-The screenshots below use sample data.
-
-### CPU and memory usage
-
-Find the app using the most processor time or RAM in **Running now**. Check the graph to see when usage climbed. Choose **Startup** to see what runs when you sign in.
+Rocker is free and open source. It tracks CPU, memory, and disk usage, with per-app sound controls in the taskbar.
 
 ![An hour of memory usage broken down by app, with sample readings](docs/running.png)
 
-### Disk usage and installed apps
-
-Open **Storage** to see your biggest files and folders. Compare scans to see what grew or shrank. In **Installed apps**, check an app's size, when it last ran, and whether it starts with Windows.
-
-[How Storage scans work](#set-up-storage)
-
 <details>
-<summary>See disk usage over eight days and the installed apps list</summary>
+<summary>Running now and startup apps</summary>
 
-![Eight days of storage scans showing which folders grew](docs/storage.png)
+Rocker opens on **Running now**. The sidebar starts with **Quick controls**, **Search**, and **Installed apps** when enabled. Point to an icon in a narrow window to see its name. **Settings** is at the bottom.
 
-![Installed apps sorted by size, with startup status and last use](docs/apps.png)
+Find the app using the most processor time or RAM in **Running now**. Check the graph to see when usage climbed. Choose **Startup** to see what runs when you sign in.
 
 </details>
 
-### Search and clipboard history
+![Eight days of storage scans showing which folders grew](docs/storage.png)
+
+<details>
+<summary>Disk usage and scan history</summary>
+
+**Storage** lists the biggest files and folders on each drive. Compare scans to see what grew or shrank. [How scans work](#set-up-storage).
+
+</details>
+
+<details>
+<summary>Installed apps</summary>
+
+![Installed apps sorted by size, with startup status and last use](docs/apps.png)
+
+Check each app's size, when it last ran, and whether it starts with Windows.
+
+</details>
+
+![Search with pinned apps and recent files](docs/search.png)
+
+<details>
+<summary>Search and keyboard shortcuts</summary>
 
 Switch on **Search** and press **Alt+Space** to find apps, files, or Windows settings. You can also type a calculation. If another app uses that shortcut, Rocker tries **Ctrl+Alt+Space**.
+
+Under **Settings > Shortcuts**, you can also set a shortcut to switch audio outputs or turn on file previews. With previews on, select a file in File Explorer or on the desktop, then press **Space** to open or close its preview.
+
+</details>
+
+![Clipboard history with copied text, code, and an image](docs/clipboard.png)
 
 In the installed app, open **Clipboard history** or press **Ctrl+Alt+V**. History is off by default. If you turn it on, Rocker can save sensitive text you copy, including passwords that look like ordinary text.
 
 <details>
-<summary>See Search and Clipboard history with sample data</summary>
-
-![Search with pinned apps and recent files](docs/search.png)
-
-![Clipboard history with copied text, code, and an image](docs/clipboard.png)
-
-</details>
+<summary>Using Win+V with Rocker</summary>
 
 **Switching Win+V to Rocker turns off Windows clipboard history and may clear old copies.** Switching back won't restore them. To use the shortcut, turn on Rocker's history, keep its tray app running, and enable **Settings > Shortcuts > Clipboard history with Win+V**.
 
 Ctrl+C and Ctrl+V work as usual. Release any other shortcut keys before choosing a saved item. If automatic paste fails, press Ctrl+V in the destination app.
 
-Under **Settings > Shortcuts**, you can also set a shortcut to switch audio outputs or turn on file previews. With previews on, select a file in File Explorer or on the desktop, then press **Space** to open or close its preview.
+</details>
 
-## Quick controls
+![Quick controls for individual app volumes, screen brightness, Wi-Fi, and Bluetooth](docs/quick.png)
+
+<details>
+<summary>Volume, brightness, microphone, and wireless controls</summary>
 
 Click Rocker's icon by the clock with either mouse button. Click again or use the X to close the panel. Choose **Open** beside **Rocker app** for the full window.
 
@@ -80,17 +78,16 @@ Click Rocker's icon by the clock with either mouse button. Click again or use th
 - **Wi-Fi and Bluetooth.** Switch either one on or off. Click its name to open Windows settings.
 - **Microphone.** Enable **Mic controls and tray icon** under **Settings > General**. See which apps have a microphone open and mute your microphones from Quick controls.
 
-![Quick controls for individual app volumes, screen brightness, Wi-Fi, and Bluetooth](docs/quick.png)
+</details>
 
-## A layout for wide touch screens
+![Quick controls, Running now, Search, and Clipboard history on a wide touchscreen](docs/wide.png)
+
+<details>
+<summary>Touch controls and the optional taskbar</summary>
 
 Put Rocker on a wide touch screen, such as a 2560 × 720 display, and make the window full size. On **Quick**, tap an open app to switch to it, or tap a pinned app to start it. For an app with several windows, choose the window you want. Open its three-dot menu to start a new window, change its pin, or close the group.
 
 The top row opens Start, the window switcher, the desktop, hidden icons, the calendar, and notifications. Drag the sound or brightness anywhere along its row. Tap the arrow beside Sound for individual app volumes.
-
-![Quick controls, Running now, Search, and Clipboard history on a wide touchscreen](docs/wide.png)
-
-## Taskbar and controls
 
 **Settings > General** lets you switch to **Rocker’s taskbar** and back. Windows keeps its own taskbar by default. Leave `rocker-dock.exe` beside Rocker.
 
@@ -99,6 +96,8 @@ A watcher restores the Windows taskbar if Rocker stops unexpectedly. If Windows 
 Open **Theme** to change colours and text size.
 
 **Lights and mouse** supports specific USB devices. The keyboard and mousemat use IDs `1532:0293` and `1532:0C02`, the motherboard controller uses `0B05:19AF`, and the G502 X mouse uses `046D:C099`. Memory lights need a compatible helper already installed. The installer adds no driver.
+
+</details>
 
 ## Install
 
@@ -124,7 +123,7 @@ The 0.4.0 installer and programs are unsigned. In PowerShell, run `Get-FileHash 
 
 A matching hash checks the file contents. It doesn't verify the publisher.
 
-For future signed releases, the repository owner reviews contributions from outside the project and approves each signing request. Only builds from reviewed source in this repository qualify.
+The project has applied to the [SignPath Foundation](https://signpath.org/). The repository owner reviews outside contributions and approves each signing request. Only builds from reviewed source in this repository qualify.
 
 **Privacy.** Rocker keeps its settings, scans, and clipboard history on your PC. It doesn't send usage reports. The optional PowerShell installer downloads files from GitHub.
 
@@ -251,3 +250,5 @@ In the installer's JSON output, check `installed.registered` for Windows registr
 To send a fix, start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Rocker is licensed under [GPL-3.0-only](LICENSE). See [third-party notices](THIRD-PARTY.md) for the fonts, icons, and code used in Rocker.
+
+Photos from NASA, [Earthrise](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg) and [The Blue Marble](https://commons.wikimedia.org/wiki/File:AS17-148-22727.med.png).
