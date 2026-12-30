@@ -2,13 +2,27 @@
 
 # Rocker for Windows
 
-**Rocker is free.** It brings Windows desktop tools together in one app. The [source](#build-and-install-from-source) is available under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`).
+See which app is using your CPU and memory, find out what filled your drive, and switch windows from one panel. Rocker is free and [open source under GPL-3.0-only](LICENSE) for 64-bit Windows.
 
-## [Download Rocker for Windows](../../releases/latest/download/Rocker-Setup.exe)
+**[Download Rocker for Windows](../../releases/latest/download/Rocker-Setup.exe)** · [Install](#install) · [Build from source](#build-and-install-from-source)
 
-Double-click the file, choose **Install**, and choose **Yes** when Windows asks. [More about installing](#install).
+Version 0.4.0 is unsigned. Windows may show **Unknown publisher**. [Check the download](#code-signing-policy) before you open it.
 
-Every screen on this page is the real app with made-up data.
+## Rocker Map, Library, and Roadmap
+
+**Companion preview.** These views are in development and aren't included in the 0.4.0 download. The tour uses fictional projects and a mockup of the photo viewer.
+
+![A tour from a map of 38 projects into the Orbit chat, JavaScript and Apollo photos, then a Library report and a week on Roadmap](docs/rocker-tour.gif)
+
+**Map** starts with 38 projects. Zoom into Orbit, follow the chat about a photo gallery, and read the code that groups pictures by mission.
+
+**Library** puts a report beside its findings. **Roadmap** shows the week's meetings and tasks together, with a separate view for the team's work.
+
+Photos from NASA, [Earthrise](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg) and [The Blue Marble](https://commons.wikimedia.org/wiki/File:AS17-148-22727.med.png).
+
+## Inside Rocker 0.4.0
+
+The screenshots below show Rocker with sample data.
 
 ![Running now: an hour of memory use, and the apps behind it](docs/running.png)
 
@@ -70,6 +84,14 @@ Jobs appears when you open the window with a `jobs.json` report beside `settings
 
 Have your queue replace the file with UTF-8 JSON at least every 20 seconds. Use `version` 1, `at` in Unix seconds, and a `jobs` array. Each row needs a unique `id` and a `state` of `running` or `waiting`. Send an empty array when the queue is empty. Rocker marks the last reading as old if the file disappears or stops updating. See the [report fields and examples](app/src/pc/jobs.rs).
 
+## Code signing policy
+
+The 0.4.0 installer and programs are unsigned. In PowerShell, run `Get-FileHash .\Rocker-Setup.exe` and compare the result with the installer entry in `SHA256SUMS` on the [release page](../../releases/tag/v0.4.0). Stop if they differ. A matching hash checks the file contents. It doesn't verify the publisher.
+
+For future signed releases, the repository owner reviews contributions from outside the project and approves each signing request. Only builds from reviewed source in this repository qualify.
+
+**Privacy.** Rocker keeps its settings, scans, and clipboard history on your PC. It doesn't send usage reports. The optional PowerShell installer downloads files from GitHub.
+
 ## Install
 
 1. [Download **Rocker-Setup.exe**](../../releases/latest/download/Rocker-Setup.exe) and double-click it.
@@ -77,7 +99,7 @@ Have your queue replace the file with UTF-8 JSON at least every 20 seconds. Use 
 
 If you can't see that question, look for a flashing shield on the taskbar. Rocker is then by the clock and in the Start menu. It needs 64-bit Windows.
 
-Rocker isn't signed, so Windows may say it protected your PC. If you trust the download, choose **More info** and then **Run anyway**. If Smart App Control is on, Windows blocks unsigned apps such as Rocker and doesn't offer that.
+Some Windows security settings block unsigned apps. See the [code signing policy](#code-signing-policy).
 
 **From a terminal:** the [newest release](../../releases/latest) has one line to paste into PowerShell. It downloads Rocker, checks it, and installs it. You can read [the script it runs](get.ps1) first.
 
@@ -85,7 +107,7 @@ Rocker isn't signed, so Windows may say it protected your PC. If you trust the d
 
 **To remove it,** find Rocker under **Settings > Apps > Installed apps** in Windows. That deletes its history and Storage scans, and keeps your settings and log.
 
-**To check the download,** compare `Get-FileHash .\Rocker-Setup.exe` with the line for it in the release's `SHA256SUMS`. For a script, `Rocker-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES` installs it with no window of its own, and ends with 0 when it worked. Run it as the person who'll use Rocker. Windows still asks, unless it's started as an administrator.
+**For scripts,** `Rocker-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES` installs it with no window of its own, and ends with 0 when it worked. Run it as the person who'll use Rocker. Windows still asks, unless it's started as an administrator.
 
 ## Install from the ZIP
 

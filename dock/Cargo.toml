@@ -39,7 +39,10 @@ required-features = ["arrow-probe"]
 
 [features]
 arrow-probe = []
-released = ["rocker-theme/released"]
+released = ["rocker-theme/released", "dep:winresource"]
+
+[build-dependencies]
+winresource = { version = "0.1", optional = true }
 
 # The same version the app uses.
 [dependencies.windows]
