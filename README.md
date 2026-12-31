@@ -27,6 +27,8 @@ Rocker opens on **Running now**. The sidebar starts with **Quick controls**, **S
 
 Find the app using the most processor time or RAM in **Running now**. Check the graph to see when usage climbed. Choose **Startup** to see what runs when you sign in.
 
+**Jobs** appears when a local queue supplies a compatible `jobs.json` in `%LOCALAPPDATA%\Rocker` before the window opens. Point to a resource to see what’s using it. For a reservation, the queue can supply the owner and reason.
+
 </details>
 
 ![Eight days of storage scans showing which folders grew](docs/storage.png)
