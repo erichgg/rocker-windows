@@ -4,8 +4,6 @@
 
 **Map, Library, Roadmap, and Calendar require 0.5.0 or later.** The 0.4.0 download includes the Windows tools below.
 
-![Illustrated tour of Rocker Map zooming into code and photos, finding cover notes in Library, and scheduling a review in Calendar.](docs/rocker-tour.webp)
-
 ## Rocker Map
 
 Open **Rocker Map** from Start and choose **Add folder**. Drag across the [project map](map/README.md) and scroll to zoom in on a file.
