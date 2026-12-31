@@ -6,7 +6,9 @@
 
 ## Rocker Map
 
-![Find the cover brief in Library, schedule a 14:30 review, and reopen the saved plan in Roadmap.](docs/rocker-tour.webp)
+![Rocker Map zooms from Lunar Atlas into cover.js and the photo it names, Earthrise.png.](docs/rocker-tour.webp)
+
+Lunar Atlas is a fictional project. [Earthrise](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg) is a cropped NASA photo from Apollo 8.
 
 Open **Rocker Map** from Start and choose **Add folder**. Drag across the [project map](map/README.md) and scroll to zoom in on a file.
 
