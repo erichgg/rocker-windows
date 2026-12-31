@@ -163,7 +163,9 @@ jobs:
                   agenda = os.path.join(os.environ["LOCALAPPDATA"], "Rocker Map", "roadmap.json")
                   say(not os.path.exists(agenda), "the clean account has no imported calendar")
                   for page in ("calendar", "roadmap", "library", "map"):
-                      app = subprocess.Popen([companion] + ([] if page == "map" else ["--" + page]))
+                      # Hosted Windows has a software adapter. Allow it for Map only.
+                      app = subprocess.Popen([companion] + ([] if page == "map" else ["--" + page]),
+                                             env=dict(os.environ, SLINT_WGPU_CPU="1"))
                       started.append(app)
                       if not say(bool(until(lambda: windows() or app.poll() is not None, 60) and windows()),
                                  f"{page} opened from the download"):
