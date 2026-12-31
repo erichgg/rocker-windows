@@ -253,10 +253,10 @@ component JobLane inherits Rectangle {
     changed fits => { root.go(root.first); root.reveal(); }
     changed count => { root.go(root.first); root.reveal(); }
     init => { root.reveal(); }
-    h := WHead { x: 0px; width: min(self.preferred-width, parent.width - (root.last > 0 ? 156px : 56px)); height: 46px; text: root.title; }
-    WSoft { x: h.width + 12px; width: parent.width - self.x - (root.last > 0 ? 110px : 0px); height: 46px; text: root.count; }
+    h := WHead { x: 0px; y: 0px; width: min(self.preferred-width, parent.width - (root.last > 0 ? 156px : 56px)); height: 46px; text: root.title; }
+    WSoft { x: h.width + 12px; y: h.y; width: parent.width - self.x - (root.last > 0 ? 110px : 0px); height: 46px; text: root.count; }
     if root.last > 0: HorizontalLayout {
-        x: parent.width - 104px; width: 104px; height: 46px; spacing: 8px;
+        x: parent.width - 104px; y: h.y; width: 104px; height: 46px; spacing: 8px;
         for step in [-1, 1]: Tap {
             width: 48px; height: 46px; corner: 10px;
             enabled: step < 0 ? root.first > 0 : root.first < root.last;
@@ -571,7 +571,7 @@ export component WideJobs inherits Rectangle {
     Rectangle {
         x: root.left-w; y: 18px; width: root.lane-w; height: parent.height - 36px;
         JobLane {
-            width: 100%; height: parent.height - (Pc.jobs-helpers != "" ? 72px : 0px);
+            y: 0px; width: 100%; height: parent.height - (Pc.jobs-helpers != "" ? 72px : 0px);
             title: "Running"; lane: 0; count: Pc.active-count;
             for i in Pc.active-count: JobCard {
                 job: Pc.jobs-rows[i]; lane: 0; row-index: i;
