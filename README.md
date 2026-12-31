@@ -2,7 +2,7 @@
 
 **[Download for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Version and ZIP](../../releases/latest) · [Install](#install) · [Build from source](#build-and-install-from-source)
 
-**Map, Library, Roadmap, and Calendar require 0.5.0 or later.** The 0.4.0 download includes the Windows tools below.
+**New in [Rocker 0.5.0](../../releases/tag/v0.5.0)** · Open **Rocker Map**, **Rocker Library**, **Rocker Roadmap**, or **Rocker Calendar** directly from the Windows Start menu.
 
 ## Rocker Map
 
@@ -117,6 +117,20 @@ Rocker requires 64-bit Windows. Map uses DirectX 12 or Vulkan. You can also [ins
 3. Open Rocker from the Start menu or the icon by the clock.
 
 Some Windows security settings block unsigned apps.
+
+<details>
+<summary>Map closes on a PC without a hardware graphics adapter</summary>
+
+If `%LOCALAPPDATA%\Rocker Map\log.txt` says `no GPU-backed WGPU adapter is available`, open a new PowerShell window and run these two lines to use software rendering.
+
+```powershell
+$env:SLINT_WGPU_CPU = "1"
+& "$env:ProgramFiles\Rocker\Rocker Map.exe"
+```
+
+This setting lasts for that PowerShell session. Software rendering can be slower, especially when you zoom.
+
+</details>
 
 **PowerShell.** Download and review [get.ps1](get.ps1), then run `.\get.ps1` in its folder. The script downloads the latest x64 ZIP, checks its SHA-256 hash against GitHub's record, and runs the installer.
 
