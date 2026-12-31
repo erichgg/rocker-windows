@@ -594,6 +594,7 @@ fn window(panel: Option<(i32, i32)>, asked: Option<i32>, at: Option<i32>, main_m
     EDITOR.with(|e| *e.borrow_mut() = Some(editor.clone()));
     let desk = ui.global::<Desk>();
     desk.set_private_build(PRIVATE_BUILD);
+    desk.set_version_label(concat!("Version ", env!("CARGO_PKG_VERSION")).into());
     desk.set_order_names(model(Order::ALL.iter().map(|o| o.name().into()).collect()));
     connect(&ui, &editor);
     if panel.is_none() && !cfg!(feature = "try") { connect_shortcuts(&ui, tray::search_words); }
