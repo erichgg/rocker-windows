@@ -453,17 +453,19 @@ component Week inherits Rectangle {
         property <int> reset: Road.to-top;
         function position-clock() {
             self.content-y = Road.now-y < self.height - 32px ? 0px : clamp(self.height * 0.46 - Road.now-y, min(0px, self.height - Road.table), 0px);
+            self.reveal-single-plan();
         }
-        // A single local plan can be many hours from now. Keep it visible
-        // on opening, without moving the view again on a clock tick.
-        init => {
-            self.position-clock();
+        // The native window can first lay out at full size, then shrink to
+        // the restored bounds. Recheck on layout and on view changes only.
+        function reveal-single-plan() {
             if (Road.local-plan && Road.events.length == 1 &&
                 (Road.events[0].y + self.content-y < 0px ||
                  Road.events[0].y + Road.events[0].h + self.content-y > self.height)) {
                 self.content-y = clamp(self.height * 0.4 - Road.events[0].y, min(0px, self.height - Road.table), 0px);
             }
         }
+        init => { self.position-clock(); }
+        changed height => { self.reveal-single-plan(); }
         changed reset => { self.position-clock(); }
         property <int> saved: Road.plan-reveal;
         changed saved => {

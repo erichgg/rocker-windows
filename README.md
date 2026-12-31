@@ -6,6 +6,8 @@
 
 ## Rocker Map
 
+![Find the cover brief in Library, schedule a 14:30 review, and reopen the saved plan in Roadmap.](docs/rocker-tour.webp)
+
 Open **Rocker Map** from Start and choose **Add folder**. Drag across the [project map](map/README.md) and scroll to zoom in on a file.
 
 **[Library](map/app/src/library/README.md)** searches the same folders. Press **Ctrl+K** to find a phrase in Markdown, plain text, or saved web pages.
@@ -258,5 +260,3 @@ In the installer's JSON output, check `installed.registered` for Windows registr
 To send a fix, start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Rocker is licensed under [GPL-3.0-only](LICENSE). See [third-party notices](THIRD-PARTY.md) for the fonts, icons, and code used in Rocker.
-
-Photos from NASA, [Earthrise](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg) and [The Blue Marble](https://commons.wikimedia.org/wiki/File:AS17-148-22727.med.png).

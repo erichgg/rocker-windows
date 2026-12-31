@@ -112,7 +112,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=build", "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo", "--remap-path-prefix=$pwd=src", "--remap-path-prefix=$pwd\app=app") -join [char]31
-          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app/build.ps1 -Public -BuildJobs 1
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app/build.ps1 -Public -BuildJobs 2
           if ($LASTEXITCODE) { throw "Windows build failed" }
           if ((git status --porcelain --untracked-files=no)) { throw "The build changed tracked files" }
           $files = 'rocker.exe','rocker-cli.exe','rocker-dock.exe','Rocker Map.exe'
