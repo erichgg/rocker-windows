@@ -32,7 +32,7 @@ export component WHead inherits WBold { font-size: 27px; }
 export component Headline inherits Rectangle {
     in property <string> text;
     in property <color> colour: T.ink;
-    property <bool> fits: full.preferred-width <= root.width;
+    out property <bool> fits: full.preferred-width <= root.width;
     full := WBold { visible: false; font-size: 32px; text: root.text; accessible-role: none; }
     WBold {
         width: 100%;
@@ -132,6 +132,7 @@ export component BigSeg inherits Rectangle {
         for o[i] in root.options: Tap {
             min-width: max(64px, words.preferred-width + 44px);
             label: o;
+            tip: root.icons.length > 0 || words.preferred-width > words.width ? o : "";
             enabled: root.available.length == 0 || root.available[i];
             on: root.chosen == i;
             fill: transparent;

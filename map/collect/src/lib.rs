@@ -1069,7 +1069,18 @@ impl Drop for Refresh<'_> {
 impl Collector {
     /// Goes on from what a crashed reader knew.
     fn resumed(mut self) -> Self {
-        if let Some(cache) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.home) { self.cache = cache }
+        if let Some(cache) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.home) {
+            self.cache = cache;
+            // A peer can panic before outside sessions pass the final policy
+            // check. Discard unverified sessions and their links. Independently
+            // validated sources still go through the normal policy comparison.
+            if ["codex", "claude"].iter().any(|key|
+                self.cache.get(*key).is_some_and(|row| row.data.policy.is_none())) {
+                for key in ["codex", "claude", "native"] {
+                    self.cache.remove(key);
+                }
+            }
+        }
         self
     }
     pub fn local() -> io::Result<Self> {

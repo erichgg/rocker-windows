@@ -67,6 +67,14 @@ export global Books {
     in property <string> index-fault;
     in-out property <string> full;
     in-out property <length> full-y;
+    in-out property <length> full-x;
+    in-out property <length> full-bottom;
+    in-out property <int> full-owner;
+    pure public function inside(b: Book, cut: bool) -> string {
+        if (b.private || b.kind-icon == "lock-keyhole") { return cut ? b.title : ""; }
+        if (b.note != "" && b.note != b.title) { return (cut ? b.title + "\n" : "") + b.note; }
+        return cut ? b.title : "";
+    }
     in property <string> index-line;
     in property <bool> index-warning;
     in property <string> note;
@@ -325,18 +333,24 @@ component Bar {
 component Explain inherits Rectangle {
     in property <string> caption;
     in property <bool> over;
-    property <bool> active: over;
+    in property <string> detail: root.caption;
+    property <int> ticket;
     accessible-role: text;
     accessible-label: caption;
-    changed active => {
-        if self.active {
+    changed over => {
+        if self.over {
+            Books.full-owner += 1;
+            self.ticket = Books.full-owner;
+            Books.full-x = self.absolute-position.x;
             Books.full-y = self.absolute-position.y;
-            Books.full = self.caption;
-        } else if Books.full == self.caption {
+            Books.full-bottom = self.absolute-position.y + self.height;
+            Books.full = self.detail;
+        } else if self.ticket == Books.full-owner {
             Books.full = "";
         }
     }
-    changed caption => { if self.active { Books.full = self.caption; } }
+    property <string> current-detail: root.over ? root.detail : "";
+    changed current-detail => { if self.over && self.ticket == Books.full-owner { Books.full = self.detail; } }
 }
 
 // Keep one action for mouse, keyboard and accessibility. Let the map's
@@ -559,14 +573,14 @@ component Row inherits Rectangle {
     background: a.has-hover ? Look.hover : transparent;
     accessible-role: button;
     accessible-label: b.title;
-    Explain { over: a.has-hover; caption: b.title; }
+    Explain { over: a.has-hover; caption: b.title; detail: Books.inside(b, book-name.preferred-width > book-name.width); }
     Hair { y: 0px; }
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 4px;
         spacing: 9px;
         VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
-        Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; color: b.gone ? Look.faint : Look.text; }
+        book-name := Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; color: b.gone ? Look.faint : Look.text; }
         if b.private: VerticalLayout { alignment: center; Lock { } }
         if root.meter && b.in-use + b.decide + b.waiting + b.down > 0: Meter { b: b; }
         Words { text: b.when; width: 66px; font-size: 12.5px; color: Look.faint; horizontal-alignment: right; }
@@ -628,8 +642,8 @@ component Shelves inherits Rectangle {
                             padding-right: 4px;
                             Rectangle {
                                 horizontal-stretch: 1; min-width: 40px;
-                                Head { text: s.name; width: 100%; height: 100%; }
-                                Explain { over: shelf-area.has-hover; caption: s.name; }
+                                shelf-name := Head { text: s.name; width: 100%; height: 100%; }
+                                Explain { over: shelf-area.has-hover; caption: s.name; detail: shelf-name.preferred-width > shelf-name.width ? s.name : ""; }
                                 shelf-area := Hit { mouse-cursor: pointer; clicked => { Books.place(Books.by + 1, s.id); } }
                             }
                             Link { text: s.more ? "All " + s.count : s.count; quiet: !s.more; clicked => { Books.place(Books.by + 1, s.id); } }
@@ -639,7 +653,7 @@ component Shelves inherits Rectangle {
                             height: 104px;
                             border-radius: 8px;
                             background: la.has-hover ? Look.hover : transparent;
-                            Explain { over: la.has-hover; caption: s.lead.title; }
+                            Explain { over: la.has-hover; caption: s.lead.title; detail: Books.inside(s.lead, lead-name.preferred-width > lead-name.width); }
                             la := Hit { mouse-cursor: pointer; clicked => { Books.read(s.lead.n); } }
                             shown := Rectangle {
                                 x: 4px;
@@ -653,7 +667,7 @@ component Shelves inherits Rectangle {
                                 if s.pic < 0: Text { x: 9px; y: 7px; width: parent.width - 18px; height: parent.height - 8px; text: s.page; color: Look.soft; font-size: 7px; wrap: word-wrap; overflow: clip; }
                                 Rectangle { border-radius: 8px; border-width: 1px; border-color: Look.line; }
                             }
-                            Words { x: 171px; y: 0px; width: parent.width - 175px; height: 22px; text: s.lead.title; font-size: 15px; font-weight: 600; }
+                            lead-name := Words { x: 171px; y: 0px; width: parent.width - 175px; height: 22px; text: s.lead.title; font-size: 15px; font-weight: 600; }
                             Text { x: 171px; y: 24px; width: parent.width - 175px; height: 38px; text: s.lead.answer; color: Look.soft; font-size: 13px; wrap: word-wrap; overflow: elide; }
                             HorizontalLayout {
                                 x: 171px;
@@ -745,16 +759,6 @@ component Shot inherits Rectangle {
     if root.pic >= 0: Image { width: 100%; height: 100%; source: Books.pics[root.pic]; image-fit: root.cover ? ImageFit.cover : ImageFit.contain; }
 }
 
-component Tip inherits Card {
-    in property <string> text;
-    z: 9;
-    border-radius: 8px;
-    border-color: Look.input-line;
-    background: Look.chosen;
-    height: l.preferred-height;
-    l := VerticalLayout { padding: 9px; Text { text: root.text; wrap: word-wrap; color: Look.text; font-size: 12.5px; } }
-}
-
 component Piece inherits Rectangle {
     in property <Part> p;
     in property <length> size: 16px;
@@ -832,7 +836,7 @@ component Marks inherits VerticalLayout {
             Words { text: m.note; font-size: 12.5px; color: Look.faint; max-width: 170px; }
         }
         t := TouchArea { }
-        if t.has-hover && m.sub != "": Tip { y: 33px; width: parent.width; text: m.sub; }
+        Explain { over: t.has-hover; caption: m.sub; detail: m.sub == m.note || m.sub == m.t ? "" : m.sub; }
     }
 }
 
@@ -1040,14 +1044,13 @@ component Picked inherits Rectangle {
                         VerticalLayout { alignment: center; KindIcon { book: b; } }
                         if root.width < 500px: VerticalLayout {
                             alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0px;
-                            Words { text: b.title; min-width: 0px; font-size: root.text-size - 1px; font-weight: 600; }
+                            Words { text: b.title; min-width: 0px; font-size: root.text-size - 1px; Explain { over: related.has-hover; caption: b.title; detail: Books.inside(b, parent.preferred-width > parent.width); } font-weight: 600; }
                             Small { text: b.project; min-width: 0px; font-size: root.text-size - 3px; }
                         }
-                        if root.width >= 500px: Words { text: b.title; min-width: 0px; horizontal-stretch: 1; font-size: 14px; font-weight: 600; }
+                        if root.width >= 500px: Words { text: b.title; min-width: 0px; horizontal-stretch: 1; font-size: 14px; Explain { over: related.has-hover; caption: b.title; detail: Books.inside(b, parent.preferred-width > parent.width); } font-weight: 600; }
                         if root.width >= 500px: Small { text: b.project; width: flick.width * 0.29; }
                         VerticalLayout { alignment: center; Icon { name: "chevron-right"; } }
                     }
-                    Explain { over: related.has-hover; caption: b.title; }
                     related := Hit { tab-stop: Books.details-active; mouse-cursor: pointer; clicked => {Books.read(b.n);} }
                 }
             }
@@ -1187,7 +1190,7 @@ component List inherits Rectangle {
                         Rectangle { height: 31px; background: xhit.has-hover ? Look.hover : Look.chosen; border-radius: 7px; }
                         Words { x: 10px; width: parent.width - 32px; text: parent.entry.name; font-size: 13px; }
                         Small { x: parent.width - 18px; text: "×"; }
-                        Explain { over: xhit.has-hover; caption: parent.entry.name; }
+                        Explain { over: xhit.has-hover; caption: parent.entry.name; detail: "Remove this filter"; }
                         xhit := Hit { mouse-cursor: pointer; clicked => { Books.place(parent.entry.what, parent.entry.id); } }
                     }
                 }
@@ -1234,7 +1237,8 @@ component List inherits Rectangle {
             Hair { y: parent.height - 1px; background: Look.line; }
             accessible-role: list-item;
             accessible-label: b.title;
-            Explain { over: a.has-hover; caption: b.title + (b.private || b.note == "" ? "" : " · " + b.note); }
+            Explain { over: a.has-hover; caption: b.title + (b.private || b.note == "" ? "" : " · " + b.note);
+                detail: label.preferred-width > label.width ? self.caption : Books.inside(b, false) != "" && (Books.searching || Books.reports) ? Books.inside(b, false) : ""; }
             property <image> photo: Books.reports ? @image-url("") : Books.thumbnails[b.n];
             property <length> thumb: 24px;
             property <length> start: root.title-x;
@@ -1344,7 +1348,8 @@ component List inherits Rectangle {
                                 VerticalLayout { alignment: center; KindIcon { width: root.window-w >= 1700px ? 20px : 16px; book: picture.item; } }
                                 Small { text: picture.item.kind-label; color: picture.accent; font-size: root.window-w >= 2200px ? 15px : root.window-w >= 1700px ? 14px : 13px; }
                             }
-                            Text {
+                            cover-title := Text {
+                                Explain { over: tile-touch.has-hover; caption: picture.item.title; detail: Books.inside(picture.item, cover-title.preferred-height > cover-title.height); }
                                 text: picture.item.title; color: Look.text;
                                 font-size: root.window-w <= 1430px ? (self.text.character-count > 75 ? 14px : 16px) : clamp(root.window-w * 0.01,17px,26px);
                                 font-weight: 600; wrap: word-wrap; overflow: elide; vertical-alignment: top;
@@ -1370,7 +1375,7 @@ component List inherits Rectangle {
                     Rectangle { x: 13px; y: parent.height - 22px; height: 8px; width: 8px; border-radius: 4px; background: parent.entry.tint; }
                     Small { x: 29px; y: parent.height - 29px; height: 21px; width: parent.width - 116px; text: parent.entry.project; }
                     Small { x: parent.width - 88px; y: parent.height - 29px; height: 21px; width: 76px; horizontal-alignment: right; text: parent.entry.private ? "" : parent.entry.when; }
-                    Explain { over: tile-touch.has-hover; caption: parent.entry.title; }
+                    if picture.photo.width > 0: Explain { over: tile-touch.has-hover; caption: picture.item.title; detail: Books.inside(picture.item, photo-title.preferred-height > photo-title.height); }
                     tile-touch := Hit { mouse-cursor: pointer; clicked => { Books.panel = true; Books.press(parent.entry.n); } }
                 }
             }
@@ -1512,8 +1517,8 @@ component Reader inherits Rectangle {
                 height: 30px;
                 border-radius: 7px;
                 background: i == Books.top-on ? Look.chosen : ta.has-hover ? Look.hover : transparent;
-                Words { x: 10px + t.level * 12px; width: parent.width - self.x - 8px; height: 100%; text: t.name; font-size: 13.5px; color: i == Books.top-on ? Look.text : Look.soft; }
-                Explain { over: ta.has-hover; caption: t.name; }
+                chapter := Words { x: 10px + t.level * 12px; width: parent.width - self.x - 8px; height: 100%; text: t.name; font-size: 13.5px; color: i == Books.top-on ? Look.text : Look.soft; }
+                Explain { over: ta.has-hover; caption: t.name; detail: chapter.preferred-width > chapter.width ? t.name : ""; }
                 ta := Hit { mouse-cursor: pointer; clicked => { l.ensure-row-visible(Books.parts.length - 1, ScrollBehavior.instant); l.ensure-row-visible(t.part, ScrollBehavior.instant); Books.scrolled(t.part); } }
             }
             for g[i] in [Books.like, Books.beside]: VerticalLayout {
@@ -1529,11 +1534,11 @@ component Reader inherits Rectangle {
                         VerticalLayout { padding-top: 2px; alignment: start; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
                         VerticalLayout {
                             horizontal-stretch: 1;
-                            Text { text: b.title; color: Look.text; font-size: 13.5px; wrap: word-wrap; overflow: elide; max-height: 38px; }
+                            related-name := Text { text: b.title; color: Look.text; font-size: 13.5px; wrap: word-wrap; overflow: elide; max-height: 38px; }
                             Text { text: b.when; color: Look.faint; font-size: 12px; }
                         }
                     }
-                    Explain { over: ba.has-hover; caption: b.title; }
+                    Explain { over: ba.has-hover; caption: b.title; detail: Books.inside(b, related-name.preferred-height > related-name.height); }
                 ba := Hit { mouse-cursor: pointer; clicked => { Books.read(b.n); } }
                 }
             }
@@ -1740,7 +1745,7 @@ component UsedTable inherits Card {
                 padding-right: 4px;
                 spacing: 9px;
                 VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
-                Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; color: b.gone ? Look.faint : Look.text; }
+                book-name := Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; color: b.gone ? Look.faint : Look.text; }
                 if root.wide: Small { text: b.kind; font-size: 12px; color: Look.faint; }
                 HorizontalLayout {
                     spacing: 0px;
@@ -1753,7 +1758,7 @@ component UsedTable inherits Card {
                     Words { width: root.num; text: b.last; font-size: 12.5px; horizontal-alignment: right; color: Look.faint; }
                 }
             }
-            Explain { over: a.has-hover; caption: b.title; }
+            Explain { over: a.has-hover; caption: b.title; detail: Books.inside(b, book-name.preferred-width > book-name.width); }
             a := Hit { mouse-cursor: pointer; clicked => { Books.press(b.n); } }
         }
     }
@@ -1774,11 +1779,11 @@ component StartList inherits Panel {
             HorizontalLayout {
                 padding-left: 4px; padding-right: 4px; spacing: 9px;
                 VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
-                Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
+                book-name := Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
                 Small { text: b.note; font-size: 12.5px; }
                 Words { width: 128px; horizontal-alignment: right; text: b.opened > 0 ? "opened " + Books.least(b.opened) : b.ran > 0 || b.least ? "run " + b.runs : Books.counted ? "never opened" : ""; font-size: 12.5px; color: b.opened + b.ran == 0 && !b.least ? Look.wait : Look.faint; }
             }
-            Explain { over: sa.has-hover; caption: b.title; }
+            Explain { over: sa.has-hover; caption: b.title; detail: Books.inside(b, book-name.preferred-width > book-name.width); }
             sa := Hit { mouse-cursor: pointer; clicked => { Books.press(b.n); } }
         }
     }
@@ -1801,7 +1806,7 @@ component LostList inherits Panel {
                 Words { text: f.name; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
                 Small { text: f.value; font-size: 12.5px; color: Look.faint; }
             }
-            Explain { over: sa.has-hover; caption: f.name; }
+            Explain { over: sa.has-hover; caption: f.name; detail: "Search again for “" + f.name + "”"; }
                 sa := Hit { mouse-cursor: pointer; clicked => { Books.ask-again(f.name); } }
         }
     }
@@ -1822,11 +1827,11 @@ component NeverList inherits Panel {
             HorizontalLayout {
                 padding-left: 4px; padding-right: 4px; spacing: 9px;
                 VerticalLayout { alignment: center; Tile { logo: b.logo; letter: b.letter; tint: b.tint; } }
-                Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
+                book-name := Words { text: b.title; font-size: 13.5px; horizontal-stretch: 1; min-width: 40px; }
                 Small { text: b.kind; font-size: 12px; color: Look.faint; }
                 Words { width: 66px; horizontal-alignment: right; text: b.when; font-size: 12.5px; color: Look.faint; }
             }
-            Explain { over: sa.has-hover; caption: b.title; }
+            Explain { over: sa.has-hover; caption: b.title; detail: Books.inside(b, book-name.preferred-width > book-name.width); }
             sa := Hit { mouse-cursor: pointer; clicked => { Books.press(b.n); } }
         }
     }
@@ -1844,7 +1849,7 @@ component WhoUsed inherits Card {
         Rectangle {
             height: min(50px, title.preferred-height);
             title := Text { width: 100%; height: 100%; text: Books.book.title; color: Look.text; font-size: 18px; font-weight: 600; wrap: word-wrap; overflow: elide; }
-            Explain { over: title-area.has-hover; caption: Books.book.title; }
+            Explain { over: title-area.has-hover; caption: Books.book.title; detail: title.preferred-height > title.height ? Books.book.title : ""; }
             title-area := TouchArea { }
         }
         HorizontalLayout {
@@ -1948,7 +1953,7 @@ component Used inherits Rectangle {
                 Rectangle {
                     width: min(lt.preferred-width, root.width > 1700px ? 340px : 175px);
                     lt := Words { width: 100%; height: 100%; text: Books.last-open.title; font-size: 13.5px; font-weight: 600; color: lla.has-hover ? Look.work : Look.text; }
-                    Explain { over: lla.has-hover; caption: Books.last-open.title + "  " + Books.last-open-by; }
+                    Explain { over: lla.has-hover; caption: Books.last-open.title + "  " + Books.last-open-by; detail: lt.preferred-width > lt.width ? self.caption : Books.last-open-by; }
                     lla := Hit { mouse-cursor: pointer; clicked => { Books.pick-used-tab(0); Books.pick(Books.last-open.n); } }
                 }
                 if root.width > 1000px: Small { text: Books.last-open-by; max-width: root.width > 1700px ? 340px : 98px; }
@@ -2330,6 +2335,11 @@ component Research inherits Rectangle {
 }
 
 export component Library inherits Rectangle {
+    // One dwell timer, independent of the number of rows.
+    property <int> target: Books.full-owner;
+    property <bool> rested;
+    changed target => { root.rested = false; if (Books.full != "") { dwell.restart(); } }
+    dwell := Timer { interval: 350ms; running: Books.full != "" && !root.rested; triggered => { root.rested = true; } }
     in property <bool> light;
     callback theme();
     property <bool> keys <=> Books.keys-open;
@@ -2431,10 +2441,10 @@ export component Library inherits Rectangle {
                 border-color: box.has-focus ? Look.work : Look.line;
                 TouchArea { mouse-cursor: text; clicked => { box.focus(); } }
                 Icon { x: 12px; name: "search"; }
-                if box.text == "": Words { x: 40px; width: parent.width - 90px; height: 100%; text: Books.page == 6 ? "Find an area or tool" : Books.local ? "Search titles, folders, and text" : Books.listing ? "Search titles, reports, and notes" : Books.hint + (self.width > 360px ? "   ·   " + Books.scope : ""); color: Look.faint; font-size: 15px; }
+                if box.text == "": Words { x: 40px; width: max(0px, out.x - self.x - 8px); height: 100%; text: self.width < 235px ? "Search" : Books.page == 6 ? "Find an area or tool" : Books.local ? "Search titles, folders, and text" : Books.listing ? "Search titles, reports, and notes" : Books.hint + (self.width > 360px ? "   ·   " + Books.scope : ""); color: Look.faint; font-size: 15px; }
                 box := TextInput {
                     x: 40px;
-                    width: parent.width - 56px - out.width;
+                    width: max(0px, out.x - self.x - 8px);
                     height: 100%;
                     text <=> Books.typed;
                     font-size: 16px;
@@ -2484,7 +2494,7 @@ export component Library inherits Rectangle {
                     Rectangle {
                         width: min(current.preferred-width, max(80px, body.width - 860px));
                         current := Words { width: 100%; height: 100%; text: Books.book.title; font-weight: 500; }
-                        Explain { over: current-area.has-hover; caption: Books.book.title; }
+                        Explain { over: current-area.has-hover; caption: Books.book.title; detail: current.preferred-width > current.width ? Books.book.title : ""; }
                         current-area := TouchArea { }
                     }
                     if Books.book.private: VerticalLayout { alignment: center; Lock { } }
@@ -2520,14 +2530,18 @@ export component Library inherits Rectangle {
             }
             Text { text: Books.trouble; color: Look.soft; font-size: 16px; wrap: word-wrap; horizontal-alignment: center; }
         }
-        if Books.full != "" && Books.trouble == "": Card {
-            x: 14px;
-            y: Books.full-y > parent.height / 2 ? max(4px, Books.full-y - self.height - 6px) : min(parent.height - self.height - 4px, Books.full-y + 38px);
-            width: min(parent.width - 28px, 660px, complete.preferred-width + 30px);
-            height: complete.preferred-height + 20px;
+        if root.rested && Books.full != "" && Books.trouble == "": Card {
+            property <length> above: Books.full-y - self.height - 6px;
+            x: clamp(Books.full-x, 6px, max(6px, parent.width - self.width - 6px));
+            y: clamp(self.above >= 6px ? self.above : Books.full-bottom + 6px, 6px, max(6px, parent.height - self.height - 6px));
+            width: min(parent.width - 12px, 360px, complete.preferred-width + 24px);
+            height: min(parent.height - 12px, complete.preferred-height + 18px);
             border-radius: 8px;
             border-color: Look.input-line;
-            complete := Text { x: 14px; y: 10px; width: parent.width - 28px; text: Books.full; wrap: word-wrap; font-size: 14px; color: Look.text; }
+            drop-shadow-color: #00000033;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 3px;
+            complete := Text { x: 12px; y: 9px; width: parent.width - 24px; height: parent.height - 18px; text: Books.full; wrap: word-wrap; overflow: elide; font-size: 14px; color: Look.text; accessible-role: none; }
         }
         // Newer than what's on the page. Nothing moves until he says so.
         if Books.fresh != "": Card {
@@ -2686,10 +2700,10 @@ export component Library inherits Rectangle {
                                 Icon { name: p.letter; ink: parent.ink; width: 15px; height: 15px; }
                             }
                         }
-                        Words { text: p.name; font-size: p.what == 8 ? 13px : 14px; font-weight: p.what == 8 || p.on ? 600 : 400; horizontal-stretch: 1; min-width: 20px; color: Look.text; }
+                        place-name := Words { text: p.name; font-size: p.what == 8 ? 13px : 14px; font-weight: p.what == 8 || p.on ? 600 : 400; horizontal-stretch: 1; min-width: 20px; color: Look.text; }
                         if p.count >= 0 && p.what > 0: Small { text: p.badge != "" ? p.badge : "" + p.count; color: p.what == 8 ? Look.text : Look.soft; font-weight: p.what == 8 ? 600 : 400; font-size: p.what == 8 ? 13px : 12px; }
                     }
-                    if p.what > 0 && p.what != 8: Explain { over: pa.has-hover; caption: p.tip != "" ? p.tip : p.name; }
+                    if p.what > 0 && p.what != 8: Explain { over: pa.has-hover; caption: p.tip != "" ? p.tip : p.name; detail: p.tip != p.name && p.tip != "" ? p.tip : place-name.preferred-width > place-name.width ? p.name : ""; }
                     pa := Hit { tab-stop: Books.sidebar-active; mouse-cursor: p.what == 0 ? default : pointer; clicked => { if (p.what > 0) { Books.place-beside(p.what, p.id, pa.absolute-position.y, f.absolute-position.y, f.absolute-position.y + f.height, rail-box.item-h, pa.absolute-position.x + pa.width); if p.what != 8 { root.drawer = false; } } } }
                 }
             }
@@ -2703,7 +2717,7 @@ export component Library inherits Rectangle {
             Words { x: 35px; y: 6px; height: 22px; font-size: 13px; font-weight: 600; text: Books.local && Books.scanning ? "Scanning folders" : Books.index-warning ? "Check Library" : Books.checked != "" ? "Library up to date" : "Library status"; }
             Small { x: 35px; width: parent.width - 55px; y: 28px; height: 22px; text: Books.checked != "" ? Books.checked : Books.index-line; font-size: 12px; }
             Icon { x: parent.width - 26px; name: "chevron-right"; width: 20px; height: 20px; ink: Look.text; }
-            Explain { caption: Books.index-fault != "" ? Books.index-fault : Books.index-line; over: check.has-hover; }
+            Explain { caption: Books.index-fault != "" ? Books.index-fault : Books.index-line; detail: Books.index-fault != "" ? Books.index-fault : Books.local ? "Scan the folders again" : "See how the Library is organised"; over: check.has-hover; }
             check := Hit { tab-stop: Books.sidebar-active; mouse-cursor: pointer; clicked => { if Books.local { Books.rescan(); } else { Books.go(4); } root.drawer = false; } }
         }
         if rail-box.menu != 0: Rectangle {

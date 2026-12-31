@@ -4,7 +4,7 @@
 
 **Map, Library, Roadmap, and Calendar require 0.5.0 or later.** The 0.4.0 download includes the Windows tools below.
 
-![Rocker Map zooms through project folders to code and photos, followed by Library and a week in Calendar.](docs/rocker-tour.webp)
+![Illustrated tour of Rocker Map zooming into code and photos, finding cover notes in Library, and scheduling a review in Calendar.](docs/rocker-tour.webp)
 
 ## Rocker Map
 
@@ -79,6 +79,7 @@ Ctrl+C and Ctrl+V work as usual. Release any other shortcut keys before choosing
 Click Rocker's icon by the clock with either mouse button. Click again or use the X to close the panel. Choose **Open** beside **Rocker app** for the full window.
 
 - **Sound and brightness.** Change the volume for one app or the whole PC. Adjust each monitor that supports brightness control over its cable.
+- **Blank a screen.** In the main window, open **Quick** and choose **Blank** beside a display. Tap or click anywhere on the black screen to bring it back. You can also choose **Restore**. The panel stays powered, so the backlight may still glow. Mirrored screens can’t be blanked separately.
 - **Wi-Fi and Bluetooth.** Switch either one on or off. Click its name to open Windows settings.
 - **Microphone.** Enable **Mic controls and tray icon** under **Settings > General**. See which apps have a microphone open and mute your microphones from Quick controls.
 
@@ -202,7 +203,7 @@ powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app\install.
 
 Add `-BuildJobs 1` to the build command to use one Cargo worker. The second command previews the install without changing your system. Read `would_exit` and `needs` in its output.
 
-When you're ready, install the app, its command-line tool, and the optional taskbar from the same folder. Windows may ask for administrator approval to install under `%ProgramFiles%\Rocker`. Rocker keeps settings and history in `%LOCALAPPDATA%\Rocker`.
+Install Rocker, Rocker Map, the command-line tool, and the optional taskbar from the same folder. Windows may ask for administrator approval to install under `%ProgramFiles%\Rocker`. Rocker keeps settings and history in `%LOCALAPPDATA%\Rocker`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File app\install.ps1 -NoBuild

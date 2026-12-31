@@ -158,7 +158,7 @@ component Row inherits Rectangle {
         corner: T.rem * 6 / 14;
         enabled: root.enabled;
         label: (root.one.muted ? "Unmute " : "Mute ") + (root.one.key == "" ? root.one.place : root.one.name);
-        tip: root.one.muted ? "Unmute" : "Mute";
+        tip: self.label;
         background: self.hover ? T.ctl : transparent;
         clicked => { Volume.mute(root.one.key); }
         if root.one.key == "": Icon { size: T.rem * 20 / 14; shape: root.one.muted ? VolumeIcons.muted : VolumeIcons.loud; }

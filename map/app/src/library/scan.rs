@@ -273,6 +273,10 @@ mod tests {
             fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
         }
         let _fixture = Fixture(root.clone());
+        // Windows can return a short alias for TEMP. Use the same full
+        // local paths as the folder picker, including for handle checks.
+        let full = root.canonicalize().unwrap();
+        let root = PathBuf::from(full.to_str().unwrap().trim_start_matches(r"\\?\"));
         let folder = root.join("Garden");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("index.md"), "# Red maple\nWater after replanting.").unwrap();
@@ -284,8 +288,12 @@ mod tests {
         fs::write(folder.join("example.pdf"), "excluded").unwrap();
         let scan = || gather(vec![root.clone(),folder.clone()], 1_700_000_000, generation(),
             String::new(), |path| path.ends_with("restricted.md")).unwrap();
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(covers::local_path(&root, end).is_some(), "fixture needs a local disk");
+        let text = covers::bytes(&folder.join("index.md"), DOCUMENT, end).expect("read safe fixture");
+        assert!(data::digest(&text).is_some(), "hash fixture");
         let books = scan();
-        assert_eq!(books.pieces.len(), 3);
+        assert_eq!(books.pieces.len(), 3, "{}", books.local.as_ref().unwrap().status());
         let matches = |b:&Books, query:&str| b.local.as_ref().unwrap().matches(&super::super::find::asked(query));
         assert_eq!(matches(&books,"garden replanting").len(), 1);
         assert_eq!(matches(&books,"birch").len(), 1);

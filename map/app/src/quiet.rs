@@ -252,7 +252,7 @@ pub fn run(a: &[String]) {
                 let home = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
                 assert_eq!(std::env::current_dir().unwrap().canonicalize().unwrap(), home.canonicalize().unwrap());
                 assert!(home.file_name().unwrap().to_string_lossy().starts_with("map-fixture-"));
-                assert_eq!(std::env::var_os("LOCALAPPDATA").unwrap(), home.join("AppData/Local").as_os_str());
+                assert_eq!(std::env::var_os("LOCALAPPDATA").unwrap(), home.join("AppData").join("Local").as_os_str());
                 assert!(std::env::var_os("PC_MAP_ROADMAP").is_none());
                 assert!(!home.join("AppData/Local/Rocker Map/roadmap.json").exists());
                 let road = q.ui.global::<crate::Road>();

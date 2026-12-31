@@ -2,7 +2,7 @@
 
 import "../../app/brand/font/Barlow-Regular.ttf";
 import "../../app/brand/font/Barlow-SemiBold.ttf";
-import { T } from "../../app/ui/parts.slint";
+import { T, Tip, TipCard } from "../../app/ui/parts.slint";
 import { Mic, MicPanel, MicLine, MicSwitch, MicRow } from "mic.slint";
 
 export { T, Mic, MicLine, MicSwitch }
@@ -33,6 +33,7 @@ export component PanelWindow inherits Window {
         }
         panel := MicPanel { x: 0; y: 0; }
     }
+    if Tip.text != "": TipCard { room-x: root.width; room-y: root.height; }
 }
 
 // Only for pictures: the row on its own, as Desk Control's panel would show it.

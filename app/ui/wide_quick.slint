@@ -366,9 +366,9 @@ component QuickApps inherits Rectangle {
                 corner: 18px;
                 label: "Open " + name;
                 about: OpenApps.picked.key + name;
-                tip: name;
+                tip: recent-name.preferred-width > recent-name.width ? name : "";
                 clicked => { OpenApps.recent-touched(OpenApps.picked.key, i); }
-                WBold { width: parent.width - 24px; horizontal-alignment: center; text: name; }
+                recent-name := WBold { width: parent.width - 24px; horizontal-alignment: center; text: name; }
             }
         }
     }

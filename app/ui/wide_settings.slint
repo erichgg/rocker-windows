@@ -415,7 +415,8 @@ export component WideSettings inherits Rectangle {
                     first: true;
                     text: "Open Running now instead of Task Manager";
                     sub: "Ctrl+Shift+Esc";
-                    tip: "Windows asks before switching. If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
+                    tip-heading: "Windows asks before switching";
+                    tip: "If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
                     on: Desk.takes-over;
                     clicked => { Desk.take-over(); }
                 }
@@ -429,13 +430,15 @@ export component WideSettings inherits Rectangle {
                 if Desk.search: WideSearchHistory { }
                 SetSwitchRow {
                     text: "Preview a file with Space";
-                    tip: "Press Space again to close the preview in File Explorer or on the desktop. Rocker pauses previews while PowerToys runs.";
+                    tip-heading: "Press Space again to close";
+                    tip: "Works in File Explorer and on the desktop. Previews pause while PowerToys runs.";
                     on: Desk.space;
                     clicked => { Desk.flip("space"); }
                 }
                 SetSwitchRow {
                     text: "Clipboard history with Win+V";
-                    tip: "Turning this on disables Windows clipboard history and may clear older copies. Rocker pauses the shortcut in games and full-screen apps.";
+                    tip-heading: "Older copies may be cleared";
+                    tip: "This turns off Windows clipboard history. Rocker pauses the shortcut in games and full-screen apps.";
                     on: Desk.win-v;
                     clicked => { Desk.flip-win-v(); }
                 }

@@ -916,7 +916,7 @@ fn a_reader_that_crashes_while_t3_is_locked_keeps_the_names() {
     assert_eq!(names(&c.refresh().unwrap()), right);
     db.exec("BEGIN EXCLUSIVE;");
     let again = |mut c: Collector| {
-        for (k, was) in &mut c.cache { if ["t3", "jobs", "space"].contains(&k.as_str()) { (was.source.checked, was.source.time) = (0, 0) } }
+        for (k, was) in &mut c.cache { if ["t3", "jobs", "space", "codex", "claude"].contains(&k.as_str()) { (was.source.checked, was.source.time) = (0, 0) } }
         c.collect(false, true).unwrap()
     };
     crash(&mut c);

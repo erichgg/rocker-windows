@@ -44,8 +44,9 @@ impl Tool {
     fn shape(self) -> Shape {
         match self {
             Tool::Rocker => Shape {
-                // Decision: centre the upright R and the level runner on x=8. Both are filled outlines.
-                lit: "M3.82 1H8.74C10.63 1 11.82 2.43 11.82 4.19C11.82 5.48 11.06 6.57 9.92 7.08L12.18 10.44H8.98L7.09 7.46H6.57V10.44H3.82ZM6.57 3.23V5.16H8.06C8.65 5.16 9.01 4.78 9.01 4.19C9.01 3.6 8.65 3.23 8.06 3.23Z",
+                // The stem carries more ink than the leg. Shift the R right by 0.48
+                // so its filled area is centred on the runner at x=8.
+                lit: "M4.30 1H9.22C11.11 1 12.30 2.43 12.30 4.19C12.30 5.48 11.54 6.57 10.40 7.08L12.66 10.44H9.46L7.57 7.46H7.05V10.44H4.30ZM7.05 3.23V5.16H8.54C9.13 5.16 9.49 4.78 9.49 4.19C9.49 3.6 9.13 3.23 8.54 3.23Z",
                 body: "M2.79 10.89C4.24 12.2 6.1 13 8 13C9.9 13 11.76 12.2 13.21 10.89A1 1 0 0 1 14.55 12.37C12.77 13.98 10.45 15 8 15C5.55 15 3.23 13.98 1.45 12.37A1 1 0 0 1 2.79 10.89Z",
                 cut: None,
                 x: &[At(0.0), At(16.0)],
@@ -355,14 +356,37 @@ mod tests {
             let alpha = |x: u32, y: u32| picture.rgba[((y*n+x)*4+3) as usize];
             let left = |y| (0..n).find(|&x| alpha(x, y) >= 128);
             assert_eq!(left(2*n/16), left(9*n/16), "upright stem at {n}");
-            assert!(alpha(4*n/16, 5*n/16) > 200, "stem at {n}");
-            assert_eq!(alpha(15*n/32, n/4), 0, "hole at {n}");
+            assert!(alpha(5*n/16, 5*n/16) > 200, "stem at {n}");
+            assert_eq!(alpha(n/2, n/4), 0, "hole at {n}");
             assert_eq!(alpha(n/2, 11*n/16), 0, "gap at {n}");
             let tip = |x| (0..n).find(|&y| alpha(x, y) >= 128).unwrap();
             assert_eq!(tip(n/8), tip(n-1-n/8), "level ends at {n}");
             assert!(alpha(n/2, 14*n/16) > 150, "runner at {n}");
             assert!((0..n).all(|i| alpha(i, 0) == 0 && alpha(i, n-1) == 0
                 && alpha(0, i) == 0 && alpha(n-1, i) == 0), "clipped mark at {n}");
+        }
+    }
+
+    #[test]
+    fn rocker_ink_is_centred_at_every_windows_size() {
+        let look = Chosen::default().look_in(true);
+        for dark in [true, false] {
+            let colours = look.mark(Tool::Rocker, dark);
+            for n in SIZES {
+                let picture = icon(Tool::Rocker, &look, dark, n);
+                for &Rgb(r, g, b) in &colours {
+                    let mut weight = 0.;
+                    let mut moment = 0.;
+                    for (i, p) in picture.rgba.chunks_exact(4).enumerate() {
+                        if p[..3] == [r, g, b] {
+                            weight += p[3] as f64;
+                            moment += (i as u32 % n) as f64 * p[3] as f64;
+                        }
+                    }
+                    let offset = (moment / weight + 0.5) * 16. / n as f64 - 8.;
+                    assert!(offset.abs() < 0.06, "off centre by {offset} grid units at {n}px");
+                }
+            }
         }
     }
 

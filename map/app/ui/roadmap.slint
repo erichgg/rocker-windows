@@ -68,7 +68,7 @@ component Outline inherits Rectangle {
         Small { text: root.text; color: root.ink; }
         if root.end != "": VerticalLayout { alignment: center; RoadIcon { name: root.end; size: 16px; ink: root.ink; } }
     }
-    a := Press { tip: root.tip; accessible-label: root.text; clicked => { root.hit(root.absolute-position.x + root.width, root.absolute-position.y + root.height); } }
+    a := Press { tip: root.tip; accessible-label: root.text; accessible-description: root.tip; clicked => { root.hit(root.absolute-position.x + root.width, root.absolute-position.y + root.height); } }
 }
 
 // How something starts, or how it went: an icon and a few words in its color.
@@ -105,7 +105,7 @@ component Field inherits Rectangle {
     background: Road.panel;
     TouchArea { mouse-cursor: text; clicked => { box.focus(); } }
     RoadIcon { x: 12px; name: "search"; size: 17px; ink: Road.mut; }
-    if box.text == "": Say { x: 41px; width: parent.width - 60px; y: -1px; height: 100%; text: root.hint; font-size: root.size; color: Road.dim; }
+    if box.text == "": Say { x: 41px; width: max(0px, (badge.visible ? badge.x - 8px : parent.width - 12px) - self.x); y: -1px; height: 100%; text: root.key != "" && self.width < 235px ? "Search" : root.hint; font-size: root.size; color: Road.dim; }
     box := TextInput {
         x: 41px; width: parent.width - 80px; height: 100%;
         text <=> root.value;
@@ -119,7 +119,8 @@ component Field inherits Rectangle {
         accepted => { Road.run("enter"); }
         changed has-focus => { if self.has-focus { Road.typing = root.which; } else if Road.typing == root.which { Road.typing = 0; } }
     }
-    if box.text == "" && root.key != "": Rectangle {
+    badge := Rectangle {
+        visible: box.text == "" && root.key != "";
         x: parent.width - self.width - 12px; height: 20px; width: k.preferred-width + 12px;
         border-width: 1px; border-radius: 4px; border-color: Road.outline-line;
         k := Say { x: 6px; text: root.key; font-size: 12px; color: Road.mut; }
@@ -297,7 +298,7 @@ component Line inherits Rectangle {
     in property <RoadRow> r;
     background: r.on ? Road.selected : a.has-hover ? Road.hover : transparent;
     accessible-role: list-item; accessible-label: r.tip;
-    a := Press { round: 0px; tip: r.tip; accessible-label: r.tip; clicked => { Road.run(r.code); } }
+    a := Press { round: 0px; tip: r.extra; accessible-label: r.tip; clicked => { Road.run(r.code); } }
     // An item in the list.
     if r.kind == 1: Rectangle {
         property <length> text-x: Road.m.pad + Road.m.icon + 10px;
@@ -453,7 +454,16 @@ component Week inherits Rectangle {
         function position-clock() {
             self.content-y = Road.now-y < self.height - 32px ? 0px : clamp(self.height * 0.46 - Road.now-y, min(0px, self.height - Road.table), 0px);
         }
-        init => { self.position-clock(); }
+        // A single local plan can be many hours from now. Keep it visible
+        // on opening, without moving the view again on a clock tick.
+        init => {
+            self.position-clock();
+            if (Road.local-plan && Road.events.length == 1 &&
+                (Road.events[0].y + self.content-y < 0px ||
+                 Road.events[0].y + Road.events[0].h + self.content-y > self.height)) {
+                self.content-y = clamp(self.height * 0.4 - Road.events[0].y, min(0px, self.height - Road.table), 0px);
+            }
+        }
         changed reset => { self.position-clock(); }
         property <int> saved: Road.plan-reveal;
         changed saved => {
@@ -592,11 +602,11 @@ export component Roadmap inherits Rectangle {
         }
         if Road.local-plan: Outline {
             x: parent.width - 92px - self.width; y: (parent.height - self.height) / 2;
-            height: 34px; text: "Add a plan"; tip: "Add a plan · Ctrl+N"; filled: true;
+            height: 34px; text: "Add a plan"; tip: "Ctrl+N"; filled: true;
             hit => { Road.run("new"); }
         }
         RoadTool { x: parent.width - 86px; name: "keyboard"; hint: "Keyboard shortcuts"; hit => { Road.run("keys"); } }
-        RoadTool { x: parent.width - 51px; name: Road.light ? "moon" : "sun"; hint: "Switch color theme"; hit => { root.theme(); } }
+        RoadTool { x: parent.width - 51px; name: Road.light ? "moon" : "sun"; hint: Road.light ? "Switch to dark mode" : "Switch to light mode"; hit => { root.theme(); } }
         Across { y: parent.height - 1px; }
         property <int> asked: Road.ask-search;
         changed asked => { search.start(); }
@@ -822,15 +832,16 @@ export component Roadmap inherits Rectangle {
 
     // What the mouse is resting on, in full.
     property <bool> waited;
-    property <string> over: Road.tip;
-    changed over => { root.waited = false; rest.restart(); }
+    property <int> over: Road.tip-owner;
+    changed over => { root.waited = false; if Road.tip != "" { rest.restart(); } }
     rest := Timer { interval: 450ms; running: Road.tip != "" && !root.waited; triggered => { root.waited = true; } }
     if root.waited && Road.tip != "" && Road.choices.length == 0 && Road.dialog == "": Rectangle {
-        width: min(460px, full.preferred-width) + 20px; height: note.preferred-height + 12px;
+        width: min(root.width - 16px, 364px, note.preferred-width + 24px);
+        height: min(root.height - 16px, note.preferred-height + 18px);
         x: max(8px, min(root.width - self.width - 8px, Road.tip-x));
-        y: Road.tip-y + self.height + 12px < root.height ? Road.tip-y + 6px : Road.tip-y - self.height - 40px;
-        background: Road.light ? #18181b : #2c2c30; border-radius: 7px;
-        full := Text { visible: false; text: Road.tip; font-size: 13px; }
-        note := Text { x: 10px; y: 6px; width: parent.width - 20px; text: Road.tip; color: #f3f3f5; font-size: 13px; wrap: word-wrap; }
+        y: clamp(Road.tip-y + self.height + 12px < root.height ? Road.tip-y + 6px : Road.tip-top - self.height - 6px, 8px, max(8px, root.height - self.height - 8px));
+        background: Road.outline; border-radius: 8px; border-width: 1px; border-color: Road.outline-line;
+        drop-shadow-color: #00000033; drop-shadow-blur: 10px; drop-shadow-offset-y: 3px;
+        note := Text { x: 12px; y: 9px; width: parent.width - 24px; height: parent.height - 18px; text: Road.tip; color: Road.ink; font-size: 14px; wrap: word-wrap; overflow: elide; accessible-role: none; }
     }
 }

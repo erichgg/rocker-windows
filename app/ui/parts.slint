@@ -130,6 +130,10 @@ export global Taps {
 
 // What a control is for, shown beside it after a moment. The window draws it, over everything else.
 export global Tip {
+    // A late leave from the old control must not erase a newer explanation.
+    in-out property <int> owner;
+    in-out property <string> heading;
+    public function dismiss() { self.heading = ""; self.text = ""; }
     in-out property <string> text;
     in-out property <Point> at; // the top left of what it's about
     in-out property <length> wide;
@@ -217,31 +221,83 @@ export component Icon inherits Rectangle {
     }
 }
 
+// One visual for the main window and the tools walkthrough. It never takes input.
+// Measure only the open card. Narrow windows wrap before the viewport edge.
+export component TipCard inherits Rectangle {
+    in property <length> room-x;
+    in property <length> room-y;
+    property <length> pad: T.rem * 0.85;
+    property <length> inset: T.rem * 0.6;
+    property <length> head: Tip.heading == "" ? 0px : heading.preferred-height + T.rem * 0.25;
+    property <length> above: Tip.at.y - root.height - 7px;
+    property <length> below: Tip.at.y + Tip.tall + 7px;
+    property <length> preferred-y: Tip.beside ? Tip.at.y + (Tip.tall - root.height) / 2
+        : root.above >= 6px || (root.below + root.height > root.room-y - 6px && Tip.at.y > root.room-y - root.below) ? root.above : root.below;
+    x: clamp(Tip.beside ? Tip.at.x + Tip.wide + 8px : Tip.at.x + (Tip.wide - self.width) / 2,
+        6px, max(6px, root.room-x - self.width - 6px));
+    y: clamp(root.preferred-y, 6px, max(6px, root.room-y - self.height - 6px));
+    width: min(max(1px, root.room-x - 12px), T.rem * 23.3, max(heading.preferred-width, words.preferred-width) + 2 * root.pad);
+    height: min(max(1px, root.room-y - 12px), root.head + words.preferred-height + 2 * root.inset);
+    border-radius: T.rem * 0.62;
+    background: T.title;
+    border-width: 1px;
+    border-color: T.line;
+    drop-shadow-color: #00000033;
+    drop-shadow-blur: T.rem * 0.7;
+    drop-shadow-offset-y: T.rem * 0.2;
+    heading := Bold {
+        x: root.pad; y: root.inset;
+        width: max(1px, parent.width - 2 * root.pad);
+        height: min(self.preferred-height, max(0px, parent.height - 2 * root.inset));
+        visible: Tip.heading != "";
+        text: Tip.heading;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    words := Txt {
+        x: root.pad; y: root.inset + root.head;
+        width: max(1px, parent.width - 2 * root.pad);
+        height: max(0px, parent.height - self.y - root.inset);
+        text: Tip.text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
 // Shows its tip after the pointer has rested on it, or when the keyboard gets to it.
 export component Tipped inherits Rectangle {
     in property <string> tip;
+    in property <string> tip-heading;
     in property <bool> beside;
     in property <bool> pointed;
-    property <bool> shown;
+    property <int> ticket;
     function show() {
+        Tip.owner += 1;
+        root.ticket = Tip.owner;
         Tip.at = root.absolute-position;
         Tip.wide = root.width;
         Tip.tall = root.height;
         Tip.beside = root.beside;
+        Tip.heading = root.tip-heading;
         Tip.text = root.tip;
-        root.shown = true;
     }
     function hide() {
-        if (root.shown) {
-            Tip.text = "";
-            root.shown = false;
-        }
+        if (root.ticket != 0 && root.ticket == Tip.owner) { Tip.dismiss(); }
+        root.ticket = 0;
     }
     changed pointed => { if (!root.pointed) { root.hide(); } }
+    property <string> current: root.pointed ? root.tip : "";
+    changed current => {
+        if (root.current == "") { root.hide(); }
+        else if (root.ticket != 0 && root.ticket == Tip.owner && Tip.text != "") { Tip.text = root.tip; }
+    }
+    changed tip-heading => {
+        if (root.ticket != 0 && root.ticket == Tip.owner && Tip.text != "") { Tip.heading = root.tip-heading; }
+    }
     Timer {
         interval: root.beside ? 120ms : 350ms;
-        running: root.pointed && !root.shown && root.tip != "";
-        triggered => { root.show(); }
+        running: root.pointed && root.ticket == 0 && root.tip != "";
+        triggered => { if (root.pointed && root.tip != "") { root.show(); } }
     }
 }
 
@@ -249,6 +305,9 @@ export component Tipped inherits Rectangle {
 export component Press inherits Rectangle {
     in property <string> label;
     in property <string> tip;
+    in property <string> tip-heading;
+    // Available even when the visual card is absent or dismissed.
+    accessible-description: root.tip == root.label ? "" : root.tip-heading == "" ? root.tip : root.tip-heading + ". " + root.tip;
     in property <bool> tip-beside;
     in property <bool> on;
     in property <bool> enabled: true;
@@ -256,6 +315,11 @@ export component Press inherits Rectangle {
     // What it acts on. A press that began on something else does nothing.
     in property <string> about;
     out property <bool> hover: touch.has-hover && root.enabled;
+    property <bool> dismissed;
+    changed hover => { root.dismissed = false; }
+    property <bool> keyboard-focus: focus.has-focus && !root.hover;
+    changed keyboard-focus => { if (root.keyboard-focus) { root.dismissed = false; } }
+    changed down => { if (root.down) { root.dismissed = true; } }
     // A finger or a button is on it now.
     out property <bool> down: touch.pressed && root.enabled;
     out property <bool> focused: focus.has-focus;
@@ -276,7 +340,8 @@ export component Press inherits Rectangle {
     function press(key: string) {
         if (root.enabled) {
             root.key = key;
-            Tip.text = "";
+            root.dismissed = true;
+            Tip.dismiss();
             root.clicked();
         }
     }
@@ -306,7 +371,7 @@ export component Press inherits Rectangle {
             }
         }
     }
-    Tipped { tip: root.tip; beside: root.tip-beside; pointed: root.hover || focus.has-focus; }
+    Tipped { tip: root.tip; tip-heading: root.tip-heading; beside: root.tip-beside; pointed: (root.hover || focus.has-focus) && !root.dismissed; }
     @children
     if focus.has-focus: Rectangle {
         x: -4px;
@@ -409,6 +474,7 @@ export component Seg inherits Rectangle {
             horizontal-stretch: 1;
             corner: T.rem * 0.35;
             label: o;
+            tip: root.icons.length > 0 || words.preferred-width > words.width ? o : "";
             enabled: root.available.length == 0 || root.available[i];
             on: root.chosen == i;
             background: self.on ? T.ink : self.hover ? T.ctl-hover : transparent;

@@ -160,6 +160,14 @@ export global Pc {
     in-out property <bool> jobs-tab-picked;
     in property <string> jobs-next;
     in property <string> jobs-memory-free;
+    in property <string> jobs-ram-tip;
+    in property <string> jobs-cpu-tip;
+    in property <string> jobs-gpu-tip;
+    in property <string> jobs-helpers-tip;
+    in property <string> hold-owner;
+    in property <string> hold-purpose;
+    out property <string> held-by: self.hold-owner == "" ? "" : "Held by " + self.hold-owner;
+    out property <string> held-for: self.hold-purpose + (self.hold-purpose != "" && self.held-by != "" ? " · " : "") + self.held-by;
     in property <string> jobs-ram-now;
     in property <string> jobs-ram-more;
     in property <string> jobs-cpu-now;
@@ -249,6 +257,19 @@ export global Pc {
     out property <LaterRow> later-current: self.later-index < self.later-rows.length ? self.later-rows[self.later-index] : self.no-start;
     in property <string> later-note;
     in property <bool> later-bad;
+    pure public function job-tip(job: JobRow) -> string {
+        return job.position
+            + (job.until-words == "" ? "" : job.late ? "\nDue " + job.until-words : job.until == "Not known" ? "\nNo estimate" : "\nEstimated finish " + job.until-words)
+            + (job.priority == "" ? "" : "\n" + job.priority)
+            + (job.why == "" || job.why == "No reason given" || job.why == job.label ? "" : "\n" + job.why)
+            + (job.reason == "" || job.reason == job.why || job.reason == job.position ? "" : "\n" + job.reason)
+            + (job.owner == "" || job.owner == "Owner unknown" ? "" : "\n" + job.owner)
+            + (job.lead == "" || job.lead == job.owner ? "" : "\nLead, " + job.lead)
+            + (job.machine == "" ? "" : "\nOn " + job.machine)
+            + (job.shared ? "\nThese rows share one booking." : "")
+            + (job.reserved-field == "" ? "" : "\n" + job.reserved-field + ", " + job.reserved-words)
+            + (job.using-words == "" ? "" : "\nUsing " + job.using-words);
+    }
     pure callback job-facts(JobRow, LaterRow, bool) -> [Fact];
     pure callback job-extra(JobRow, LaterRow, bool) -> [Fact];
     callback jobs-stop(string);
@@ -497,17 +518,7 @@ export component Hold inherits Rectangle {
         running: root.held;
         triggered => { if (!Taps.let-go-early(root.seconds)) { root.held = false; root.done(); } }
     }
-    Timer {
-        interval: 350ms;
-        running: touch.has-hover && !root.held && Tip.text == "" && root.tip != "";
-        triggered => {
-            Tip.at = root.absolute-position;
-            Tip.wide = root.width;
-            Tip.tall = root.height;
-            Tip.beside = false;
-            Tip.text = root.tip;
-        }
-    }
+    Tipped { pointed: (touch.has-hover || focus.has-focus) && !root.held; tip: root.tip; }
     focus := FocusScope {
         focus-on-click: false;
         key-pressed(e) => {
@@ -527,10 +538,10 @@ export component Hold inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
-            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; Tip.text = ""; root.hold(); }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Tip.clicks += 1; Tip.dismiss(); root.hold(); }
             if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.held = false; }
         }
-        changed has-hover => { if (!self.has-hover) { root.held = false; Tip.text = ""; } }
+        changed has-hover => { if (!self.has-hover) { root.held = false; } }
     }
 }
 
@@ -584,13 +595,15 @@ component Stack inherits Rectangle {
         clicked => { Tip.clicks += 1; Pc.picked-at(self.mouse-x / self.width, self.mouse-y / self.height); }
         if self.has-hover: Rectangle { x: parent.mouse-x; width: 1px; height: 100%; background: T.faint; }
         if self.has-hover && Pc.pointed-text != "": Rectangle {
-            x: min(parent.mouse-x + T.rem, root.width - self.width - T.rem);
-            y: max(0px, parent.mouse-y - T.rem * 2.4);
-            width: said.preferred-width + T.rem * 1.3;
+            x: clamp(parent.mouse-x + T.rem, 0px, max(0px, parent.width - self.width));
+            y: clamp(parent.mouse-y - self.height - 6px, 0px, max(0px, parent.height - self.height));
+            width: min(parent.width, said.preferred-width + T.rem * 1.3);
             height: T.rem * 2;
             border-radius: T.rem * 0.4;
-            background: T.ink;
-            said := Txt { text: Pc.pointed-text; color: T.on-ink; }
+            background: T.title;
+            border-width: 1px;
+            border-color: T.line;
+            said := Txt { width: max(0px, parent.width - T.rem); horizontal-alignment: center; text: Pc.pointed-text; }
         }
     }
     if Pc.then-on: Rectangle {
@@ -771,7 +784,7 @@ component PcStrip inherits Rectangle {
             }
         }
         Btn { text: "Run"; tip: Pc.running ? "" : "Open a program, a folder, or a page"; on: Pc.running; clicked => { Pc.running = !Pc.running; } }
-        Btn { text: "Startup"; tip: "What starts with Windows"; clicked => { root.startup(); } }
+        Btn { text: "Startup"; tip: "Choose which apps start when you sign in"; clicked => { root.startup(); } }
         if Pc.has-watch: Btn {
             text: (Pc.finds > 0 ? "\u{25CF} " : "") + "Alerts " + Pc.finds;
             tip: "What the PC's own health check found";
@@ -863,8 +876,8 @@ component Heads inherits Columns {
     // How much the memory went up or down along the little line. Nothing's sorted by it.
     Soft { x: root.change-at; width: T.rem * 4.4; height: 100%; horizontal-alignment: right; text: Pc.past; }
     ColumnHead { x: root.processor-at; width: T.rem * 5.3; text: "Processor"; which: 2; }
-    ColumnHead { x: root.graphics-at; width: T.rem * 5.3; text: "Graphics"; which: 3; tip: "The graphics card's own memory"; }
-    ColumnHead { x: root.files-at; width: T.rem * 5.2; text: "Files"; which: 4; tip: "What it reads and writes, cached files included"; }
+    ColumnHead { x: root.graphics-at; width: T.rem * 5.3; text: "Graphics"; which: 3; tip: "Memory on the graphics card, separate from system memory"; }
+    ColumnHead { x: root.files-at; width: T.rem * 5.2; text: "Files"; which: 4; tip: "Reads and writes include cached files, so this can exceed disk traffic."; }
 }
 
 component AppLine inherits Columns {
@@ -873,6 +886,7 @@ component AppLine inherits Columns {
     Press {
         corner: T.rem * 0.4;
         label: root.one.name + ", " + root.one.memory.text;
+        tip-heading: called.preferred-width > called.width && root.one.tip != "" ? root.one.name : "";
         tip: root.one.tip != "" ? root.one.tip : called.preferred-width > called.width ? root.one.name : "";
         on: root.one.chosen;
         background: self.hover ? T.row-hover : transparent;
@@ -1529,7 +1543,7 @@ component JobColumns inherits Rectangle {
         width: (root.wait || (root.job.progress >= 0 && !root.heading) ? 66 : 160) * root.u;
         x: root.width - root.pad - self.width;
         horizontal-alignment: right;
-        text: root.heading ? (root.wait ? "Since" : "Done by") : root.wait ? root.job.elapsed
+        text: root.heading ? (root.wait ? "Waited" : "Done by") : root.wait ? root.job.elapsed
             : root.job.group == 2 ? root.job.elapsed + " running" : root.job.until == "Not known" ? "No time given" : root.job.until;
         color: root.wait || root.heading || root.job.until == "Not known" ? T.soft : root.job.late || root.job.paused ? T.hot-text : T.ink;
         font-weight: root.weight;
@@ -1566,16 +1580,8 @@ component JobLine inherits Press {
     about: root.later ? root.start.id : root.job.id;
     label: root.later ? root.start.what + (root.start.from == "" ? "" : ", " + root.start.from) + (root.start.time == "" ? "" : ", " + root.start.time)
         : root.job.label + ", " + root.job.state + ", " + root.job.owner + ", " + root.job.elapsed;
-    tip: root.later ? root.start.tip : root.job.label + ", " + root.job.owner
-        + (root.job.priority == "" ? "" : "\n" + root.job.priority)
-        + (root.job.why == "" || root.job.why == "No reason given" ? "" : "\n" + root.job.why)
-        + (root.job.reason == "" ? "" : "\n" + root.job.reason)
-        + (root.job.shared ? "\nThese rows are part of one job and share what's set aside for it." : "")
-        + (root.job.lead == "" ? "" : "\nLead, " + root.job.lead)
-        + (root.job.machine == "" ? "" : "\nOn " + root.job.machine)
-        + (root.job.reserved-field == "" ? "" : "\n" + root.job.reserved-field + ", " + root.job.reserved-words)
-        + (root.job.using-words == "" ? "" : "\nUsing " + root.job.using-words)
-        + (root.job.until-words == "" ? "" : "\nUntil " + root.job.until-words);
+    tip-heading: root.later ? "" : root.job.label;
+    tip: root.later ? root.start.tip : Pc.job-tip(root.job);
     on: root.row-index == Pc.tab-index;
     background: self.on ? T.ctl : self.hover ? T.row-hover : transparent;
     border-width: self.on ? 2px : 0px;
@@ -1632,16 +1638,20 @@ component JobInfo inherits Rectangle {
             }
             if root.later && root.start.why != "": Txt { text: root.start.why; wrap: word-wrap; }
             if root.job.name != "": Head { text: root.job.label; wrap: word-wrap; }
-            if root.job.why != "": Txt { text: root.job.why; wrap: word-wrap; }
             if root.job.state != "": HorizontalLayout {
                 spacing: T.rem * 0.5;
                 Bold {
                     text: root.job.position; wrap: word-wrap; horizontal-stretch: 1;
                     color: root.job.waiting || root.job.paused || root.job.late ? T.hot-text : T.good;
                 }
-                if root.job.progress >= 0: Soft { text: root.job.late ? root.job.until : "done by " + root.job.until; }
+                if root.job.progress >= 0: Bold {
+                    text: root.job.late ? root.job.until : "Est. " + root.job.until;
+                    color: root.job.late ? T.hot-text : T.ink;
+                    wrap: word-wrap;
+                }
             }
             if root.job.name != "" && root.job.progress >= 0: TimeUsed { job: root.job; height: T.rem * 8 / 14; }
+            if root.job.why != "" && root.job.why != root.job.label: Txt { text: root.job.why; wrap: word-wrap; }
             if root.job.reason != "" && root.job.reason != root.job.why && root.job.reason != root.job.position: Txt { text: root.job.reason; wrap: word-wrap; }
             for fact in Pc.job-facts(root.job, root.start, root.later): JobFact {
                 field: fact.name;
@@ -1724,27 +1734,28 @@ component JobInfo inherits Rectangle {
 
 component HoverTip inherits TouchArea {
     in property <string> tip;
-    changed has-hover => { if (!self.has-hover) { Tip.text = ""; } }
-    Timer {
-        interval: 350ms;
-        running: root.has-hover && root.tip != "" && Tip.text == "";
-        triggered => {
-            Tip.at = root.absolute-position;
-            Tip.wide = root.width;
-            Tip.tall = root.height;
-            Tip.beside = false;
-            Tip.text = root.tip;
-        }
-    }
+    in property <string> heading;
+    Tipped { pointed: root.has-hover; tip-heading: root.heading; tip: root.tip; }
 }
 
-component JobReading inherits Bold {
+component JobReading inherits Rectangle {
     in property <string> spoken;
     in property <string> metric;
+    in property <string> text;
+    in property <string> more;
     in property <string> tip;
+    in property <string> heading;
+    preferred-width: values.preferred-width;
+    min-width: 0px;
     accessible-role: AccessibleRole.text;
-    accessible-label: root.metric + " " + (root.spoken == "–" ? "unavailable" : root.spoken) + (root.tip == "" ? "" : ", " + root.tip);
-    HoverTip { width: 100%; height: 100%; tip: root.tip; }
+    accessible-label: root.metric + " " + (root.spoken == "–" ? "unavailable" : root.spoken + (root.tip == "" ? "" : ", " + root.tip));
+    values := HorizontalLayout {
+        width: 100%; height: 100%; spacing: T.rem * 0.58;
+        Soft { text: root.metric; accessible-role: none; }
+        Bold { text: root.text; accessible-role: none; }
+        if root.more != "": Soft { text: root.more; min-width: 0px; accessible-role: none; }
+    }
+    HoverTip { width: 100%; height: 100%; heading: root.heading; tip: root.tip; }
 }
 
 component JobsPage inherits Rectangle {
@@ -1757,7 +1768,7 @@ component JobsPage inherits Rectangle {
     property <int> shown: max(0, min(root.fits, Pc.tab-count - Pc.jobs-first));
     property <bool> later: Pc.jobs-tab == 2;
     property <string> availability: Pc.holds-sent ? Pc.holds-note : Pc.jobs-quiet;
-    property <string> headline: Pc.queue-head;
+    property <string> headline: Pc.queue-head + (Pc.held-for == "" ? "" : " · " + Pc.held-for);
     function refit() {
         Pc.jobs-fit = root.fits;
         Pc.jobs-first = floor(max(0, Pc.tab-index) / root.fits) * root.fits;
@@ -1783,7 +1794,7 @@ component JobsPage inherits Rectangle {
             horizontal-stretch: 1;
             accessible-role: text;
             accessible-label: self.text;
-            HoverTip { width: 100%; height: 100%; tip: Pc.queue-description; }
+            HoverTip { width: 100%; height: 100%; heading: Pc.held-for; tip: Pc.queue-description; }
         }
         if Pc.jobs-feedback != "": Soft { text: Pc.jobs-feedback; }
         if Pc.jobs-departed && Pc.jobs-feedback == "": Soft { text: "The selected job left the list."; }
@@ -1796,17 +1807,11 @@ component JobsPage inherits Rectangle {
         height: root.u * 22;
         alignment: start;
         spacing: T.rem * 0.58;
-        Soft { text: "Memory"; accessible-role: none; }
-        JobReading { metric: "Memory"; text: Pc.jobs-ram-now; spoken: Pc.jobs-memory; tip: Pc.jobs-memory-free; }
-        if Pc.jobs-ram-more != "": Soft { text: Pc.jobs-ram-more; }
+        JobReading { metric: "Memory"; text: Pc.jobs-ram-now; more: Pc.jobs-ram-more; spoken: Pc.jobs-memory; heading: "Available memory"; tip: Pc.jobs-ram-tip; }
         Rectangle { width: root.pad; Rectangle { width: 1px; height: T.rem; background: T.line; } }
-        Soft { text: "Processor"; accessible-role: none; }
-        JobReading { metric: "Processor"; text: Pc.jobs-cpu-now; spoken: Pc.jobs-cpu; tip: Pc.jobs-cores; }
-        if Pc.jobs-cpu-more != "": Soft { text: Pc.jobs-cpu-more; }
+        JobReading { metric: "Processor"; text: Pc.jobs-cpu-now; more: Pc.jobs-cpu-more; spoken: Pc.jobs-cpu; heading: "Processor capacity"; tip: Pc.jobs-cpu-tip; }
         Rectangle { width: root.pad; Rectangle { width: 1px; height: T.rem; background: T.line; } }
-        Soft { text: "Graphics"; accessible-role: none; }
-        JobReading { metric: "Graphics"; text: Pc.jobs-gpu-now; spoken: Pc.jobs-gpu; tip: Pc.jobs-graphics; }
-        if Pc.jobs-gpu-more != "": Soft { text: Pc.jobs-gpu-more; }
+        JobReading { metric: "Graphics"; text: Pc.jobs-gpu-now; more: Pc.jobs-gpu-more; spoken: Pc.jobs-gpu; heading: "Graphics memory"; tip: Pc.jobs-gpu-tip; }
     }
     Rectangle {
         y: root.u * 76; width: 100%; height: root.u * 40; background: T.strip;
@@ -1824,9 +1829,16 @@ component JobsPage inherits Rectangle {
             height: T.rem * 2.15;
             spacing: T.rem * 0.7;
             alignment: end;
-            if Pc.jobs-tab == 0 && Pc.jobs-helpers != "" && !Pc.jobs-helpers-open: Soft { text: Pc.jobs-helpers; }
+            if Pc.jobs-tab == 0 && Pc.jobs-helpers != "" && !Pc.jobs-helpers-open: Soft {
+                text: Pc.jobs-helpers;
+                accessible-description: Pc.jobs-helpers-tip;
+                HoverTip { width: 100%; height: 100%; heading: "Small background programs"; tip: Pc.jobs-helpers-tip; }
+            }
             if Pc.jobs-tab == 0 && Pc.jobs-helpers != "" && Pc.jobs-helpers-open: Btn {
                 text: Pc.jobs-helpers;
+                tip-heading: "Small background programs";
+                tip: Pc.jobs-helpers-tip;
+                accessible-description: self.tip;
                 on: Pc.jobs-helpers-shown;
                 clicked => { Pc.jobs-helpers-shown = !Pc.jobs-helpers-shown; Pc.jobs-helpers-picked(); }
             }

@@ -1,7 +1,7 @@
 // The Apps tab: how big each one is, when it was last opened, and whether it starts itself. After the approved
 // design/tools/tools.html?s=apps. The Rust side only fills and reads the global below.
 
-import { T, I, Tip, Wide, Taps, Blank, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
+import { T, I, Tipped, Wide, Taps, Blank, Txt, Bold, Soft, Head, Icon, Press, Btn, Input, WideSwitch } from "../../app/ui/parts.slint";
 import { Pager, StripTab, Find, Line, Title, ToolIcons } from "shared.slint";
 
 export struct InstalledRow {
@@ -186,20 +186,9 @@ component List inherits Columns {
         if !Apps.checking || Apps.rows.length > 0: Bold { text: Apps.count; }
         aside := Soft {
             text: Apps.checking ? "" : Apps.beside;
-            property <bool> pointed: over.has-hover;
-            changed pointed => { if (!self.pointed) { Tip.text = ""; } }
+            accessible-description: Apps.beside-tip;
             over := TouchArea { enabled: Apps.beside-tip != ""; }
-            Timer {
-                interval: 350ms;
-                running: over.has-hover && Tip.text == "";
-                triggered => {
-                    Tip.at = aside.absolute-position;
-                    Tip.wide = aside.width;
-                    Tip.tall = aside.height;
-                    Tip.beside = false;
-                    Tip.text = Apps.beside-tip;
-                }
-            }
+            Tipped { pointed: over.has-hover; tip: Apps.beside-tip; }
         }
         Pager {
             horizontal-stretch: 1;

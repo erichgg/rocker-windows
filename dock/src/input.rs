@@ -132,7 +132,21 @@ impl Dock {
             }
             _ => return false,
         }
-        if self.shown.is_up() { self.draw(); }
+        if self.shown.is_up() {
+            self.draw();
+            // Redraw only an already open Quick card, on an existing status message.
+            if self.popup.as_ref().is_some_and(|p| !p.card.active &&
+                p.card.rows.first().is_some_and(|r| r.id == "quick-mic"))
+                && let Some(anchor) = self.anchor(CellId::Quick)
+            {
+                let rows = self.quick_details();
+                if let Some(p) = self.popup.as_mut() {
+                    p.card.rows = rows;
+                    p.card.anchor = anchor;
+                    self.draw_card();
+                }
+            }
+        }
         true
     }
 
@@ -240,6 +254,18 @@ impl Dock {
         Some(Rect { y: top + self.down, ..at })
     }
 
+    // Passive rows have no actions. Use only the existing status snapshot.
+    fn quick_details(&self) -> Vec<Row> {
+        let status = &self.view.status;
+        let mut rows = vec![Row::new("quick-mic", scene::mic_words(&status.mic), None)];
+        for (id, value) in [("quick-network", &status.net_words), ("quick-sound", &status.sound_words)] {
+            if !value.is_empty() && !rows.iter().any(|row| &row.text == value) {
+                rows.push(Row::new(id, value.as_str(), None));
+            }
+        }
+        rows
+    }
+
     pub(super) fn hover_card(&mut self) {
         self.timer(HOVER, None);
         let Some(cell) = self.view.pointer else { return };
@@ -254,15 +280,9 @@ impl Dock {
                 let Some(app) = self.view.apps.get(i) else { return };
                 (title(app), window_rows(app, self.options.made_up.is_none()), true)
             }
-            CellId::Quick => {
-                let name = match &self.view.status.mic {
-                    Mic::Listening { .. } => format!("Quick controls. {}", scene::mic_words(&self.view.status.mic)),
-                    _ => "Quick controls".to_string(),
-                };
-                (name, Vec::new(), false)
-            }
-            CellId::Rocker | CellId::Clock => (laid_cell.name.clone(), Vec::new(), false),
-            _ => return self.close_card(),
+            CellId::Quick => ("Quick controls".into(), self.quick_details(), false),
+            CellId::Rocker | CellId::Clock | CellId::Bell
+            | CellId::Arrow | CellId::Start | CellId::More => (laid_cell.name.clone(), Vec::new(), false),
         };
         self.show_card(Card { title, rows, previews, anchor, active: false });
     }

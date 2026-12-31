@@ -1,7 +1,7 @@
 // The microphone panel, after the approved mockup (mic-mockup/mic.png). The Rust side only fills and reads the globals below.
 // MicRow is the one line Desk Control's own panel can show.
 
-import { T, I, Txt, Bold, Soft, Icon, Btn, Press, Slider, WideSwitch } from "../../app/ui/parts.slint";
+import { T, I, Tipped, Txt, Bold, Soft, Icon, Btn, Press, Slider, WideSwitch } from "../../app/ui/parts.slint";
 
 export struct MicLine {
     name: string,
@@ -155,6 +155,7 @@ export component MicPanel inherits Rectangle {
             width: T.rem * 1.8;
             height: self.width;
             label: "Settings, and what muted means";
+            tip: self.label;
             background: self.hover ? T.ctl : transparent;
             clicked => { Mic.more = true; }
             Icon { size: T.rem * 1.05; shape: Mic.ask; colour: parent.hover ? T.ink : T.soft; }
@@ -196,7 +197,10 @@ export component MicPanel inherits Rectangle {
             y: go.y + go.height + root.pad;
             height: root.foot;
             Rule { y: 0; }
-            all := Bold { x: root.pad; width: min(self.preferred-width, parent.width * 0.42); text: Mic.output-name; accessible-label: Mic.output-full; }
+            all := Bold { x: root.pad; width: min(self.preferred-width, parent.width * 0.42); text: Mic.output-name; accessible-label: Mic.output-full;
+                output := TouchArea { }
+                Tipped { pointed: output.has-hover; tip: Mic.output-name != Mic.output-full || all.preferred-width > all.width ? Mic.output-full : ""; }
+            }
             Slider {
                 x: all.x + all.width + T.rem * 12 / 15;
                 width: number.x - self.x - T.rem * 12 / 15;
@@ -222,6 +226,7 @@ export component MicPanel inherits Rectangle {
             width: T.rem * 1.8;
             height: self.width;
             label: "Back";
+            tip: Mic.direct ? "Close microphone settings" : "Back to microphone controls";
             background: self.hover ? T.ctl : transparent;
             clicked => { if (Mic.direct) { Mic.close(); } else { Mic.more = false; } }
             Icon { size: T.rem * 1.05; shape: I.before; }
@@ -304,9 +309,9 @@ export component MicRow inherits Rectangle {
             if root.count <= 2: Soft { x: 0; width: settings.x - 4 * root.unit; text: Mic.sub; }
             if root.count > 2: HorizontalLayout {
                 x: 0; width: self.preferred-width; spacing: 4 * root.unit; alignment: center;
-                Btn { height: Mic.line-height; width: Mic.line-height; icon: I.before; label: "Previous mic apps"; enabled: Mic.first > 0; clicked => { Mic.first = max(0, Mic.first - 2); } }
+                Btn { height: Mic.line-height; width: Mic.line-height; icon: I.before; label: "Previous mic apps"; tip: self.label; enabled: Mic.first > 0; clicked => { Mic.first = max(0, Mic.first - 2); } }
                 Soft { text: (Mic.first + 1) + " of " + root.count; }
-                Btn { height: Mic.line-height; width: Mic.line-height; icon: I.after; label: "Next mic apps"; enabled: Mic.first + 2 < root.count; clicked => { Mic.first = min(root.count - 2, Mic.first + 2); } }
+                Btn { height: Mic.line-height; width: Mic.line-height; icon: I.after; label: "Next mic apps"; tip: self.label; enabled: Mic.first + 2 < root.count; clicked => { Mic.first = min(root.count - 2, Mic.first + 2); } }
             }
             settings := Press {
                 x: parent.width - self.width; width: title.preferred-width + T.rem * 1.3; height: min(Mic.line-height, 30 * root.unit);

@@ -3,7 +3,7 @@
 // folders, Scan now, and the drives copy pieces that were already there. The Rust side only fills and reads the global
 // below.
 
-import { T, I, Tip, Taps, Blank, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn } from "../../app/ui/parts.slint";
+import { T, I, Taps, Blank, Tipped, Txt, Bold, Soft, Head, Icon, Press, Btn } from "../../app/ui/parts.slint";
 import { Pager, StripTab, Find, Line, Title, ToolIcons } from "shared.slint";
 
 export struct DiskBlock {
@@ -190,7 +190,7 @@ component Picture inherits Rectangle {
         accessible-label: Disk.reading ? self.text : Disk.sentence;
         accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;
         hover := TouchArea { }
-        Tipped { pointed: hover.has-hover; tip: Disk.sentence; }
+        Tipped { pointed: hover.has-hover && !Disk.reading; tip: Disk.sentence != Disk.chart-heading || parent.preferred-width > parent.width ? Disk.sentence : ""; }
     }
     beside := HorizontalLayout {
         x: parent.width - self.width - T.rem * 1.2;
@@ -286,7 +286,6 @@ component Picture inherits Rectangle {
         }
     }
     for p[i] in Disk.parts: Rectangle {
-        property <bool> pointed: over.has-hover;
         x: root.strip ? T.rem + mod(i, root.across) * root.wide : root.w + T.rem * 1.2 + floor(i / root.down) * root.wide;
         y: root.strip ? T.rem * 4.6 + floor(i / root.across) * root.each
             : root.top + root.tall - (min(root.names, root.down) - mod(i, root.down)) * root.each;
@@ -294,23 +293,12 @@ component Picture inherits Rectangle {
         height: root.each;
         accessible-role: AccessibleRole.text;
         accessible-label: p.name + ", " + p.size + (p.tip == "" ? "" : ". " + p.tip);
-        changed pointed => { if (!self.pointed) { Tip.text = ""; } }
         Rectangle { x: 0; width: T.rem * 0.7; height: self.width; border-radius: T.rem * 0.2; background: T.graph[p.tint]; }
         name := Txt { x: T.rem * 1.2; width: min(self.preferred-width, parent.width - self.x - size.width - T.rem * 0.5); text: p.name; }
         size := Txt { x: name.x + name.width + T.rem * 0.5; text: p.size; }
         // Only what wasn't counted has more to say, and it's said nowhere else.
         over := TouchArea { enabled: p.tip != ""; }
-        Timer {
-            interval: 350ms;
-            running: over.has-hover && Tip.text == "";
-            triggered => {
-                Tip.at = over.absolute-position;
-                Tip.wide = over.width;
-                Tip.tall = over.height;
-                Tip.beside = false;
-                Tip.text = p.tip;
-            }
-        }
+        Tipped { pointed: over.has-hover; tip: p.tip; }
     }
 }
 
@@ -555,7 +543,7 @@ component Chosen inherits Rectangle {
         height: T.rem * 2.15;
         spacing: T.rem * 0.5;
         if Disk.can-open: Btn { about: Disk.path; go: true; icon: ToolIcons.folder; text: Disk.files ? "Show in File Explorer" : "Open folder"; clicked => { Disk.open-folder(); } }
-        if Disk.can-look && !Disk.looking: Btn { about: Disk.path; text: "Look inside"; tip: "Counts shared files once inside this folder, even if the drive scan counted them elsewhere. A big folder may take a minute."; clicked => { Taps.decided(); Disk.look(); } }
+        if Disk.can-look && !Disk.looking: Btn { about: Disk.path; text: "Look inside"; tip-heading: "Large folders can take a minute"; tip: "Counts shared files once here, even if the drive scan counted them elsewhere."; clicked => { Taps.decided(); Disk.look(); } }
         if Disk.looking: Btn { about: Disk.path; text: "Stop"; clicked => { Taps.decided(); Disk.stop(); } }
         Txt {
             horizontal-stretch: 1;

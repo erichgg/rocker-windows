@@ -35,7 +35,7 @@ component DiskChart inherits Rectangle {
         accessible-label: Disk.reading ? self.text : Disk.sentence;
         accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;
         summary-hover := TouchArea { }
-        Tipped { pointed: summary-hover.has-hover; tip: Disk.sentence; }
+        Tipped { pointed: summary-hover.has-hover && !Disk.reading; tip: Disk.sentence != Disk.chart-heading || !parent.fits ? Disk.sentence : ""; }
     }
     beside := HorizontalLayout {
         x: parent.width - self.width - 34px;
@@ -544,7 +544,7 @@ component DiskChosen inherits Rectangle {
             about: Disk.path;
             letters: 20px;
             text: "Look inside";
-            tip: "Counts shared files once inside this folder, even if the drive scan counted them elsewhere. A big folder may take a minute.";
+            tip-heading: "Large folders can take a minute"; tip: "Counts shared files once here, even if the drive scan counted them elsewhere.";
             clicked => { Taps.decided(); Disk.look(); }
         }
         if Disk.looking: BigBtn {

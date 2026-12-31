@@ -333,13 +333,21 @@ struct Next<'a> {
 }
 
 /// When somebody has the whole PC, how much of it is free says nothing to anybody else. This is what the headline says then.
-fn whole_pc_taken(jobs: &Jobs, next: Option<&str>) -> Option<String> {
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-    let r = jobs.reservations.rows().iter().find(|r| {
-        r.whole_pc == Some(true) && r.state.as_deref() == Some("in_use") && r.ends().is_none_or(|end| end > now)
-    })?;
+fn whole_pc_taken(jobs: &Jobs, now: u64) -> Option<&Reservation> {
+    jobs.reservations.rows().iter().find(|r| {
+        r.whole_pc == Some(true) && r.state.as_deref() == Some("in_use")
+            && r.starts().is_none_or(|start| start <= now) && r.ends().is_none_or(|end| end > now)
+    })
+}
+
+fn reservation_owner(r: &Reservation) -> &str {
+    r.title.as_deref().map(str::trim).filter(|name| !name.is_empty() && *name != "unknown")
+        .or_else(|| r.chat_title()).or_else(|| r.lead_title()).or_else(|| r.project()).unwrap_or_default()
+}
+
+fn whole_pc_text(r: &Reservation, next: Option<&str>) -> String {
     let until = r.ends().map_or_else(String::new, |end| format!(" until {}", read::job_time(end)));
-    Some(format!("The whole PC is reserved{until}.{}", next.map_or_else(String::new, |name| format!(" {name} is first in line."))))
+    format!("The whole PC is reserved{until}.{}", next.map_or_else(String::new, |name| format!(" {name} is first in line.")))
 }
 
 /// Whether the PC is full, and otherwise what the first job in line needs. Empty when the queue hasn't said how full it is.
@@ -505,16 +513,20 @@ fn reservation_lines(r: &Reservation, several: bool) -> Vec<String> {
     lines
 }
 
-fn queue_guidance(load: &Load) -> Vec<SharedString> {
-    let mut lines = Vec::new();
-    if let Some(profile) = load.profile.as_deref().filter(|s| !s.trim().is_empty()) {
-        lines.push(format!("Queue settings, {profile}").into());
-    }
+#[derive(Default)]
+struct Capacity {
+    cpu: String,
+    graphics: String,
+    ram: String,
+}
+
+fn queue_capacity(load: &Load) -> Capacity {
+    let mut result = Capacity::default();
     let capacity = [
-        ("Processor", "cores", "after jobs start", load.cpu_after_starts(), load.keep_free_cpu_threads),
-        ("Graphics memory", "GB", "after what's set aside", load.vram_after_bookings(), load.keep_free_vram_gb),
+        (&mut result.cpu, "cores", "after jobs start", load.cpu_after_starts(), load.keep_free_cpu_threads),
+        (&mut result.graphics, "GB", "after what's set aside", load.vram_after_bookings(), load.keep_free_vram_gb),
     ];
-    for (name, unit, when, available, reserve) in capacity {
+    for (out, unit, when, available, reserve) in capacity {
         let free = available.map(|n| {
             let amount = n.abs();
             let digits = if (amount * 10.0 - (amount * 10.0).round()).abs() > 0.00001 { 2 } else { 1 };
@@ -523,16 +535,23 @@ fn queue_guidance(load: &Load) -> Vec<SharedString> {
             format!("{amount:.digits$} {unit} {state} {when}")
         });
         let reserve = known(reserve).map(|n| format!("{n:.1} {unit} kept free"));
-        let detail = [free, reserve].into_iter().flatten().collect::<Vec<_>>().join(", ");
-        if !detail.is_empty() {
-            lines.push(format!("{name}, {detail}").into());
-        }
+        *out = [free, reserve].into_iter().flatten().collect::<Vec<_>>().join(", ");
     }
     let coming = known(load.coming_ram_gb).map(|n| format!("{n:.1} GB for jobs starting now"));
     let reserve = known(load.keep_free_ram_gb).map(|n| format!("{n:.1} GB kept free"));
-    let ram = [coming, reserve].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    if !ram.is_empty() {
-        lines.push(format!("Memory, {ram}").into());
+    result.ram = [coming, reserve].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    result
+}
+
+fn queue_guidance(load: &Load, capacity: &Capacity) -> Vec<SharedString> {
+    let mut lines = Vec::new();
+    if let Some(profile) = load.profile.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("Queue settings, {profile}").into());
+    }
+    for (name, detail) in [("Processor", &capacity.cpu), ("Graphics memory", &capacity.graphics), ("Memory", &capacity.ram)] {
+        if !detail.is_empty() {
+            lines.push(format!("{name}, {detail}").into());
+        }
     }
     if let Some(server) = &load.model_server {
         let usage = [
@@ -1861,6 +1880,23 @@ impl ThisPc {
         if helpers.is_empty() {
             pc.set_jobs_helpers(s.jobs.small_helpers.as_ref().and_then(|h| h.text.as_deref()).map(str::trim).unwrap_or_default().into());
         }
+        let mut helper_tip = Vec::new();
+        if !helpers.is_empty() {
+            for job in helpers.iter().take(3) {
+                let name = capital(&job.description());
+                let purpose = job.purpose();
+                helper_tip.push(if purpose == "No reason given" || purpose.eq_ignore_ascii_case(&name) {
+                    name
+                } else { format!("{name} · {purpose}") });
+            }
+            helper_tip.push(if with_helpers { "Hide these rows" } else { "Show each helper in Running" }.to_owned());
+        } else if !pc.get_jobs_helpers().is_empty() {
+            if let Some(cores) = known(s.jobs.small_helpers.as_ref().and_then(|h| h.cores)).filter(|n| *n >= 0.05) {
+                helper_tip.push(format!("{} in use", amounts(Some(cores), None, None, false)));
+            }
+            helper_tip.push("The queue sent totals only, without names or purposes.".to_owned());
+        }
+        pc.set_jobs_helpers_tip(helper_tip.join("\n").into());
         // Earliest finish first, then jobs with no estimate, helpers, and the waiting list.
         let group = |j: &desk_control::pc::jobs::Job| if j.waits() { 1 } else if j.is_small_helper() { 2 } else { 0 };
         let mut ordered = s.jobs.ordered();
@@ -1891,7 +1927,7 @@ impl ThisPc {
             }
         }
         let mut rank = (0, None);
-        let rows: Vec<JobRow> = ordered.into_iter().map(|j| {
+        let rows: Vec<JobRow> = ordered.iter().copied().map(|j| {
             let running = j.runs();
             let group = group(j);
             if rank.1.is_some_and(|last| last != group) { rank.0 += 1; }
@@ -2088,14 +2124,43 @@ impl ThisPc {
         if !pc.get_holds_last().is_empty() {
             guidance.push(pc.get_holds_last());
         }
-        guidance.extend(queue_guidance(load));
+        let capacity = queue_capacity(load);
+        // Only the matching visible row can name a consumer. A booking isn't measured use.
+        let consumer = |metric: fn(&desk_control::pc::jobs::Job) -> Option<f64>, cpu: bool| {
+            if several { return None; }
+            let (n, row) = ordered.iter().zip(&rows).filter(|(_, row)| !row.waiting)
+                .filter_map(|(job, row)| Some((known(metric(job))?, row)))
+                .filter(|(n, _)| if cpu { *n >= 0.05 } else { *n > 0.0 })
+                .max_by(|a, b| a.0.total_cmp(&b.0))?;
+            let amount = if cpu { amounts(Some(n), None, None, false) } else { gb(Some(n)) };
+            Some(format!("{} · {amount}", row.label))
+        };
+        let tip = |first: Option<String>, detail: &str, usage: Option<String>, fallback: &str| -> SharedString {
+            let mut lines: Vec<_> = first.into_iter().collect();
+            if !detail.is_empty() { lines.push(detail.replace(", ", "\n")); }
+            if lines.is_empty() { lines.push(fallback.to_owned()); }
+            lines.extend(usage);
+            lines.join("\n").into()
+        };
+        let ram_free = memory.map(|_| pc.get_jobs_memory_free().to_string());
+        pc.set_jobs_ram_tip(tip(ram_free, &capacity.ram, consumer(|j| j.ram_gb, false), "The queue didn't report available memory."));
+        let idle = load.cpu_utilization().map(|pct| format!("{:.0}% idle across the PC", 100.0 - pct));
+        pc.set_jobs_cpu_tip(tip(idle, &capacity.cpu, consumer(|j| j.cores, true), "The queue didn't report spare processor capacity."));
+        let free = load.vram().map(|(used, total)| format!("{} free on the card", gb(Some(total - used))));
+        pc.set_jobs_gpu_tip(tip(free, &capacity.graphics, consumer(|j| j.vram_gb, false), "The queue didn't report free graphics memory."));
+        guidance.extend(queue_guidance(load, &capacity));
         fill(pc.get_jobs_guidance(), guidance, |rows| pc.set_jobs_guidance(rows));
         // An old reading can't say how full the PC is now.
         let current = fresh && s.jobs.has_snapshot() && s.jobs.unknown_states == 0;
         let first = rows.iter().find(|row| row.waiting);
         let name = first.map(|row| capital(&row.label)).unwrap_or_default();
+        let exclusive = whole_pc_taken(&s.jobs, now as u64).filter(|_| current);
+        let owner = exclusive.map(reservation_owner).unwrap_or_default();
+        let purpose = exclusive.and_then(Reservation::purpose).unwrap_or_default();
+        pc.set_hold_owner(if owner.eq_ignore_ascii_case(purpose) { "" } else { owner }.into());
+        pc.set_hold_purpose(purpose.into());
         let full = if current {
-            whole_pc_taken(&s.jobs, next.map(|_| name.as_str()))
+            exclusive.map(|r| whole_pc_text(r, next.map(|_| name.as_str())))
                 .unwrap_or_else(|| how_full(load, counts.1, next.map(|job| Next { name: &name, why: job.waiting_on(), short: job.short_of() })))
         } else { String::new() };
         // The top line has the figures already, unless the PC is full or the queue gave none.
@@ -2121,8 +2186,8 @@ impl ThisPc {
         } else { SharedString::new() });
         let heading = if !current {
             summary.clone()
-        } else if let Some(held) = whole_pc_taken(&s.jobs, None) {
-            held.replacen("The whole PC is reserved", "PC reserved", 1).trim_end_matches('.').to_owned()
+        } else if let Some(r) = exclusive {
+            whole_pc_text(r, None).replacen("The whole PC is reserved", "PC reserved", 1).trim_end_matches('.').to_owned()
         } else if load.memory().is_some_and(|(used, total)| used / total * 100. >= AIM.0) {
             "PC load  ·  Memory full".into()
         } else if load.cpu_utilization().is_some_and(|cpu| cpu >= AIM.1) {
@@ -2987,6 +3052,18 @@ mod tests {
         let load = serde_json::json!({"ram_total_gb":32,"ram_free_gb":20});
         show(serde_json::json!({"pc":load,"reservations":taken(true),"starts":[],"last_reservation":last}), JobsStatus::Ready);
         assert!(!details().contains("open to everyone") && pc.get_holds_last().is_empty(), "somebody has it now");
+        let mut named = taken(true);
+        named[0]["title"] = serde_json::json!("Release team");
+        named[0]["for"] = serde_json::json!("Check the installer");
+        show(serde_json::json!({"reservations":named}), JobsStatus::Ready);
+        assert_eq!(pc.get_hold_owner(), "Release team");
+        assert_eq!(pc.get_hold_purpose(), "Check the installer");
+        show(serde_json::json!({"reservations":named}), JobsStatus::Unavailable);
+        assert!(pc.get_hold_owner().is_empty() && pc.get_hold_purpose().is_empty());
+        named[0]["whole_pc"] = serde_json::json!(false);
+        show(serde_json::json!({"reservations":named}), JobsStatus::Ready);
+        assert!(pc.get_hold_owner().is_empty() && pc.get_hold_purpose().is_empty());
+        show(serde_json::json!({"pc":load,"reservations":taken(true),"starts":[],"last_reservation":last}), JobsStatus::Ready);
         let until = read::job_time(now + 900);
         assert_eq!(pc.get_jobs_full(), format!("The whole PC is reserved until {until}."), "never that it has room");
         show(serde_json::json!({"pc":load,"reservations":taken(true),"starts":[],"jobs":behind(whole.into())}), JobsStatus::Ready);
@@ -3043,8 +3120,8 @@ mod tests {
         let taken = |end: u64| Jobs::read(&serde_json::json!({"version":1,"jobs":[],"reservations":[
             {"text":"Reserved","whole_pc":true,"state":"in_use","start":1000,"end":end}]}).to_string()).unwrap();
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-        assert!(whole_pc_taken(&taken(now + 600), None).is_some());
-        assert!(whole_pc_taken(&taken(now - 3), None).is_none());
+        assert!(whole_pc_taken(&taken(now + 600), now).is_some());
+        assert!(whole_pc_taken(&taken(now - 3), now).is_none());
     }
 
     #[test]
@@ -3109,7 +3186,7 @@ mod tests {
             "slots":{"gaming":0,"play":0,"compile":1},
             "slot_reasons":{"gaming":"quiet: booked","play":"quiet: booked","compile":"quiet: booked"}
         }}"#).unwrap();
-        let lines = queue_guidance(&jobs.pc);
+        let lines = queue_guidance(&jobs.pc, &queue_capacity(&jobs.pc));
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "Estimated starts by type\nBuild 1, Game 0");
         assert_eq!(lines[1], "Build, Game, reserved: booked");
@@ -3352,6 +3429,9 @@ mod tests {
         assert_eq!(pc.get_jobs_gpu(), "48% busy");
         assert_eq!(pc.get_jobs_graphics(), "11 of 12 GB in use");
         assert_eq!(pc.get_jobs_cores(), "24 of 24 cores in use");
+        assert_eq!(pc.get_jobs_cpu_tip(), "0% idle across the PC\n1.0 core short after jobs start\n2.0 cores kept free\nTexture atlas · 2.5 cores");
+        assert_eq!(pc.get_jobs_gpu_tip(), "1.0 GB free on the card\n2.0 GB short after what's set aside\n1.0 GB kept free\nTexture atlas · 0.5 GB");
+        assert_eq!(pc.get_jobs_ram_tip(), "12.0 GB free of 32.0 GB\nTexture atlas · 4.1 GB");
         let guidance = pc.get_jobs_guidance();
         assert_eq!(guidance.row_data(0).unwrap(), "Processor, 1.0 core short after jobs start, 2.0 cores kept free");
         assert_eq!(guidance.row_data(1).unwrap(), "Graphics memory, 2.0 GB short after what's set aside, 1.0 GB kept free");
@@ -3584,6 +3664,8 @@ mod tests {
         assert_eq!(rows(), all);
         assert_eq!(pc.get_jobs_running(), 3, "a helper isn't counted as a job");
         assert!(pc.get_jobs_helpers_open());
+        assert!(pc.get_jobs_helpers_tip().contains("Helper"));
+        assert!(pc.get_jobs_helpers_tip().contains("Hide these rows"));
 
         // A newer queue sets room aside for a job that never asked, and counts the small helpers itself.
         let jobs = Jobs::read(&serde_json::json!({"version":1,"small_helpers":{"count":13,"ram_gb":0.2,"cores":0.1,"text":"13 small helpers, 0.2 GB"},"jobs":[
@@ -3595,6 +3677,9 @@ mod tests {
         assert_eq!(rows(), [row("Busy script", "2 GB", 0, 0), row("Just started", "–", 0, 0)]);
         assert_eq!(pc.get_jobs_rows().row_data(0).unwrap().reserved_words, "2 GB of memory, set aside by the queue");
         assert_eq!(pc.get_jobs_helpers(), "13 small helpers, 0.2 GB");
+        assert!(pc.get_jobs_helpers_tip().contains("0.1 cores in use"));
+        assert!(pc.get_jobs_helpers_tip().contains("totals only"));
+        assert!(!pc.get_jobs_helpers_tip().contains("Hide these rows"));
         assert!(!pc.get_jobs_helpers_open(), "there's no list of them to open");
     }
 

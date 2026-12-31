@@ -367,6 +367,8 @@ pub struct Job {
 #[serde(default)]
 pub struct SmallHelpers {
     pub text: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    pub cores: Option<f64>,
 }
 
 /// One thing the queue set aside. A job that starts others can hold several, and two rows can share one.

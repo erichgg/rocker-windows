@@ -90,13 +90,15 @@ component NowChart inherits Rectangle {
             }
             if self.has-hover: Rectangle { x: parent.mouse-x; width: 2px; height: 100%; background: T.faint; }
             if self.has-hover && Pc.pointed-text != "": Rectangle {
-                x: min(parent.mouse-x + 16px, parent.width - self.width - 16px);
+                x: clamp(parent.mouse-x + 16px, 0px, max(0px, parent.width - self.width));
                 y: max(12px, parent.mouse-y - 54px);
-                width: said.preferred-width + 28px;
+                width: min(parent.width, said.preferred-width + 28px);
                 height: 44px;
                 border-radius: 10px;
-                background: T.ink;
-                said := W { width: 100%; horizontal-alignment: center; font-size: 21px; text: Pc.pointed-text; color: T.on-ink; }
+                background: T.title;
+                border-width: 1px;
+                border-color: T.line;
+                said := W { width: max(0px, parent.width - 20px); horizontal-alignment: center; font-size: 21px; text: Pc.pointed-text; }
             }
             if Pc.then-on: Rectangle { x: clamp(over.width * Pc.then-place - 2px, 0px, over.width - 4px); width: 4px; height: 100%; background: T.ink; }
             if Pc.then-on: Rectangle {
@@ -184,7 +186,8 @@ component NowRow inherits Tap {
     lit: T.ctl;
     on: root.one.chosen;
     upright: true;
-    tip: root.one.tip;
+    tip-heading: name.preferred-width > name.width && root.one.tip != "" ? root.one.name : "";
+    tip: root.one.tip != "" ? root.one.tip : name.preferred-width > name.width ? root.one.name : "";
     label: root.one.name + ", " + root.one.memory.text + ", " + root.one.processor.text;
     tab-arrow(d) => { Pc.step(d); return true; }
     clicked => { Pc.chosen(root.one.name); }

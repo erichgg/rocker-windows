@@ -278,7 +278,13 @@ impl Plan {
     fn tip(&self, today: NaiveDate) -> String {
         let mut v = vec![self.title.clone(), self.project.clone(), self.owner.clone(), self.day.map_or(self.instead.clone(), |d| at(d, self.time, today)), self.state_words().into()];
         if self.moves >= 2 { v.push(format!("Date moved {} times", self.moves)) }
-        v.join(" · ")
+        let mut lines = String::new();
+        for part in v.iter().filter(|s| !s.trim().is_empty()) {
+            if lines.lines().any(|line| line.eq_ignore_ascii_case(part)) { continue; }
+            if !lines.is_empty() { lines.push('\n'); }
+            lines.push_str(part);
+        }
+        lines
     }
 }
 
@@ -517,6 +523,29 @@ impl Board {
             else { self.day(h, &found, &m, text, &mut s) }
         }
         if let Some(id) = &h.open && let (Some(p), Some(i)) = (self.plan(id), self.item(id)) && h.scope.includes(p) { s.detail = self.detail(p, i, h.calendar) }
+        // Keep the full, already privacy-filtered description for accessibility.
+        // Only add information missing from the visible row to the pointer card.
+        for row in &mut s.rows {
+            if row.tip.is_empty() { continue; }
+            let (project_room, owner_room) = match row.kind {
+                1 => (m.project_w - 18., m.owner_w),
+                5 => (m.day_project_w - 18., m.day_owner_w),
+                _ => (0., m.main * 0.18),
+            };
+            let shown = |value: &str, part: &str| value.split_whitespace().eq(part.split_whitespace());
+            let mut extra = String::new();
+            for part in row.tip.lines() {
+                if shown(&row.title, part) || shown(&row.note, part) || shown(&row.when, part)
+                    || shown(&row.how, part) || shown(&row.hint, part)
+                    || (shown(&row.project, part) && text.of(part, PLAIN, m.small) <= project_room)
+                    || (shown(&row.owner, part) && text.of(part, PLAIN, m.small) <= owner_room)
+                    || (shown(&row.next, part) && (row.kind != 1 || text.of(part, PLAIN, m.small) <= m.action_w))
+                { continue; }
+                if !extra.is_empty() { extra.push('\n'); }
+                extra.push_str(part);
+            }
+            row.extra = extra.into();
+        }
         s.sizes = m;
         s
     }
@@ -611,7 +640,10 @@ impl Board {
         let note = if sub.is_empty() { vec![] } else { text.fit(sub, room, 1, PLAIN, m.small) };
         let mut tip = p.tip(today);
         for info in [p.note.as_str(), action] {
-            if !info.is_empty() { tip.push_str(" · "); tip.push_str(info); }
+            if !info.is_empty() && !tip.lines().any(|line| line.eq_ignore_ascii_case(info)) {
+                tip.push('\n');
+                tip.push_str(info);
+            }
         }
         let tall = if note.is_empty() { m.row } else { 44. };
         let (how, how_icon, how_ink) = p.how();
@@ -620,7 +652,7 @@ impl Board {
             kind: 1, code: format!("pick/{}", p.id).into(), height: tall.max(m.row).round(), on: h.open.as_ref() == Some(&p.id), title: title.join("\n").into(), note: note.join("\n").into(), moved: moved.into(), tip: tip.into(),
             tint: self.map.tint(&p.project), letter: letter(&p.project), icon: if p.missed() { "circle-alert" } else if p.failed() { "ban" } else { "" }.into(), logo: self.map.logo(&p.project),
             project: p.project.as_str().into(), owner: p.owner.as_str().into(), how: how.into(), how_icon: how_icon.into(), how_ink, when: p.stamp(today).into(), when_ink: ink, private: p.shows != Shows::All,
-            next: action.into(), hint: Default::default(), chat: Default::default(), count: Default::default(), shut: false,
+            next: action.into(), extra: Default::default(), hint: Default::default(), chat: Default::default(), count: Default::default(), shut: false,
         }
     }
     fn listed(&self, h: &mut Here, found: &[&Plan], m: &RoadSizes, text: &mut Widths, s: &mut Shown) {
@@ -1073,6 +1105,13 @@ pub mod tests {
             let s = show(&b, &mut here(), w, h);
             assert!(s.rows.iter().filter(|r| r.private).all(|r| r.next.is_empty()));
             assert!(s.rows.iter().any(|r| r.kind == 1 && !r.next.is_empty() && r.tip.contains(r.next.as_str())));
+            for r in s.rows.iter().filter(|r| r.kind == 1) {
+                for line in r.extra.lines() {
+                    assert!(r.tip.lines().any(|s| s == line), "detail escaped the original privacy filter");
+                    assert!(!line.split_whitespace().eq(r.title.split_whitespace()), "visible title repeated");
+                    assert!(!line.split_whitespace().eq(r.note.split_whitespace()), "visible note repeated");
+                }
+            }
             assert!(m.title_w >= 250.);
         }
     }

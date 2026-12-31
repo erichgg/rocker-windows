@@ -3,7 +3,7 @@
 
 import "../brand/font/Barlow-Regular.ttf";
 import "../brand/font/Barlow-SemiBold.ttf";
-import { T, Wood, I, Tip, Wide, Taps, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Slider, Field, Input, Panel, Chip, Mini, LookPicture, Switch, Knob, WideSwitch, LookRow } from "parts.slint";
+import { T, TipCard, Wood, I, Tip, Wide, Taps, Txt, Bold, Soft, Head, Icon, Press, Btn, Seg, Slider, Field, Input, Panel, Chip, Mini, LookPicture, Switch, Knob, WideSwitch, LookRow } from "parts.slint";
 import { Desk, Device, Peripheral, KeyBox, Choice, Paint, Change, Part, Parts } from "desk.slint";
 export { Desk, Device, Peripheral, KeyBox, Choice, Paint, Change, Wide, Taps }
 
@@ -969,7 +969,8 @@ component Setup inherits Panel {
             if Desk.setup-tab == 2: VerticalLayout {
                 if Desk.can-take-over: WideSwitch {
                     text: "Open Running now instead of Task Manager";
-                    tip: "Windows asks before switching. If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
+                    tip-heading: "Windows asks before switching";
+                    tip: "If Rocker doesn’t open with Ctrl+Shift+Esc, Windows tries Task Manager instead.";
                     on: Desk.takes-over;
                     clicked => { Desk.take-over(); }
                 }
@@ -988,13 +989,15 @@ component Setup inherits Panel {
                 if Desk.search: SearchHistory {}
                 WideSwitch {
                     text: "Preview a file with Space";
-                    tip: "Press Space again to close the preview in File Explorer or on the desktop. Rocker pauses previews while PowerToys runs.";
+                    tip-heading: "Press Space again to close";
+                    tip: "Works in File Explorer and on the desktop. Previews pause while PowerToys runs.";
                     on: Desk.space;
                     clicked => { Desk.flip("space"); }
                 }
                 WideSwitch {
                     text: "Clipboard history with Win+V";
-                    tip: "Turning this on disables Windows clipboard history and may clear older copies. Rocker pauses the shortcut in games and full-screen apps.";
+                    tip-heading: "Older copies may be cleared";
+                    tip: "This turns off Windows clipboard history. Rocker pauses the shortcut in games and full-screen apps.";
                     on: Desk.win-v;
                     clicked => { Desk.flip-win-v(); }
                 }
@@ -1727,6 +1730,7 @@ component RadioLine inherits Rectangle {
         x: 0; width: flip.x - T.rem * 4 / 14; height: 100%;
         corner: T.rem * 6 / 14;
         label: root.text + (root.wrong != "" ? ", " + root.wrong : root.says != "" ? ", " + root.says : "") + ". " + self.tip;
+        accessible-description: ""; // The action is already in the accessible label.
         tip: root.wifi ? "Choose a network in Windows Settings" : "Add a device in Windows Settings";
         background: self.hover ? T.ctl : transparent;
         clicked => { Desk.radio-page(root.wifi); }
@@ -1983,7 +1987,7 @@ component TrayPanel inherits Rectangle {
         more := Press {
             x: shut.x - self.width - 2 * root.one;
             width: 34 * root.one; height: 30 * root.one; corner: 6 * root.one;
-            label: "More"; tip: Desk.panel-more ? "" : "More";
+            label: "More"; tip: Desk.panel-more ? "" : "Settings and the option to turn Rocker off";
             background: self.hover || Desk.panel-more ? T.ctl : transparent;
             clicked => { Desk.panel-more = !Desk.panel-more; }
             for i in 3: Rectangle { x: (9 + i * 6.5) * root.one; width: 3 * root.one; height: self.width; border-radius: self.width / 2; background: T.ink; }
@@ -1993,7 +1997,7 @@ component TrayPanel inherits Rectangle {
         shut := Press {
             x: parent.width - self.width - 6 * root.one;
             width: 34 * root.one; height: 30 * root.one; corner: 6 * root.one;
-            label: "Close Quick controls"; tip: "Close";
+            label: "Close Quick controls"; tip: "Closes this panel and leaves Rocker running";
             background: self.hover ? T.ctl : transparent;
             clicked => { Desk.panel-done(""); }
             Icon { x: (parent.width - self.width) / 2; size: 18 * root.one; shape: I.close; }
@@ -2338,9 +2342,9 @@ export component DeskWindow inherits Window {
     property <int> page: Desk.top;
     property <bool> lights-keys: !root.inventory && !Desk.panel-only && Desk.top == 0 && Desk.panel != "setup";
     property <bool> undo-keys: root.lights-keys || Desk.panel == "setup" || Desk.top == 4 || Desk.quick || Desk.panel-only;
-    changed page => { WideDesk.screen = 0; Tip.text = ""; Wide.holding = false; Wide.typing = false; Wide.open = false; Desk.wide-menu = false; if (Desk.top == 9 && !Desk.panel-only) { Desk.check-dock(); } if (!Desk.panel-only) { Desk.observe-window(); } }
+    changed page => { WideDesk.screen = 0; Tip.dismiss(); Wide.holding = false; Wide.typing = false; Wide.open = false; Desk.wide-menu = false; if (Desk.top == 9 && !Desk.panel-only) { Desk.check-dock(); } if (!Desk.panel-only) { Desk.observe-window(); } }
     property <string> beside-page: Desk.panel;
-    changed beside-page => { Tip.text = ""; }
+    changed beside-page => { Tip.dismiss(); }
 
     // Under everything, so it only hears a press on a spot with nothing on it. Any of those moves the window, or the panel.
     // Allow dragging outside the title bar too (28 December 2026).
@@ -2569,15 +2573,8 @@ export component DeskWindow inherits Window {
         acted => { Desk.message = ""; }
     }
     if root.wide: RailMenu { width: 100%; height: 100%; }
-    if Tip.text != "": Rectangle {
-        property <length> above: Tip.at.y - self.height - 7px;
-        x: Tip.beside ? min(Tip.at.x + Tip.wide + 8px, root.width - self.width - 6px) : clamp(Tip.at.x + Tip.wide / 2 - self.width / 2, 6px, root.width - self.width - 6px);
-        y: Tip.beside ? Tip.at.y + (Tip.tall - self.height) / 2 : self.above < 4px ? Tip.at.y + Tip.tall + 7px : self.above;
-        width: words.width + T.rem * 1.3;
-        height: max(T.rem * 2, words.preferred-height + T.rem * 0.6);
-        border-radius: T.rem * 0.4;
-        background: T.ink;
-        // A long name goes onto more lines rather than past the edge.
-        words := Txt { text: Tip.text; color: T.on-ink; wrap: word-wrap; width: min(self.preferred-width, root.width - 12px - T.rem * 1.3); }
+    if Tip.text != "": TipCard {
+        room-x: root.width;
+        room-y: root.height;
     }
 }
