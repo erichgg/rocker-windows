@@ -81,7 +81,7 @@ fn desktops() -> Vec<(HMONITOR, String, MONITORINFO)> {
 }
 
 /// The monitors that are on: the part of the desktop each one shows, its path, and its own name.
-fn plugged() -> Option<Vec<(String, String, String)>> {
+fn plugged(require_all: bool) -> Option<Vec<(String, String, String)>> {
     let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
     let mut found = false;
     // It can change between the two questions.
@@ -123,6 +123,9 @@ fn plugged() -> Option<Vec<(String, String, String)>> {
         let id = text(&target.monitorDevicePath);
         if both && !id.is_empty() {
             all.push((text(&source.viewGdiDeviceName), id, text(&target.monitorFriendlyDeviceName)));
+        } else if require_all {
+            // An unknown target could be mirroring the one we would blank.
+            return None;
         }
     }
     Some(all)
@@ -133,7 +136,7 @@ impl Real {
     /// can go to whichever monitor took its place.
     fn with<T>(&self, id: &str, ask: impl FnOnce(&Calls, HANDLE) -> Option<T>) -> Option<T> {
         let calls = calls()?;
-        let plugged = plugged()?;
+        let plugged = plugged(false)?;
         let part = &plugged.iter().find(|p| p.1 == id)?.0;
         // Two monitors showing the same thing share one part of the desktop, and Windows doesn't say which handle is whose.
         if plugged.iter().filter(|p| p.0 == *part).count() != 1 { return None; }
@@ -150,18 +153,33 @@ impl Real {
     }
 }
 
-impl Cable for Real {
-    fn list(&self) -> Option<Vec<Found>> {
+impl Real {
+    fn active(require_all: bool) -> Option<Vec<Found>> {
         let desktops = desktops();
-        Some(plugged()?.into_iter().filter_map(|(part, id, name)| {
+        let paths = plugged(require_all)?;
+        let count = paths.len();
+        let active: Vec<_> = paths.into_iter().filter_map(|(part, id, name)| {
             let info = desktops.iter().find(|d| d.1 == part)?.2;
             let r = info.rcMonitor;
             // MONITORINFOF_PRIMARY is 1.
             let main = info.dwFlags & 1 != 0;
             let name = if name.trim().is_empty() { "Screen".into() } else { name.trim().into() };
             Some(Found { id, name, main, at: [r.left, r.top, r.right, r.bottom] })
-        }).collect())
+        }).collect();
+        (!require_all || count == active.len()).then_some(active)
     }
+}
+
+/// Read only the Windows desktop map. No physical monitor handles or DDC calls.
+pub fn active() -> Option<Vec<Found>> {
+    match desk_control::fake::folder() {
+        Some(folder) => MadeUp(folder).list(),
+        None => Real::active(true),
+    }
+}
+
+impl Cable for Real {
+    fn list(&self) -> Option<Vec<Found>> { Real::active(false) }
 
     fn read(&self, id: &str) -> Option<(u32, u32)> {
         self.with(id, |calls, monitor| {

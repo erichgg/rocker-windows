@@ -1133,6 +1133,9 @@ impl Collector {
         }
         let previous = r.old.get("projects").map(|c| c.data.paths.clone());
         let roots = records::directories(&mut r, &self.home, rules);
+        // A failed provider can unwind before the final policy check. Record the
+        // policy used for the folders now, so recovery can validate it afresh.
+        r.current.get_mut("projects").unwrap().data.policy = used.cloned();
         let changed = previous.as_ref() != Some(&r.current["projects"].data.paths);
         if changed || changed_policy {
             for key in ["t3", "native", "codex", "claude", "finds", "library", "local"] {
@@ -1190,8 +1193,6 @@ impl Collector {
             }
             self.ask.now();
         }
-        r.current.get_mut("projects").unwrap().data.policy =
-            if final_text == used { used.cloned() } else { None };
         for key in ["codex", "claude"] {
             let c = r.current.get_mut(key).unwrap();
             if final_text.is_none() || final_text != used {

@@ -305,3 +305,21 @@ fn the_made_up_ones_come_from_the_test_folder() {
     assert_eq!(std::fs::read_to_string(folder.join("screens-sent.txt")).unwrap().trim(), "a 70");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn blank_keeps_a_silent_display_without_a_slider_or_hardware_writes() {
+    let desk = desk(&[("main", "Twin", 50, 100), ("lower", "Twin", 50, 100)]);
+    lock(&desk.screens)[1].0.at = [0, 100, 100, 130];
+    lock(&desk.silent).push("lower".into());
+    let all = start(&desk);
+    until("both desktops and main brightness", || all.displays().len() == 2 && level(&all, "main") == 0.5);
+    assert_eq!(all.displays()[1].at, [0, 100, 100, 130]);
+    assert_eq!(all.rows().len(), 1);
+    all.hold("lower");
+    all.drag(0.0);
+    all.let_go();
+    desk.unplug("lower");
+    all.look();
+    until("removed desktop", || all.displays().len() == 1);
+    assert!(desk.sent().is_empty());
+}

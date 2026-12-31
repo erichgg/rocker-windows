@@ -538,7 +538,7 @@ fn r10_only_reads() {
     tree(&f.0, &mut b);
     // The only new files are both of Map's privacy markers. Neither contains any names.
     for dir in ["Local", "Roaming"] {
-        let marker = f.0.join(format!("AppData/{dir}/Rocker Map/private-names-used.txt"));
+        let marker = f.0.join("AppData").join(dir).join("Rocker Map").join("private-names-used.txt");
         assert_eq!(fs::read_to_string(&marker).unwrap(), "This PC has had settings that say which chats are private. If those are ever missing, the map hides every chat's name.\r\n");
         let key = marker.to_string_lossy().into_owned();
         assert!(a.insert(key.clone(), b[&key]).is_none());

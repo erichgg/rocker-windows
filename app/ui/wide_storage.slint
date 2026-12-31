@@ -34,8 +34,8 @@ component DiskChart inherits Rectangle {
         accessible-role: text;
         accessible-label: Disk.reading ? self.text : Disk.sentence;
         accessible-live-region: Disk.reading ? AccessibleLiveness.polite : AccessibleLiveness.off;
-        hover := TouchArea { }
-        Tipped { pointed: hover.has-hover; tip: Disk.sentence; }
+        summary-hover := TouchArea { }
+        Tipped { pointed: summary-hover.has-hover; tip: Disk.sentence; }
     }
     beside := HorizontalLayout {
         x: parent.width - self.width - 34px;

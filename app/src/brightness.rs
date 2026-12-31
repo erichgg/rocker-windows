@@ -136,6 +136,14 @@ impl Brightness {
         if thread::Builder::new().name("screens".into()).spawn(move || list(&inner)).is_err() { state.listing = false; }
     }
 
+    /// Quick can blank a desktop even while its brightness reader is stuck or unavailable.
+    pub fn displays(&self) -> Vec<Found> {
+        let state = lock(&self.0.state);
+        let mut active: Vec<_> = state.screens.iter().map(|one| lock(&one.now).found.clone()).collect();
+        active.sort_by_key(|f| (!f.main, f.at[0], f.at[1]));
+        active
+    }
+
     /// The main screen first, and then from left to right.
     pub fn rows(&self) -> Vec<Row> {
         let screens = lock(&self.0.state).screens.clone();

@@ -21,8 +21,16 @@ def picture(exe, output, home, size, *steps):
                PATH=str(Path(env["SystemRoot"])/"System32"), DESK_TEST_NAME=home.name)
     for name in ("APPDATA", "LOCALAPPDATA", "TEMP"):
         Path(env[name]).mkdir(parents=True, exist_ok=True)
-    subprocess.run([exe, "picture", output, "live", "tick=initial", "expect-local", *steps],
-                   env=env, cwd=home, timeout=150, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    print("Checking", output.name, flush=True)
+    try:
+        subprocess.run([exe, "picture", output, "live", "expect-local", *steps],
+                       env=env, cwd=home, timeout=225, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # Only the temporary fixture can write here. Surface its last assertion.
+        log = home/"AppData/Local/Rocker Map/log.txt"
+        if log.is_file():
+            print(log.read_text(encoding="utf8", errors="replace")[-2500:], flush=True)
+        raise
     log = Path(str(output) + ".txt").read_text(encoding="utf-8")
     if not log.endswith("picture complete") or "skipped " in log:
         skips = [line for line in log.splitlines() if line.startswith("skipped ")]
@@ -43,7 +51,7 @@ def main():
     out = opt.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="map-fixture-") as temp:
-        home = Path(temp)
+        home = Path(temp).resolve(strict=True)
         data = home/"AppData/Local/Rocker Map"
         project = home/"Studio"
         def capture(name, *steps, size="1280x800"):

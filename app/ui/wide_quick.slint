@@ -481,7 +481,7 @@ component QuickControls inherits Rectangle {
     callback open-mic();
     // Where the last row ends, so all three columns end together.
     in property <length> floor;
-    property <int> all: Screens.rows.length;
+    property <int> all: Screens.displays.length;
     property <int> first;
     property <int> from: clamp(root.first, 0, max(0, root.all - 4));
     property <int> screens: min(4, root.all);
@@ -533,25 +533,52 @@ component QuickControls inherits Rectangle {
         clicked => { root.open-sound(); }
         Icon { x: parent.width - self.width - 22px; size: 24px; shape: I.after; colour: T.soft; }
     }
-    for i in root.screens: Slide {
-        property <ScreenRow> one: Screens.rows[root.from + i];
+    for i in root.screens: Rectangle {
+        property <ScreenRow> one: Screens.displays[root.from + i];
         y: 92px + (i + 1) * (root.bar + 14px);
         width: 100%;
         height: root.bar;
-        corner: 20px;
-        letters: 25px;
-        inset: 22px;
-        after: 70px;
-        what: "screen";
-        about: self.one.id;
-        icon: I.monitor;
-        telling: self.one.note != "";
-        text: self.one.note != "" ? self.one.note : self.one.here ? "This screen" : self.one.main ? "Main screen" : self.one.name;
-        label: self.one.name + " brightness" + (self.one.note != "" ? ", " + self.one.note : "");
-        value: self.one.level;
-        held => { Screens.held(self.one.id); }
-        moved(v) => { Screens.moved(self.one.id, v); }
-        let-go => { Screens.let-go(); }
+        if Screens.displays[root.from + i].adjustable: Slide {
+            x: 0px;
+            width: blank.x - 8px;
+            height: 100%;
+            corner: 20px;
+            letters: 25px;
+            inset: 22px;
+            what: "screen";
+            about: parent.one.id;
+            icon: Screens.symbol(parent.one.aspect);
+            telling: parent.one.note != "";
+            text: parent.one.note != "" ? parent.one.note : parent.one.spot;
+            label: parent.one.name + " brightness" + (parent.one.note != "" ? ", " + parent.one.note : "");
+            value: parent.one.level;
+            held => { Screens.held(parent.one.id); }
+            moved(v) => { Screens.moved(parent.one.id, v); }
+            let-go => { Screens.let-go(); }
+        }
+        if !Screens.displays[root.from + i].adjustable: Rectangle {
+            property <ScreenRow> display: parent.one;
+            x: 0px;
+            width: blank.x - 8px;
+            height: 100%;
+            background: T.ctl;
+            border-radius: 20px;
+            Icon { x: 22px; size: 30px; shape: Screens.symbol(parent.display.aspect); }
+            WBold { x: 64px; y: 0px; height: parent.height * 0.55; width: parent.width - 80px; font-size: min(25px, parent.height * 0.38); text: parent.display.spot; }
+            WSoft { x: 64px; y: parent.height * 0.55; height: parent.height * 0.45; width: parent.width - 80px; font-size: min(20px, parent.height * 0.31); text: parent.display.name; }
+        }
+        blank := BigBtn {
+            x: parent.width - self.width;
+            width: 108px;
+            height: 100%;
+            letters: 19px;
+            text: self.enabled && Screens.blanked == parent.one.target ? "Restore" : "Blank";
+            enabled: parent.one.target != "";
+            about: parent.one.target + self.text;
+            label: self.text + " " + parent.one.spot + ", " + parent.one.name + ". " + self.tip;
+            tip: Screens.hint(parent.one.target);
+            clicked => { Screens.blank(parent.one.target); }
+        }
     }
     ControlTile {
         property <bool> known: Mic.button != "";

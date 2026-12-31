@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 150
     env:
       CARGO_INCREMENTAL: '0'
-      CARGO_BUILD_JOBS: '1'
+      CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Get the exact public commit
@@ -85,6 +85,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path map/Cargo.toml --bin pc-map roadmap::
           if ($LASTEXITCODE) { throw "Calendar tests failed" }
+          cargo test --locked --manifest-path map/Cargo.toml --bin pc-map library::scan::
+          if ($LASTEXITCODE) { throw "Library reader tests failed" }
           cargo build --locked --manifest-path map/Cargo.toml --bin pc-map
           if ($LASTEXITCODE) { throw "Could not build the Map test program" }
           python -I -X utf8 map/first_run.py map/target/debug/pc-map.exe pictures
@@ -103,6 +105,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path app/Cargo.toml --lib hid::inventory::
           if ($LASTEXITCODE) { throw "Device tests failed" }
+          cargo test --locked --manifest-path app/Cargo.toml --bin rocker -- blank_ brightness::tests::
+          if ($LASTEXITCODE) { throw "Display tests failed" }
       - name: Compile the public Windows programs
         if: matrix.check == 'build'
         shell: pwsh
@@ -140,5 +144,30 @@ jobs:
         with:
           name: rocker-windows-x64-build
           path: bundle/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Build Setup from the same candidate
+        if: matrix.check == 'build'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $tool
+          if ((Get-FileHash $tool).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Wrong Inno Setup package' }
+          $compiler = Join-Path $env:RUNNER_TEMP 'Inno'
+          $run = Start-Process -FilePath $tool -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=""$compiler""" -WindowStyle Hidden -Wait -PassThru
+          if ($run.ExitCode) { throw "Inno Setup installation failed ($($run.ExitCode))" }
+          $match = Select-String -Path app/Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
+          if (!$match) { throw 'Missing package version' }
+          $version = $match.Matches[0].Groups[1].Value
+          & "$compiler/ISCC.exe" /Qp "/DVersion=$version" "/DFrom=$pwd\bundle" "/O$pwd\setup" app/setup/rocker.iss
+          if ($LASTEXITCODE) { throw 'Failed to build Setup' }
+          Write-Output "$((Get-FileHash setup/Rocker-Setup.exe).Hash)  Rocker-Setup.exe"
+      - name: Keep the matching installer
+        if: matrix.check == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rocker-setup
+          path: setup/Rocker-Setup.exe
           if-no-files-found: error
           retention-days: 1

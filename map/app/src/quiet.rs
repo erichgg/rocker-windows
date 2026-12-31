@@ -224,7 +224,8 @@ pub fn run(a: &[String]) {
             }
             ("expect-documents", expected) => {
                 assert!(q.ui.get_library() && !q.ui.get_roadmap() && crate::library::ready());
-                assert_eq!(q.ui.global::<crate::Books>().get_total().as_str(), expected);
+                let books = q.ui.global::<crate::Books>();
+                assert_eq!(books.get_total().as_str(), expected, "{}", books.get_index_line());
             }
             ("expect-planner", _) => {
                 assert!(q.ui.get_roadmap() && crate::roadmap::ready());
@@ -329,6 +330,7 @@ pub fn run(a: &[String]) {
             (k, _) => return Err(format!("no such step: {k}")),
         } Ok(()) })();
         if let Err(why) = did { log.push(format!("skipped {s}: {why}")) }
+        if step.starts_with("expect-") { continue }
         show(&q.ui, &q.app.borrow());
         q.win.wants.set(true);
         q.settle();

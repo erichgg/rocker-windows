@@ -1,12 +1,16 @@
 // How bright each screen is. The Rust side, src/brightness.rs, fills and reads the global below, on threads of its own: a screen
 // can take a long time to answer, or never do it. Nothing here ever changes a screen by itself.
 
-import { T, I, Txt, Icon, Slider } from "parts.slint";
+import { T, I, Txt, Icon, Slider, Btn } from "parts.slint";
 
 export struct ScreenRow {
     // Which one it is, whatever it's called and wherever it is in the list. He could have two of the same.
     id: string,
     name: string,
+    spot: string,
+    aspect: float,
+    adjustable: bool,
+    target: string,
     // The one Rocker's window is on.
     here: bool,
     // Windows' main one.
@@ -17,7 +21,21 @@ export struct ScreenRow {
 }
 
 export global Screens {
-    // Only the ones that answered.
+    // Quick lists every desktop, including those with no brightness control.
+    in property <[ScreenRow]> displays;
+    in property <bool> can-blank;
+    in property <string> blanked;
+    callback blank(string);
+    pure public function symbol(aspect: float) -> string {
+        return aspect >= 3 ? "M3 10h18a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1H3a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1z"
+            : aspect < 1 ? "M8 2h8a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1H8a1 1 0 0 1 -1 -1V3a1 1 0 0 1 1 -1zM9 22h6M12 18v4"
+            : I.monitor;
+    }
+    pure public function hint(target: string) -> string {
+        return target == "" ? "Mirrored screens can’t be blanked separately." : target == self.blanked
+            ? "Show this screen again." : "The display stays on. Tap or click the black screen, or press Esc to restore it.";
+    }
+    // Lights only shows the ones that answered.
     in property <[ScreenRow]> rows;
     // Which rows the two screens on the picture of the desk are: Windows' main one, which always comes first, and the one the
     // window is on. -1 when that one didn't answer.
@@ -29,8 +47,8 @@ export global Screens {
     callback moved(string, float);
     callback let-go();
     // How much room the lines below take: nothing without a screen. Three show, and the rest scroll.
-    out property <length> each: T.rem * (self.rows.length > 2 ? 30 : 34) / 14;
-    out property <length> tall: self.rows.length == 0 ? 0px : min(3, self.rows.length) * self.each + T.rem * 9 / 14;
+    out property <length> each: T.rem * (self.displays.length > 2 ? 30 : 34) / 14;
+    out property <length> tall: self.displays.length == 0 ? 0px : min(3, self.displays.length) * self.each + T.rem * 9 / 14;
 }
 
 // One line for each, in the ordinary layout's Quick controls and over the tray icon.
@@ -40,29 +58,36 @@ export component ScreenLines inherits Rectangle {
     in property <length> inset;
     height: Screens.tall;
     init => { Screens.look(); }
-    if Screens.rows.length > 0: Rectangle { x: root.inset; y: 0; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
-    if Screens.rows.length > 0: Flickable {
+    if Screens.displays.length > 0: Rectangle { x: root.inset; y: 0; width: parent.width - 2 * self.x; height: 1px; background: T.line; }
+    if Screens.displays.length > 0: Flickable {
         x: 0;
         y: 5 * root.one;
         width: 100%;
-        height: min(3, Screens.rows.length) * Screens.each;
-        content-height: Screens.rows.length * Screens.each;
-        for screen[i] in Screens.rows: Rectangle {
+        height: min(3, Screens.displays.length) * Screens.each;
+        content-height: Screens.displays.length * Screens.each;
+        for screen[i] in Screens.displays: Rectangle {
             y: i * Screens.each;
             height: Screens.each;
-            Icon { x: T.rem; size: 20 * root.one; shape: I.monitor; }
+            property <length> start: min(172 * root.one, parent.width * 0.42);
+            Icon { x: T.rem; size: 20 * root.one; shape: Screens.can-blank ? Screens.symbol(screen.aspect) : I.monitor; }
             Txt {
                 x: 52 * root.one;
-                width: 112 * root.one;
-                text: screen.note != "" ? screen.note : screen.name;
+                width: parent.start - self.x - 6 * root.one;
+                text: screen.note != "" ? screen.note : screen.spot;
                 color: screen.note != "" ? T.bad : T.ink;
                 accessible-role: AccessibleRole.text;
-                accessible-label: screen.name + (screen.note != "" ? ", " + screen.note : "");
+                accessible-label: screen.spot + ", " + screen.name + (screen.note != "" ? ", " + screen.note : "");
                 accessible-live-region: polite;
             }
-            Slider {
-                x: 172 * root.one;
-                width: parent.width - self.x - T.rem * 3.7;
+            if !screen.adjustable: Txt {
+                x: parent.start;
+                width: blank.x - self.x - 8 * root.one;
+                text: screen.name;
+                color: T.soft;
+            }
+            if screen.adjustable: Slider {
+                x: parent.start;
+                width: max(0px, blank.x - self.x - 44 * root.one);
                 height: 22 * root.one;
                 label: screen.name + " brightness";
                 value: screen.level;
@@ -72,7 +97,22 @@ export component ScreenLines inherits Rectangle {
                 moved(v) => { Screens.moved(screen.id, v); }
                 let-go => { Screens.let-go(); }
             }
-            Txt { x: parent.width - self.width - T.rem; width: self.preferred-width; text: round(screen.level * 100); }
+            if screen.adjustable: Txt {
+                x: blank.x - self.width - 9 * root.one;
+                width: self.preferred-width;
+                text: round(screen.level * 100);
+            }
+            blank := Btn {
+                visible: Screens.can-blank;
+                x: parent.width - T.rem - (self.visible ? self.width : -9 * root.one);
+                height: 26 * root.one;
+                text: self.enabled && Screens.blanked == screen.target ? "Restore" : "Blank";
+                enabled: Screens.can-blank && screen.target != "";
+                about: screen.target + self.text;
+                label: self.text + " " + screen.spot + ", " + screen.name + ". " + self.tip;
+                tip: Screens.hint(screen.target);
+                clicked => { Screens.blank(screen.target); }
+            }
         }
     }
 }

@@ -1356,7 +1356,13 @@ impl Library {
         p.set_note(self.note.0.as_str().into());
         p.set_note_bad(self.note.1);
         p.set_fresh(if self.newer.is_some() { "There's something newer. Show it".into() } else { "".into() });
-        if !self.trouble.is_empty() { p.set_page(self.here.page); return }
+        if !self.trouble.is_empty() {
+            if self.desk.books.local.is_some() && self.desk.books.pieces.is_empty() {
+                p.set_total("0".into());
+            }
+            p.set_page(self.here.page);
+            return
+        }
         if self.size.0 == 0. { let (s, k) = (ui.window().size(), ui.window().scale_factor()); self.size = (s.width as f32 / k, s.height as f32 / k) }
         let d = self.desk.clone();
         let b = &d.books;
