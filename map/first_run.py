@@ -25,7 +25,8 @@ def picture(exe, output, home, size, *steps):
                    env=env, cwd=home, timeout=150, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
     log = Path(str(output) + ".txt").read_text(encoding="utf-8")
     if not log.endswith("picture complete") or "skipped " in log:
-        raise RuntimeError(f"Incomplete steps for {output.name}")
+        skips = [line for line in log.splitlines() if line.startswith("skipped ")]
+        raise RuntimeError(f"Incomplete steps for {output.name}: {skips}")
     header = output.read_bytes()[:24]
     if header[:8] != b"\x89PNG\r\n\x1a\n" or tuple(int.from_bytes(header[i:i+4], "big") for i in (16, 20)) != tuple(map(int, size.split("x"))):
         raise RuntimeError(f"Unexpected capture for {output.name}")

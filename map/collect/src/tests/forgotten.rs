@@ -211,7 +211,7 @@ fn hidden(m: &Map) -> Vec<String> {
     all.sort();
     all
 }
-fn at(f: &Fixture, name: &str) -> PathBuf { f.0.join("AppData/Local/PC map").join(name) }
+fn at(f: &Fixture, name: &str) -> PathBuf { remembered::folder(&f.0).join(name) }
 const LIST: &str = "private-chats.json";
 const COPY: &str = "private-chats.copy.json";
 /// What a file holds, if it's whole.
@@ -424,11 +424,17 @@ fn privacy_is_saved_before_the_map_can_crash() {
     assert_eq!(held(&f, LIST), ["early", "late"]);
     // A list that can't be written now is written as soon as it can be.
     edit(&db, "late", &slashed(&f, "Life/Top/letter.md"));
-    fs::remove_dir_all(at(&f, "")).unwrap();
-    f.put("AppData/Local/PC map", "a file where the folder should be");
+    // Keep the synthetic sources intact while the new settings folder is unavailable.
+    let dir = remembered::folder(&f.0);
+    assert_eq!(dir, f.0.join("AppData/Local/Rocker Map"));
+    let previous = f.0.join("held-map");
+    fs::rename(&dir, &previous).unwrap();
+    fs::write(&dir, "a file where the folder should be").unwrap();
     let mut c = f.collector();
     assert_eq!(hidden(&again(&mut c)), ["late"]);
-    fs::remove_file(f.0.join("AppData/Local/PC map")).unwrap();
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::rename(previous.join("sources"), dir.join("sources")).unwrap();
     assert_eq!(hidden(&again(&mut c)), ["late"]);
     assert_eq!(held(&f, LIST), ["late"]);
 }

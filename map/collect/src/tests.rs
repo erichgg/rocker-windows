@@ -216,6 +216,12 @@ fn locked_database_keeps_time_and_retries() {
     assert_eq!(fresh.counts["job"], Some(0));
     db.exec("COMMIT;");
     assert_eq!(c.refresh().unwrap().counts["report"], Some(1));
+    db.exec("BEGIN EXCLUSIVE;");
+    f.put("Projects/pc-map/.cache/privacy.json", r#"{"prefixes":["New"],"keep":[]}"#);
+    let changed = c.refresh().unwrap();
+    assert_eq!(changed.sources["library"].status, "unknown");
+    assert_eq!(changed.counts["report"], None);
+    db.exec("ROLLBACK;");
 }
 
 #[test]

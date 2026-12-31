@@ -390,9 +390,12 @@ fn privacy_rule_replaced_during_a_streaming_read_preserves_unaffected_names() {
     c.cache.remove("jobs");
     // T3's previous snapshot is already selected when the parallel queue read starts.
     c.queue = |p| {
-        let projects = p.ancestors().nth(5).unwrap().join("Projects");
-        let policy = projects.join("pc-map/.cache/privacy.json");
-        assert!(policy.starts_with(std::env::temp_dir().join("pc-map-fixtures")));
+        let base = std::env::temp_dir().join("pc-map-fixtures").canonicalize().unwrap();
+        let path = p.canonicalize().unwrap();
+        let home = path.ancestors().find(|dir| dir.parent() == Some(base.as_path())).expect("fixture only");
+        assert_eq!(path, home.join("AppData/Local/Rocker Map/sources/jobs.json"));
+        let policy = home.join(RULES).canonicalize().unwrap();
+        assert!(policy.starts_with(home));
         fs::write(policy, r#"{"prefixes":["Claude"],"keep":[]}"#).unwrap();
         fs::read(p).map_err(error)
     };

@@ -290,7 +290,7 @@ component JobLane inherits Rectangle {
 component JobSummary inherits Rectangle {
     property <bool> later: Pc.jobs-tab == 2;
     property <string> availability: Pc.holds-sent ? Pc.holds-note : Pc.jobs-quiet;
-    property <string> headline: root.later && Pc.holds-bad && Pc.holds-head != "" ? Pc.holds-head : Pc.jobs-heading;
+    property <string> headline: Pc.queue-head;
     Flickable {
         x: 34px;
         y: 26px;
@@ -480,7 +480,7 @@ component JobDetail inherits Rectangle {
                 overflow: clip;
                 text: root.job.exact-reason;
             }
-            if root.more && Pc.queue-detail != root.headline: WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.queue-detail; }
+            if root.more && Pc.queue-detail != "" && Pc.queue-detail != Pc.queue-head: WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.queue-detail; }
             if root.more && Pc.jobs-why != "" && Pc.jobs-why != root.job.reason: WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.jobs-why; }
             if root.more && Pc.holds-note != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.holds-note; }
             if root.more && Pc.jobs-memory-free != "": WSoft { font-size: 21px; wrap: word-wrap; overflow: clip; text: Pc.jobs-memory-free; }

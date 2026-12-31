@@ -536,9 +536,24 @@ fn r10_only_reads() {
     tree(&f.0, &mut a);
     f.collector().watch(sec(11), |m| { text = serde_json::to_string(m).unwrap(); Ok(()) }).unwrap();
     tree(&f.0, &mut b);
-    let changed: Vec<_> = b.iter().filter(|(k, v)| a.get(*k) != Some(v)).map(|(k, _)| k).collect();
-    // SQLite's own shared index notes who is reading. Nothing else may move.
-    assert!(changed.iter().all(|k| k.ends_with("-shm")) && a.len() == b.len(), "{changed:?}");
+    // The only new files are both of Map's privacy markers. Neither contains any names.
+    for dir in ["Local", "Roaming"] {
+        let marker = f.0.join(format!("AppData/{dir}/Rocker Map/private-names-used.txt"));
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "This PC has had settings that say which chats are private. If those are ever missing, the map hides every chat's name.\r\n");
+        let key = marker.to_string_lossy().into_owned();
+        assert!(a.insert(key.clone(), b[&key]).is_none());
+    }
+    let check = |files: &BTreeMap<String, (u64, u64)>| {
+        assert!(a.keys().eq(files.keys()), "unexpected change to fixture files");
+        for (path, digest) in &a {
+            if !path.ends_with("-shm") { assert_eq!(&files[path], digest, "{path}"); }
+        }
+    };
+    check(&b);
+    f.collector().refresh().unwrap();
+    b.clear();
+    tree(&f.0, &mut b);
+    check(&b);
     assert!(!text.contains("FAKE-REVIEW"));
     let asked = fake.0.asked.lock().unwrap();
     assert!(asked.iter().all(|a| a.starts_with("GET /api/orchestration/shell ") || a.starts_with("GET /ws?") || a.contains("subscribeShell") || a.contains("\"Ack\"")), "{asked:?}");

@@ -117,3 +117,28 @@ jobs:
             Write-Output "$((Get-FileHash $path.FullName).Hash)  $file"
           }
           if ((Get-FileHash 'app/target/release/Rocker Map.exe').Hash -ne (Get-FileHash 'map/target/release/pc-map.exe').Hash) { throw 'Wrong Map executable' }
+      - name: Collect only the four programs and their installation files
+        if: matrix.check == 'build'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-FileHash NOTICES.txt).Hash -ne 'e22cc5c228033caf3f712eea797b5c9d0eafab5c53fa9647ed3512103f907999') { throw 'Unexpected credits' }
+          New-Item -ItemType Directory -Path 'bundle/app/target/release','bundle/app/brand/font' | Out-Null
+          Copy-Item -LiteralPath 'LICENSE','NOTICES.txt' -Destination bundle
+          Copy-Item -LiteralPath app/brand/font/OFL.txt -Destination bundle/app/brand/font
+          Copy-Item -LiteralPath app/install.ps1 -Destination bundle/app
+          $receipt = @($env:GITHUB_SHA)
+          foreach ($file in 'rocker.exe','rocker-cli.exe','rocker-dock.exe','Rocker Map.exe') {
+            $path = "app/target/release/$file"
+            Copy-Item -LiteralPath $path -Destination "bundle/$path"
+            $receipt += "$((Get-FileHash -LiteralPath $path).Hash)  $file"
+          }
+          $receipt | Set-Content -LiteralPath bundle/download-release.sha -Encoding utf8
+      - name: Keep the candidate for packaging
+        if: matrix.check == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rocker-windows-x64-build
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 1

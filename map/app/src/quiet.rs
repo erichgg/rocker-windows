@@ -213,7 +213,7 @@ pub fn run(a: &[String]) {
                     q.ui.window().dispatch_event(e);
                 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             ("expect-local", _) => {
                 let app = q.app.borrow();
                 assert!(app.trust.local_only && !app.trust.live && !app.trust.no_privacy);

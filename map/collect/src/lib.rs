@@ -1122,8 +1122,12 @@ impl Collector {
         let current = t3::checked_policy(&self.home, had_rules).ok();
         let rules = current.as_ref().map(|(_, p)| p);
         let used = current.as_ref().map(|(text, _)| text);
-        let changed_policy = used.is_none() || ["t3", "codex", "claude"].iter().any(|k|
-            r.old.get(*k).is_some_and(|c| c.data.policy.as_ref() != used));
+        // Bind folder and Library results to their own verified settings. A missing
+        // T3 database supplies no policy and must not evict unrelated results.
+        let changed_policy = used.is_none() || ["projects", "codex", "claude"].iter().any(|k|
+            r.old.get(*k).is_some_and(|c| c.data.policy.as_ref() != used))
+            || r.old.get("t3").is_some_and(|c| c.data.policy.as_ref() != used
+                && !(c.source.status == "unknown" && c.data.policy.is_none() && c.data.things.is_empty()));
         if changed_policy {
             r.old.retain(|k, _| !k.starts_with("folders:"));
         }
@@ -1186,6 +1190,8 @@ impl Collector {
             }
             self.ask.now();
         }
+        r.current.get_mut("projects").unwrap().data.policy =
+            if final_text == used { used.cloned() } else { None };
         for key in ["codex", "claude"] {
             let c = r.current.get_mut(key).unwrap();
             if final_text.is_none() || final_text != used {
