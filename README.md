@@ -150,7 +150,7 @@ A matching hash checks the file contents. It doesn't verify the publisher.
 
 The project has applied to the [SignPath Foundation](https://signpath.org/). The repository owner reviews outside contributions and approves each signing request. Only builds from reviewed source in this repository qualify.
 
-**Privacy.** Rocker keeps its settings, scans, and clipboard history on your PC. It doesn't send usage reports. The optional PowerShell installer downloads files from GitHub.
+**[Privacy policy](PRIVACY.md).** Rocker keeps its settings, scans, and clipboard history on your PC. It doesn't send usage reports. The optional PowerShell installer downloads files from GitHub.
 
 ## Install from the ZIP
 
@@ -203,7 +203,7 @@ Jobs appears when you open the window with a `jobs.json` report beside `settings
 
 Have your queue replace the file with UTF-8 JSON at least every 20 seconds. Use `version` 1, `at` in Unix seconds, and a `jobs` array. Each row needs a unique `id` and a `state` of `running` or `waiting`.
 
-Send an empty array when the queue is empty. Rocker marks the last reading as old if the file disappears or stops updating. See the [report fields and examples](app/src/pc/jobs.rs).
+When the queue is empty, keep the report and set its `jobs` field to `[]`. Rocker marks the last reading as old if the file disappears or stops updating. See the [report fields and examples](app/src/pc/jobs.rs).
 
 </details>
 
