@@ -1,8 +1,26 @@
-# ![Rocker for Windows](docs/hero.png)
+![Rocker](docs/hero.png)
+
+# Rocker for Windows
+
+Rocker is a free, open-source Windows app that puts an app launcher, a per-app volume mixer and a system monitor on your desktop or a second touchscreen. You can also find which folders grew, search your notes and plan work on a local calendar.
 
 **[Download for Windows x64](../../releases/latest/download/Rocker-Setup.exe)** · [Version and ZIP](../../releases/latest) · [Install](#install) · [Build from source](#build-and-install-from-source)
 
 **New in [Rocker 0.5.0](../../releases/tag/v0.5.0)** · Open **Rocker Map**, **Rocker Library**, **Rocker Roadmap**, or **Rocker Calendar** directly from the Windows Start menu.
+
+## What can I do with Rocker?
+
+| I want to… | Where to start |
+|---|---|
+| Use a CORSAIR XENEON EDGE or another wide touchscreen as a Windows control panel | [Set up a second display](docs/xeneon-edge.md) in Desktop mode. Rocker opens as a regular Windows app, outside the iCUE widget grid. |
+| Turn down one app while a game keeps playing | Open **Quick controls** from the tray and expand **Sound** for the per-app volume mixer. |
+| See which app used the most RAM or CPU | Open [Running now](#windows-tools) and check the history graph. **Startup** shows what opens at sign-in. |
+| Find out what filled my C drive | Open [Storage](#set-up-storage) for the largest files and folders. Compare two scans to see what changed. |
+| Launch an app or find a file from the keyboard | Turn on **Search** and press **Alt+Space**. If another app uses it, Rocker tries **Ctrl+Alt+Space**. |
+| Search inside a folder of Markdown notes | Add the folder to [Rocker Map](#rocker-map), then press **Ctrl+K** in **Library**. |
+| Check Rocker from a script or an AI agent | Read [command-line examples and JSON output](#script-rocker). The installed copy supports `rocker-cli.exe status --json`. |
+
+**Before installing:** Rocker runs on Windows x64. The [downloads are unsigned](#code-signing-policy). You don't need a Rocker account. [Settings and history stay on your PC](PRIVACY.md). Clipboard history is off by default.
 
 ## Rocker Map
 
@@ -89,7 +107,11 @@ Click Rocker's icon by the clock with either mouse button. Click again or use th
 
 </details>
 
-![Quick controls, Running now, Search, and Clipboard history on a wide touchscreen](docs/wide.png)
+### Touchscreen controls on a second monitor
+
+Move Rocker onto a wide display and maximise it. Open **Quick** to switch between windows, launch pinned apps and adjust the volume. You can keep the Windows taskbar. See [XENEON EDGE setup and touch calibration](docs/xeneon-edge.md).
+
+![Rocker’s touch layout with app switching, sound and brightness sliders, memory history, search and clipboard history](docs/wide.png)
 
 <details>
 <summary>Touch controls and the optional taskbar</summary>
@@ -148,7 +170,7 @@ The Windows downloads are unsigned. In PowerShell, run `Get-FileHash .\Rocker-Se
 
 A matching hash checks the file contents. It doesn't verify the publisher.
 
-The project has applied to the [SignPath Foundation](https://signpath.org/). The repository owner reviews outside contributions and approves each signing request. Only builds from reviewed source in this repository qualify.
+The repository owner reviews outside contributions. Only builds from reviewed source in this repository qualify for a signing request.
 
 **[Privacy policy](PRIVACY.md).** Rocker keeps its settings, scans, and clipboard history on your PC. It doesn't send usage reports. The optional PowerShell installer downloads files from GitHub.
 
@@ -240,6 +262,8 @@ Add `-Everything` only if you also want to delete the whole Rocker data folder, 
 </details>
 
 ## Script Rocker
+
+For the installed app, run `& "$env:ProgramFiles\Rocker\rocker-cli.exe" status --json` in PowerShell. Read `ok` and `tray_running` separately. This reports settings and tray state. A folder scan is a separate command. See the [automation guide](AGENTS.md#automate) for exit codes, partial results and actions that need a person.
 
 <details>
 <summary>Command-line examples, JSON status, and exit codes</summary>
